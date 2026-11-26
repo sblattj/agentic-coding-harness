@@ -52,9 +52,10 @@ is not an error. A missing `--config` / `AGENTIC_CODING_HARNESS_CONFIG` file is.
 - `mask`: secret masking before export (#71). `mode` (`none` | `preview` | `all`, the mode for
   every sink), `style` (`replace` | `partial`), `entropy` (`true` turns on the high-entropy
   detector), `patterns` (extra regexes), and one mode per sink to override `mode`: `atif`, `otel`,
-  `langfuse`, `sft`, `report`, `scrub`, `export`, `webhook`. Precedence is `--mask` > env `AGENTIC_CODING_HARNESS_MASK` >
+  `langfuse`, `sft`, `report`, `scrub`, `export`, `webhook`, `judge` (the transcript sent to an LLM judge,
+  [JUDGE.md](JUDGE.md)). Precedence is `--mask` > env `AGENTIC_CODING_HARNESS_MASK` >
   `mask.<sink>` > `mask.mode` > the sink's built-in default (`all` for the outbound `otel`,
-  `langfuse` and `webhook`, `none` for the rest). `ach config --set mask.otel none` writes one key (here, opting
+  `langfuse`, `webhook` and `judge`, `none` for the rest). `ach config --set mask.otel none` writes one key (here, opting
   otel out of the outbound default). `mask.privacy` (`off` | `redact` | `anon`, #46) sets the privacy mode for every
   export and report; precedence is `--privacy` > env `AGENTIC_CODING_HARNESS_PRIVACY` >
   `mask.privacy` > the built-in default (`off`). See [MASKING.md](MASKING.md) and its

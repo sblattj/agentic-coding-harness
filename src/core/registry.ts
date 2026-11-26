@@ -22,6 +22,7 @@ import {
   type UsageAvailability,
 } from "./types.ts";
 import { VerifyResultSchema, type VerifyResult } from "./verify.ts";
+import { JudgeResultSchema, RunOutcomeScoreSchema, type JudgeResult, type RunOutcomeScore } from "./judge-result.ts";
 import { PROVENANCE_CLASSES, type ProvenanceMap } from "./provenance.ts";
 import type { RunSeal } from "./hash-chain.ts";
 import { RunTraceContextSchema, type RunTraceContext } from "./trace-context.ts";
@@ -119,6 +120,10 @@ export interface RunRecord {
   repeat?: RepeatMembership;
   /** Later `ach regrade` verdicts, oldest first; `verify` is never rewritten. */
   regrades?: VerifyResult[];
+  /** #50: LLM-judge rubric verdict (`ach judge` / `ach run --judge`); absent when no judge ran. */
+  judge?: JudgeResult;
+  /** #50: the blended outcome score (judge, plus `verify` when both exist) and its threshold verdict. */
+  outcome?: RunOutcomeScore;
   /** `ach trial --matrix` cell (#56): deterministic agent:task:model:trialN. */
   cellId?: string;
   /** Latency metrics (#32) derived at finalize from the run's events (deriveLatency). */
@@ -278,6 +283,8 @@ export const RunRecordSchema = z.object({
     .object({ group: z.string().min(1), index: z.number().int().min(0), count: z.number().int().min(1) })
     .optional(),
   regrades: z.array(VerifyResultSchema).optional(),
+  judge: JudgeResultSchema.optional(),
+  outcome: RunOutcomeScoreSchema.optional(),
   cellId: z.string().min(1).optional(),
   latency: RunLatencySchema.optional(),
   seal: z

@@ -19,6 +19,8 @@ import { repeatStats, type RepeatStats } from "../core/repeat-stats.ts";
 import { HarnessError, type RunResult, type RunSpec } from "../core/types.ts";
 import { withRunTrace } from "../core/trace-context.ts";
 import { runVerifier, type VerifyResult } from "../core/verify.ts";
+import type { Finding } from "../core/masking.ts";
+import { computeOutcome, runJudge, type JudgeResult, type JudgeRunOptions, type OutcomeOptions, type RunOutcomeScore } from "../core/judge.ts";
 
 export interface VerifyRequest {
   command: string;
@@ -26,6 +28,16 @@ export interface VerifyRequest {
   cwd: string;
   /** Checker env (default process.env); `ach trial --matrix` adds ACH_* cell vars. */
   env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * #50: grade the settled run with an LLM judge (src/core/judge.ts) after
+ * --verify, and record `judge` + `outcome` on its RunRecord. Everything a
+ * judge call needs except the target, which runOnce supplies.
+ */
+export interface JudgeRequest extends Omit<JudgeRunOptions, "stateDir" | "target" | "verify">, Omit<OutcomeOptions, "now"> {
+  /** `--mask preview`: called with the findings; no judge is launched for that run. */
+  onPreview?: (findings: Finding[]) => void;
 }
 
 export interface RunLabels {
@@ -59,6 +71,9 @@ export interface TrialOutcome {
   index: number;
   result?: RunResult;
   verify?: VerifyResult;
+  /** #50: the LLM-judge verdict and the blended outcome score (with --judge). */
+  judge?: JudgeResult;
+  outcome?: RunOutcomeScore;
   /** driver.run() threw (launch failure etc.) — the child still counts as attempted. */
   error?: string;
   /** HarnessError code of the throw (e.g. UNAVAILABLE → exit 20 under the ladder). */
@@ -74,7 +89,19 @@ export interface TrialOutcome {
  *  the checker passed. This is what the CLI exit code reflects. */
 export function outcomeOk(o: TrialOutcome): boolean {
   if (o.result?.exitStatus !== "success") return false;
-  return o.verify === undefined || o.verify.status === "pass";
+  return !gateFails(o);
+}
+
+/**
+ * Whether the run's graders failed it (#29 checker, #50 judge). A checker
+ * that did not pass ALWAYS fails the gate, whatever the judge or blended
+ * score says (owner ruling on #50), and so does a judge that errored. Only
+ * then does the outcome's `--threshold` verdict decide.
+ */
+export function gateFails(o: Pick<TrialOutcome, "verify" | "judge" | "outcome">): boolean {
+  if (o.verify !== undefined && o.verify.status !== "pass") return true;
+  if (o.judge !== undefined && o.judge.status !== "scored") return true;
+  return o.outcome?.pass === false;
 }
 
 export interface RunOnceOptions {
@@ -83,6 +110,8 @@ export interface RunOnceOptions {
   spec: RunSpec;
   stateDir: string;
   verify?: VerifyRequest;
+  /** #50: LLM-judge the run after the checker (`ach run --judge`). */
+  judge?: JudgeRequest;
   labels?: RunLabels;
   repeat?: RepeatMembership;
   /**
@@ -170,7 +199,30 @@ export async function runOnce(opts: RunOnceOptions): Promise<TrialOutcome> {
   if (Object.keys(patch).length > 0 && !annotateRunRecord(opts.stateDir, result.runId, patch)) {
     outcome.annotateFailed = true;
   }
+  if (opts.judge !== undefined) await judgeSettledRun(opts.stateDir, result.runId, outcome, opts.judge);
   return outcome;
+}
+
+/**
+ * #50: judge a settled run (its registry record and transcript are final),
+ * then patch `judge` and `outcome` onto its record. The run's own status,
+ * exitStatus and verify are never touched.
+ */
+export async function judgeSettledRun(stateDir: string, runId: string, outcome: TrialOutcome, req: JudgeRequest): Promise<void> {
+  const target = readRawRunRecord(stateDir, runId);
+  if (target === null) {
+    outcome.annotateFailed = true;
+    return;
+  }
+  const { onPreview, threshold, weight, ...judgeOpts } = req;
+  const r = await runJudge({ ...judgeOpts, stateDir, target, ...(outcome.verify !== undefined ? { verify: outcome.verify } : {}) });
+  if (r.kind === "preview") {
+    onPreview?.(r.maskFindings);
+    return;
+  }
+  outcome.judge = r.judge;
+  outcome.outcome = computeOutcome(r.judge, outcome.verify, { ...(threshold !== undefined ? { threshold } : {}), ...(weight !== undefined ? { weight } : {}) });
+  if (!annotateRunRecord(stateDir, runId, { judge: outcome.judge, outcome: outcome.outcome })) outcome.annotateFailed = true;
 }
 
 export interface RepeatOptions extends Omit<RunOnceOptions, "repeat"> {

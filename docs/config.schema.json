@@ -376,6 +376,62 @@
             "number"
           ]
         },
+        "judge": {
+          "description": "ach run --judge",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "judgeAgent": {
+          "description": "ach run --judge-agent",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "judgeModel": {
+          "description": "ach run --judge-model",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "judgeRetries": {
+          "description": "ach run --judge-retries",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "judgeMaxTokens": {
+          "description": "ach run --judge-max-tokens",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "judgeWallMs": {
+          "description": "ach run --judge-wall-ms",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "threshold": {
+          "description": "ach run --threshold",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "weight": {
+          "description": "ach run --weight",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
         "repeat": {
           "description": "ach run --repeat",
           "type": [
@@ -1546,6 +1602,62 @@
               "number"
             ]
           },
+          "judge": {
+            "description": "ach run --judge",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "judgeAgent": {
+            "description": "ach run --judge-agent",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "judgeModel": {
+            "description": "ach run --judge-model",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "judgeRetries": {
+            "description": "ach run --judge-retries",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "judgeMaxTokens": {
+            "description": "ach run --judge-max-tokens",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "judgeWallMs": {
+            "description": "ach run --judge-wall-ms",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "threshold": {
+            "description": "ach run --threshold",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "weight": {
+            "description": "ach run --weight",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
           "repeat": {
             "description": "ach run --repeat",
             "type": [
@@ -1807,6 +1919,15 @@
         },
         "webhook": {
           "description": "mask mode for --event-webhook payloads (#64) (beats mask.mode; built-in default 'all')",
+          "type": "string",
+          "enum": [
+            "none",
+            "preview",
+            "all"
+          ]
+        },
+        "judge": {
+          "description": "mask mode for the run transcript sent to an LLM judge, ach judge / run --judge (beats mask.mode; built-in default 'all')",
           "type": "string",
           "enum": [
             "none",

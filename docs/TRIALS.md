@@ -8,6 +8,7 @@ whether it *worked*, and how confident you should be about that:
 | `ach run --verify '<cmd>'` | #29 | runs a checker in the run's cwd after the agent exits; the verdict lands on the RunRecord as `verify` |
 | `ach run --repeat N [--parallel K]` | #57 | N fresh sessions of the same prompt, tagged with one shared `repeat.group` |
 | `/compare`, `ach report`, `ach stats` | #30 | pass@1 with a Wilson 95% interval, pass^k, and any-pass@k per group |
+| `ach run --judge rubric.md`, `ach judge <run-id>` | #50 | an LLM judge's 0.0-1.0 score per rubric criterion (`judge`) and one blended `outcome` score with an optional `--threshold`; see [JUDGE.md](JUDGE.md) |
 | `ach regrade <run-id> --verify '<cmd>'` | #89 | re-runs a checker against a saved run without launching the agent |
 | `ach trial --matrix plan.json` | #56 | a resumable agents × tasks × models × trials grid; one run per cell, tagged `experiment`, `variant`, `cellId` |
 | `ach trial new <name>` | #88 | scaffolds a task directory whose `verify.sh` fails until you write the check ([below](#ach-trial-new-scaffold-a-task)) |

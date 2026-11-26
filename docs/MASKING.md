@@ -83,12 +83,17 @@ alone:
 { "mask": { "mode": "all", "style": "partial", "atif": "none", "patterns": ["ACME-\\d+"] } }
 ```
 
-Sinks: `atif`, `otel`, `langfuse`, `sft`, `report`, `scrub`, `export`, `webhook`. See [CONFIG.md](CONFIG.md).
+Sinks: `atif`, `otel`, `langfuse`, `sft`, `report`, `scrub`, `export`, `webhook`, `judge`. See [CONFIG.md](CONFIG.md).
 
 `ach run --event-webhook <url>` and `ach watch --event-webhook <url>` (#64) take the same flags
 (sink `webhook`, per-sink key `mask.webhook`, built-in default `all`). `all` masks each event before it is signed and
 POSTed, so the signature covers the masked bytes; `preview` prints the findings and POSTs nothing.
 See [EVENT-WEBHOOK.md](EVENT-WEBHOOK.md#masking-and-privacy).
+
+
+The `judge` sink (#50) covers the run transcript `ach judge` and `ach run --judge` send to an LLM
+judge (built-in default `all`, since the transcript leaves the machine). `ach judge` takes `--mask`; `ach run --judge` reads the env var and config only. `preview`
+lists the findings and launches no judge. See [JUDGE.md](JUDGE.md#masking).
 
 `ach export --out <dir>` (#96) takes the same flags (sink `export`). With mode `none` (the
 default) every file is copied byte for byte. `preview` scans every file the dump would hold and

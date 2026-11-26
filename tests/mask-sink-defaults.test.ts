@@ -48,6 +48,7 @@ const EXPECTED: Record<MaskSink, MaskMode> = {
   scrub: "none",
   export: "none",
   webhook: "all",
+  judge: "all",
 };
 
 const T0 = 1790000000000;

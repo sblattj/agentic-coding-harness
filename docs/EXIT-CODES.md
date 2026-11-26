@@ -99,8 +99,14 @@ future reporting command.
 **1**, even when the agent run itself would have exited 10, 11 or 20. A checker that passes
 keeps the run's own ladder code (0, 10, 11 or 20).
 
+**`--judge` (#50).** A judge error (no valid verdict, token cap, deadline, launch failure) exits
+**1**. A failed checker always exits **1**, whatever the judge or blended score says. When the
+checker passed (or there is none), an outcome score below `--threshold` exits **1** and one at
+or above it keeps the run's own code. Without `--threshold`, a scored judge changes nothing.
+`ach judge` exits 0 when scored with no failed checker (and passed, with `--threshold`), else 1. See [JUDGE.md](JUDGE.md).
+
 **Repeat groups (`--repeat N`).** Each child is scored with the single-run rule: a failed checker
-is 1, a launch that threw `UNAVAILABLE` is 20, any other thrown launch is 1, and otherwise the
+(or a judge error or an outcome below `--threshold`) is 1, a launch that threw `UNAVAILABLE` is 20, any other thrown launch is 1, and otherwise the
 child gets its `exitStatus` / budget code. The group exits with the **most severe** child code,
 in this order: **1 > 20 > 11 > 10 > 0**. One failed child therefore makes the whole group exit 1,
 and a group exits 0 only when every child would have exited 0 (`repeatExitCode` in

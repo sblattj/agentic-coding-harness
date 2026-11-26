@@ -54,6 +54,7 @@ import {
   formatStatsInline,
   formatVerifyLine,
   outcomeStats,
+  gateFails,
   repeatGroupRollup,
   runOnce,
   runRepeatGroup,
@@ -62,6 +63,8 @@ import {
   type VerifyRequest,
 } from "./trials.ts";
 import { cmdRegrade } from "./regrade.ts";
+import { cmdJudge, formatJudgeBlock, RUN_JUDGE_OPTIONS, runJudgeRequest } from "./judge.ts";
+import { formatOutcomeScoreLine } from "../core/judge.ts";
 import { cmdTrial } from "./trial-matrix.ts";
 import { z } from "zod";
 import { checkAdapterProfile, createDriver, defaultAdapters, type DriverOptions } from "../core/driver.ts";
@@ -229,6 +232,14 @@ usage:
                  'off' disables; state in <stateDir>/alerts.json, see docs/BUDGET-ALERTS.md)
               [--verify '<cmd>' [--verify-timeout-ms MS=120000]]  (checker run in cwd after
                            the agent exits; verdict on the RunRecord, failed checker exits 1; passing checker keeps the run exit code)
+              [--judge rubric.md [--judge-agent claude] [--judge-model M] [--judge-retries 2]
+                [--judge-max-tokens 200000] [--judge-wall-ms 300000] [--threshold T] [--weight W]]
+                           (LLM-judge the run after --verify, #50: the judge is its own metered
+                           run; RunRecord.judge holds score/criteria/summary/judgeRunId and
+                           RunRecord.outcome the score, blended W x judge + (1-W) x verify when
+                           both ran (W default 0.6); a failed --verify always fails the run,
+                           whatever the judge says; otherwise --threshold sets outcome.pass and
+                           the exit code; a judge error exits 1; see docs/JUDGE.md)
               [--repeat N [--parallel K]]  (N fresh sessions, one repeat group; exits with the most severe child code)
               [--experiment E] [--variant V]  (compare-view labels on the RunRecord)
               [--effort low|medium|high|xhigh|max]  (portable reasoning effort, mapped to each
@@ -368,6 +379,11 @@ usage:
                  (all seven agents by default: binary+version, auth material, model,
                   MCP config, plus state dir / pricing table / env sanity; kiro runs
                   the preflight handshake. Sends NO prompt; exit 1 if any check failed)
+  ach judge <run-id> --rubric rubric.md [--agent claude] [--model M] [--judge-retries 2]
+                [--max-tokens N] [--wall-ms MS] [--threshold T] [--weight W] [--json]
+                (LLM-judge a recorded run against a markdown rubric, #50: partial credit
+                 0.0-1.0 per criterion, RunRecord.judge + outcome; the judge is an
+                 ordinary metered run; invalid JSON retried, then recorded as error)
   ach regrade <run-id> --verify '<cmd>' [--verify-timeout-ms MS] [--json]
                 (re-run a checker against a saved run's cwd; appends to the record's
                  regrades[]; no agent launched, run-time verify never rewritten)
@@ -1020,6 +1036,8 @@ async function cmdRun(rest: string[]): Promise<number> {
       // Outcome scoring + repeat trials (#29/#57): see src/cli/trials.ts.
       verify: { type: "string" },
       "verify-timeout-ms": { type: "string" },
+      // #50: LLM-judge rubric scoring (src/cli/judge.ts).
+      ...RUN_JUDGE_OPTIONS,
       repeat: { type: "string" },
       parallel: { type: "string" },
       experiment: { type: "string" },
@@ -1048,6 +1066,7 @@ async function cmdRun(rest: string[]): Promise<number> {
   const profileEnv = resolution?.profile !== undefined && Object.keys(resolution.profile.env).length > 0 ? resolution.profile.env : undefined;
   const exitMode = parseExitCodesMode(args.values["exit-codes"]);
   const trialFlags = parseTrialFlags(args.values);
+  const judgeRequest = await runJudgeRequest(args.values as Record<string, unknown>, trialFlags.verify !== undefined);
   const interactive = parseInteractiveFlags(args.values, trialFlags);
   const hermetic = args.values.hermetic === true;
   if (hermetic && args.values.resume !== undefined) {
@@ -1150,6 +1169,7 @@ async function cmdRun(rest: string[]): Promise<number> {
     spec,
     stateDir: stateDir(),
     ...(trialFlags.verify !== undefined ? { verify: trialFlags.verify } : {}),
+    ...(judgeRequest !== undefined ? { judge: judgeRequest } : {}),
     labels: trialFlags.labels,
     ...(isolate !== undefined
       ? {
@@ -1216,16 +1236,20 @@ async function cmdRun(rest: string[]): Promise<number> {
     const out = {
       ...result,
       ...(outcome.verify !== undefined ? { verify: outcome.verify } : {}),
+      ...(outcome.judge !== undefined ? { judge: outcome.judge } : {}),
+      ...(outcome.outcome !== undefined ? { outcome: outcome.outcome } : {}),
       ...(sandbox !== undefined ? { sandbox: describeSandbox(sandbox) } : {}),
       ...(profileInfo !== undefined ? { profile: profileInfo } : {}),
     };
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   } else {
-    process.stdout.write(runSummaryText(agent, result, args.values.model, outcome.verify) + (profileInfo !== undefined ? `\n${formatProfileLine(profileInfo)}` : "") + "\n");
+    process.stdout.write(runSummaryText(agent, result, args.values.model, outcome.verify) + judgeSummaryText(outcome) + (profileInfo !== undefined ? `\n${formatProfileLine(profileInfo)}` : "") + "\n");
   }
   // A failed --verify checker is a task failure: exit 1 in both modes (the
-  // ladder files task failure under 1). Otherwise the #31 ladder decides.
-  if (outcome.verify !== undefined && outcome.verify.status !== "pass") return EXIT_CODES.error;
+  // ladder files task failure under 1). #50: a judge error, or an outcome
+  // below --threshold, is one too; with --threshold the blended outcome
+  // decides instead of the checker alone. Otherwise the #31 ladder decides.
+  if (gateFails(outcome)) return EXIT_CODES.error;
   return runExitCode(result, { mode: exitMode, budget, agent });
 }
 
@@ -1264,7 +1288,7 @@ async function runRepeatCli(
   if (json) {
     const runs = outcomes.map((o) =>
       o.result !== undefined
-        ? { ...o.result, repeat: o.repeat, ...(o.verify !== undefined ? { verify: o.verify } : {}) }
+        ? { ...o.result, repeat: o.repeat, ...(o.verify !== undefined ? { verify: o.verify } : {}), ...(o.judge !== undefined ? { judge: o.judge } : {}), ...(o.outcome !== undefined ? { outcome: o.outcome } : {}) }
         : { repeat: o.repeat, error: o.error },
     ).map((r, i) => (outcomes[i]!.result !== undefined && outcomes[i]!.error !== undefined ? { ...r, error: outcomes[i]!.error } : r));
     const envelope = {
@@ -1277,7 +1301,7 @@ async function runRepeatCli(
     for (const o of outcomes) {
       process.stdout.write(`--- repeat ${o.index + 1}/${count} (${group.slice(0, 8)})\n`);
       if (o.result !== undefined) {
-        process.stdout.write(runSummaryText(opts.agent, o.result, modelFlag, o.verify) + "\n");
+        process.stdout.write(runSummaryText(opts.agent, o.result, modelFlag, o.verify) + judgeSummaryText(o) + "\n");
       } else {
         process.stdout.write(`error      ${o.error ?? "unknown"}\n`);
       }
@@ -1289,6 +1313,12 @@ async function runRepeatCli(
   }
   // Most severe child code wins: 1 > 20 > 11 > 10 > 0 (docs/EXIT-CODES.md).
   return repeatExitCode(outcomes, { mode: exitMode, budget: opts.spec.budget, agent: opts.agent });
+}
+
+/** #50: the judge + outcome lines under a run summary ("" without --judge). */
+function judgeSummaryText(o: Pick<TrialOutcome, "judge" | "outcome">): string {
+  if (o.judge === undefined) return "";
+  return `\n${formatJudgeBlock(o.judge)}${o.outcome !== undefined ? `\n${formatOutcomeScoreLine(o.outcome)}` : ""}`;
 }
 
 /** Agents that start no child process, so a profile's `env` cannot reach them. */
@@ -2696,7 +2726,7 @@ const SUBCOMMANDS = new Set([
   "run", "preflight", "doctor", "watch", "stats", "audit", "verify-run", "status", "statusline",
   "archive", "emit", "regrade", "report", "dash", "serve", "web", "mcp", "quota", "agents", "import",
   "trial", "queue", "replay", "smoke", "gc", "config", "init", "attach", "desk", "lane", "listener", "update", "profiles",
-  "scrub", "export", "alerts", "context", "pack",
+  "scrub", "export", "alerts", "context", "pack", "judge",
 ]);
 
 /** #98: commands that never get the automatic update line (stdio protocols and
@@ -2826,6 +2856,8 @@ async function main(argvIn: string[]): Promise<number> {
       return cmdEmit(rest);
     case "regrade":
       return cmdRegrade(rest);
+    case "judge":
+      return cmdJudge(rest);
     case "trial":
       return cmdTrial(rest);
     case "report":

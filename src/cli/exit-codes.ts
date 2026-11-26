@@ -21,7 +21,7 @@
 
 import { runTurns } from "../core/driver.ts";
 import { HarnessError, type RunResult } from "../core/types.ts";
-import type { TrialOutcome } from "./trials.ts";
+import { gateFails, type TrialOutcome } from "./trials.ts";
 
 export type ExitCodeMode = "binary" | "ladder";
 
@@ -112,7 +112,8 @@ const REPEAT_SEVERITY: readonly number[] = [
 
 /**
  * Process exit code for an `ach run --repeat N` group: each child is scored
- * with the single-run rule (a failed `--verify` checker is a task failure →
+ * with the single-run rule (a failed `--verify` checker, or with #50 a judge
+ * error or an outcome below `--threshold`, is a task failure →
  * 1; a launch that threw UNAVAILABLE → 20 under the ladder, 1 otherwise;
  * any other thrown child → 1; else `runExitCode`), and the group exits with
  * the most severe child code: 1 > 20 > 11 > 10 > 0.
@@ -126,7 +127,7 @@ export function repeatExitCode(
       return opts.mode === "ladder" && o.errorCode === "UNAVAILABLE" ? EXIT_CODES.indeterminate : EXIT_CODES.error;
     }
     if (o.error !== undefined) return EXIT_CODES.error; // #113: settled, but sync-back failed
-    if (o.verify !== undefined && o.verify.status !== "pass") return EXIT_CODES.error;
+    if (gateFails(o)) return EXIT_CODES.error; // #29 checker / #50 judge + threshold
     return runExitCode(o.result, opts);
   });
   return REPEAT_SEVERITY.find((code) => codes.includes(code)) ?? EXIT_CODES.ok;

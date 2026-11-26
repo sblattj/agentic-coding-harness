@@ -23,6 +23,7 @@
 - **Artifacts out** — ATIF v1.7 trajectories, OpenTelemetry `gen_ai` spans, Langfuse via OTLP, and single-file HTML comparison reports.
 - **Usage you can act on** — timezone-aware stats, model/project breakdowns, cache efficiency, rolling billing blocks, quota headroom, context pressure, and persisted threshold alerts.
 - **Verified trials** — `--verify`, fresh-session repeats, pass@k and Wilson intervals, and score history from `ach regrade`.
+- **LLM-judge rubrics**: `--judge rubric.md` or `ach judge <run-id>` grades a run 0.0-1.0 per criterion, blends it with `--verify` and gates on `--threshold` (a failed `--verify` always fails the run, whatever the judge says); the judge is its own metered run ([docs/JUDGE.md](docs/JUDGE.md)).
 - **More ways to run** — custom command templates, `agents.d` descriptors, an offline `null` adapter, and standalone macOS/Linux executables.
 
 ## How it compares
@@ -472,6 +473,8 @@ ach run [--profile NAME]   # a named set of these flags from the config file, se
 ach run --agent <claude|opencode|kiro|codex|gemini|agy|prime|kiro-ide|copilot|cursor|null|custom|descriptor> [--model M] [--resume SID]
             [--budget-usd N] [--on-budget warn|abort] [--max-turns N] [--wall-ms N] [--idle-ms N]
             [--verify CMD] [--repeat N] [--parallel K] [--exit-codes binary|ladder] [--json] "prompt"
+            [--judge rubric.md [--judge-agent A] [--judge-model M] [--judge-retries 2] [--judge-max-tokens N]
+             [--judge-wall-ms N] [--threshold T] [--weight W]]   # LLM-judge rubric score (docs/JUDGE.md)
             [--effort low|medium|high|xhigh|max]   # one level, mapped per agent (docs/EFFORT.md)
             [--capture-mode full|metadata|off]     # how much prompt/tool text ach records (docs/CAPTURE.md)
             [--event-webhook URL] [--webhook-events start,exit,budget,usage] [--webhook-usage-ms N]
@@ -560,6 +563,10 @@ ach report --registry [--limit N] [--out path] [--json] [--mask ..] [--privacy .
             # single-file HTML comparison plus an experiment x variant league table, and
             # leaderboard.json next to the HTML; --registry reads <stateDir>/runs/ instead of
             # trial dirs; --json prints the report model (with a privacy field) (docs/LEADERBOARD.md)
+ach judge <run-id> --rubric rubric.md [--agent A] [--model M] [--judge-retries N] [--max-tokens N] [--wall-ms N]
+            [--threshold T] [--weight W] [--mask none|preview|all] [--json]
+            # LLM-judge a recorded run against a markdown rubric: partial credit per criterion,
+            # RunRecord.judge + outcome; the judge is its own metered run (docs/JUDGE.md)
 ach scrub <file|dir>... --mask preview|all [--out-dir DIR] [--json]
             # share-time scrub of exported artifacts: preview lists every key, email and home path
             # and touches nothing; all writes <name>.masked.<ext> copies, originals unchanged (docs/MASKING.md)
