@@ -60,13 +60,14 @@
     "README.md"
   ],
   "scripts": {
-    "test": "tsx --import ./tests/support/spawn-timeout.mjs --test --test-timeout=300000 tests/*.test.ts src/adapters/*.test.ts",
-    "test:bun": "bun test",
+    "test": "bun scripts/test-sandbox.mjs bun",
+    "test:bun": "bun scripts/test-sandbox.mjs bun",
+    "test:node": "node scripts/test-sandbox.mjs node",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
     "build": "npm run build:node && npm run build:lib",
     "build:node": "rm -rf dist/cli dist/bun && bun build src/cli/ach.ts --outdir dist/cli --target node --external bun-pty --minify --banner \"#!/usr/bin/env node\" && cp desks.default.yaml dist/cli/ && { [ ! -d roles ] || cp -R roles dist/cli/roles; }",
     "build:lib": "bun build src/index.ts --outfile dist/index.js --target node --external bun-pty --minify",
-    "prepack": "npm run build && npm test",
+    "prepack": "npm run build && npm run test:node",
     "build:standalone": "bash scripts/build-binaries.sh",
     "gen:desks-assets": "node scripts/gen-desks-assets.mjs",
     "build:python": "bun build src/cli/ach.ts --outfile python/src/agentic_coding_harness/_vendor/ach.mjs --target node --external bun-pty --minify"

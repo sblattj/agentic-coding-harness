@@ -257,9 +257,8 @@ KIRO_CALIBRATION=1 KIRO_CALIBRATION_AGENT=<native agent> \
   node --import tsx --test --test-timeout=240000 tests/kiro-calibration.test.ts
 ```
 
-Use that form, not `npm test -- tests/kiro-calibration.test.ts`: the `test` script's glob is
-`tests/*.test.ts src/adapters/*.test.ts`, so a path after `--` is *appended* and the whole suite
-runs, not just this file. `KIRO_CALIBRATION_AGENT` is optional — when set it is forwarded
+Run it directly like this, not through `npm run test:node -- <file>`: the test scripts run in a
+throwaway HOME (scripts/test-sandbox.mjs), and a live kiro-cli keeps its login under the real home. `KIRO_CALIBRATION_AGENT` is optional — when set it is forwarded
 as `--kiro-agent`.
 
 **What it spends.** Two prompts (`Reply with exactly the word pong.`) to `claude-haiku-4.5`, one per

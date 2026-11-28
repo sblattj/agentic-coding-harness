@@ -54,7 +54,7 @@ ach --version
 | Homebrew | Commands above | Homebrew; Node is installed as a dependency |
 | npm | `npm install -g agentic-coding-harness` | Node.js 22+ |
 | Standalone | [GitHub release binaries and SHA256SUMS](https://github.com/sblattj/agentic-coding-harness/releases/latest) | macOS or Linux, arm64 or x64; no Node/Bun runtime |
-| Python wrapper | `uv tool install agentic-coding-harness` or `pipx install agentic-coding-harness` | Python 3.9+ and Node.js 22+ or Bun; PyPI currently provides the older 0.7.4 release |
+| Python wrapper | `uv tool install agentic-coding-harness` or `pipx install agentic-coding-harness` | Python 3.9+ and Bun or Node.js 22+ |
 
 npm releases are published by the release workflow after the binaries build. GitHub Release binaries are always available; npm may lag if publishing failed, so compare `npm view agentic-coding-harness version` with the [latest release](https://github.com/sblattj/agentic-coding-harness/releases/latest). See [packaging](docs/PACKAGING.md) for publishing.
 
@@ -1390,10 +1390,18 @@ Precedence: per-run flag > env default > built-in default. Claude enforces its t
 
 ```sh
 bun install && bun run build:node && bun link   # put `ach` on PATH from a checkout (dist/ is built, not tracked)
-npm run typecheck   # tsc --noEmit
-npm test            # tsx --test (canonical runner)
-bun test            # same suite under bun
+bun run typecheck   # tsc --noEmit
+bun run test        # primary runner: bun test --parallel, in a throwaway HOME
+npm run test:node   # the same suite under node:test (tsx), the Node compatibility check
+bun run test tests/offline-pricing.test.ts   # one file (also: npm run test:node -- <file>)
 ```
+
+Bun is the primary dev and test runtime; Node 22+ stays fully supported for
+users (npm, npx, MCP configs, library imports) and runs the same suite in CI.
+Both scripts go through `scripts/test-sandbox.mjs`, which points HOME, the XDG
+dirs and the default state dir at a temp dir, so a test cannot write your real
+`~/.config/agentic-coding-harness` or `~/.agentic-coding-harness`. A bare
+`bun test` is refused by `tests/support/sandbox-guard.mjs` for that reason.
 
 Both runners execute the identical suite. `tests/` re-export shims are not
 allowed: `node:test` counts an imported suite again while `bun test`

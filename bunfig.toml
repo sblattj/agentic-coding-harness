@@ -1,0 +1,4 @@
+# bun test config. Run the suite through scripts/test-sandbox.mjs (`bun run test`),
+# which sets a throwaway HOME first (#274); sandbox-guard refuses a bare `bun test`.
+[test]
+preload = ["./tests/support/sandbox-guard.mjs", "./tests/support/spawn-timeout.mjs"]
