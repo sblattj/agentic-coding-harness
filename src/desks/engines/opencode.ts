@@ -14,7 +14,7 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { roleNeedsRefresh, roleRefreshNote, writeRoleSent } from "../role-sent.ts";
 import { deskPaths } from "../roster.ts";
@@ -330,7 +330,8 @@ export function rolePrompt(spec: Pick<HostSpec, "roleFiles" | "name">): string {
 
 export function portIsOpen(port: number, host = "127.0.0.1", timeoutMs = 500): Promise<boolean> {
   return new Promise((res) => {
-    const s = connect({ port, host });
+    // Default export on purpose: the --offline guard cannot see a named import under Bun (#273).
+    const s = net.connect({ port, host });
     const done = (v: boolean) => {
       s.removeAllListeners();
       s.destroy();

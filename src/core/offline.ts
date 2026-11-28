@@ -7,6 +7,14 @@
 // attempt to reach a non-loopback host throws a named OfflineViolation
 // instead of silently going out.
 //
+// Under Bun (and the standalone binary) a NAMED or namespace import of a
+// builtin (`import { connect } from "node:net"`) keeps the original function:
+// Bun never rebinds them after syncBuiltinESMExports(), and its node:net, tls
+// and http internals use private bindings, so there is no lower layer to wrap.
+// node:dns is the exception: its queries go through Bun.dns, which is wrapped.
+// The rest is held by a rule: the shipped bundle calls outbound functions only
+// through a module's default export, checked by tests/offline-dns.test.ts (#273).
+//
 // Loopback (localhost, 127.0.0.0/8, ::1) stays allowed: it never leaves the
 // machine, and `ach web` / the kiro IDE CDP probe talk to local ports. Only a
 // call that would leave the host is a violation.
@@ -147,20 +155,22 @@ export function installOfflineGuard(): () => void {
     saved.patched.push({ obj: o, key, orig });
     o[key] = make(orig as Fn);
   };
-  const call = (orig: Fn, a: unknown[]): unknown => (orig as unknown as (...x: unknown[]) => unknown)(...a);
-  const wrapHttp = (proto: string, name: string) => (orig: Fn) => (...a: unknown[]) => {
+  // Keep the receiver: a Resolver method needs `this`, and so does a module
+  // function called as a method.
+  const call = (orig: Fn, self: unknown, a: unknown[]): unknown => (orig as unknown as (...x: unknown[]) => unknown).apply(self, a);
+  const wrapHttp = (proto: string, name: string) => (orig: Fn) => function (this: unknown, ...a: unknown[]) {
     if (!isLoopbackHost(nodeHostname(a))) throw new OfflineViolation(describeNodeArgs(proto, a), name);
-    return call(orig, a);
+    return call(orig, this, a);
   };
-  const wrapNet = (name: string) => (orig: Fn) => (...a: unknown[]) => {
+  const wrapNet = (name: string) => (orig: Fn) => function (this: unknown, ...a: unknown[]) {
     const host = netHost(a);
     if (host !== null && !isLoopbackHost(host)) throw new OfflineViolation(host, name);
-    return call(orig, a);
+    return call(orig, this, a);
   };
-  const wrapDns = (name: string) => (orig: Fn) => (...a: unknown[]) => {
+  const wrapDns = (name: string) => (orig: Fn) => function (this: unknown, ...a: unknown[]) {
     const host = dnsHost(a);
     if (host !== '' && !isLoopbackHost(host)) throw new OfflineViolation(host, name);
-    return call(orig, a);
+    return call(orig, this, a);
   };
   patch(http, 'request', wrapHttp('http:', 'http.request'));
   patch(http, 'get', wrapHttp('http:', 'http.get'));
@@ -173,13 +183,22 @@ export function installOfflineGuard(): () => void {
     patch(dns, key, wrapDns(`dns.${key}`));
     patch(dns.promises, key, wrapDns(`dns.promises.${key}`));
   }
-  // A Resolver instance carries its own methods; the class object is shared by
-  // every import form, so patching its prototype covers `new Resolver()` too.
-  for (const [label, proto] of [
-    ['dns.Resolver', dns.Resolver.prototype],
-    ['dns.promises.Resolver', dns.promises.Resolver.prototype],
+  // Resolver methods live on a prototype every import form shares. Patch the
+  // object that OWNS each method on an instance's prototype chain: Node's is
+  // Resolver.prototype, while Bun 1.3's Resolver is a factory returning an
+  // InternalResolver, so its own prototype is never consulted.
+  for (const [label, Ctor] of [
+    ['dns.Resolver', dns.Resolver],
+    ['dns.promises.Resolver', dns.promises.Resolver],
   ] as const) {
-    for (const key of DNS_QUERIES) patch(proto, key, wrapDns(`${label}.${key}`));
+    const done = new Set<string>();
+    for (let p: object | null = Object.getPrototypeOf(new Ctor()); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const key of DNS_QUERIES) {
+        if (done.has(key) || !Object.prototype.hasOwnProperty.call(p, key)) continue;
+        done.add(key);
+        patch(p, key, wrapDns(`${label}.${key}`));
+      }
+    }
   }
   // Bun (and the compiled binary) never rebinds named or namespace imports of
   // node:dns, so `import { lookup } from "node:dns"` keeps the original
