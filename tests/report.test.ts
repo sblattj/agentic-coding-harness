@@ -390,6 +390,20 @@ describe("report — truthful usage rendering", () => {
     assert.ok(!html.includes("branch-spend"));
   });
 
+  test("the trial chip reads the dir-name digits as UTC in any zone (#272)", () => {
+    const prev = process.env.TZ;
+    try {
+      for (const tz of ["UTC", "America/Los_Angeles", "Asia/Tokyo"]) {
+        process.env.TZ = tz;
+        const html = renderReport({ rootDir: "/tmp/t", labels: ["20260910-091011"], runs: [fakeRun({ trialLabel: "20260910-091011" })] }, { version: "0.0.0-test", generatedAt: new Date(0) });
+        assert.ok(html.includes('<span class="chip">2026-09-10 09:10:11 UTC</span>'), `TZ=${tz}`);
+      }
+    } finally {
+      if (prev === undefined) delete process.env.TZ;
+      else process.env.TZ = prev;
+    }
+  });
+
   test("ach report joins the RunRecord branch into the table (#47)", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "harness-report-branch-"));
     const state = path.join(dir, "state");

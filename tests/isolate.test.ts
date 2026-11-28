@@ -60,14 +60,15 @@ function fixture(): { repo: string; state: string } {
   return { repo, state };
 }
 
-const TEMPLATE = `'${NODE}' '${fake}' {prompt}`;
+// Lazy: `fake` is assigned in the root before() hook, which Bun runs later than Node.
+const template = (): string => `'${NODE}' '${fake}' {prompt}`;
 
 function cliArgs(args: string[]): string[] {
   return [...LOADER, CLI, ...args];
 }
 
 function runArgs(extra: string[]): string[] {
-  return ["run", "--agent", "custom", "--template", TEMPLATE, "--json", ...extra, "go"];
+  return ["run", "--agent", "custom", "--template", template(), "--json", ...extra, "go"];
 }
 
 function runCli(args: string[], state: string, cwd: string, env: Record<string, string> = {}) {
@@ -200,7 +201,7 @@ describe("ach run --isolate", () => {
 
   it("--repeat with --parallel 2 gives every child its own worktree", () => {
     const { repo, state } = fixture();
-    const r = runCli(["run", "--agent", "custom", "--template", TEMPLATE, "--isolate", "--repeat", "2", "--parallel", "2", "go"], state, repo, { MARKER: "rep" });
+    const r = runCli(["run", "--agent", "custom", "--template", template(), "--isolate", "--repeat", "2", "--parallel", "2", "go"], state, repo, { MARKER: "rep" });
     assert.equal(r.code, 0, r.stderr);
     const recs = listRunRecords(state);
     assert.equal(recs.length, 2);

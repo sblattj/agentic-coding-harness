@@ -917,12 +917,12 @@ function privacyStamp(mode: PrivacyMode | undefined): string {
   return mode === undefined || mode === "off" ? "" : `    <p class="meta privacy" data-privacy="${esc(mode)}">${esc(describePrivacy(mode))}</p>\n`;
 }
 
-/** Trial dir names are `YYYYMMDD-HHMMSS` timestamps; render them readably. */
+/** Trial dir names are `YYYYMMDD-HHMMSS` timestamps; render them readably. The digits are read as UTC so the " UTC" label is true in any zone. */
 function labelToTimestamp(label: string): string | null {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(label);
   if (!m) return null;
   const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
-  const d = new Date(iso);
+  const d = new Date(`${iso}Z`);
   if (Number.isNaN(d.getTime())) return null;
   return d.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
 }
