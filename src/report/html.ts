@@ -917,14 +917,19 @@ function privacyStamp(mode: PrivacyMode | undefined): string {
   return mode === undefined || mode === "off" ? "" : `    <p class="meta privacy" data-privacy="${esc(mode)}">${esc(describePrivacy(mode))}</p>\n`;
 }
 
-/** Trial dir names are `YYYYMMDD-HHMMSS` timestamps; render them readably. The digits are read as UTC so the " UTC" label is true in any zone. */
+/**
+ * Trial dir names are `YYYYMMDD-HHMMSS` wall-clock stamps (examples/trial-all.sh
+ * uses `date +%Y%m%d-%H%M%S`, the creating machine's local time); render the
+ * digits as written. No zone is known, so none is claimed, and the output does
+ * not depend on the zone of the process rendering it.
+ */
 function labelToTimestamp(label: string): string | null {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(label);
   if (!m) return null;
-  const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
-  const d = new Date(`${iso}Z`);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  const [y, mo, d, h, mi, se] = m.slice(1).map(Number) as [number, number, number, number, number, number];
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d || t.getUTCHours() !== h || t.getUTCMinutes() !== mi || t.getUTCSeconds() !== se) return null;
+  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
 }
 
 /** Package version for the footer. */
