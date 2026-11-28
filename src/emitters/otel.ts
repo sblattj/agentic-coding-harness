@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import crypto from 'node:crypto';
 import { VERSION } from '../version.ts';
 import { SpanKind, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import type { Span, Tracer } from '@opentelemetry/api';
@@ -79,8 +79,8 @@ function toUnixNano(ms: number): string {
 }
 
 function newIds(): { traceId: string; spanId: string } {
-  const traceId = randomUUID().replaceAll('-', '');
-  let spanId = randomUUID().replaceAll('-', '').slice(0, 16);
+  const traceId = crypto.randomUUID().replaceAll('-', '');
+  let spanId = crypto.randomUUID().replaceAll('-', '').slice(0, 16);
   if (spanId.startsWith('0')) spanId = `1${spanId.slice(1)}`;
   return { traceId, spanId };
 }

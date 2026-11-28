@@ -6,10 +6,11 @@
 // node:test runner use them), as is listen(): a test may still serve locally,
 // it just may not call out.
 //
-// Child processes the test spawns inherit the guard through NODE_OPTIONS, so
+// Child processes the test spawns inherit the guard through NODE_OPTIONS (BUN_OPTIONS for a Bun child), so
 // `ach stats` run as a subprocess is held to the same rule. A future fetch
 // added to the pricing/stats path therefore fails CI instead of shipping.
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 
@@ -24,6 +25,14 @@ const here = import.meta.url;
 const flag = `--import=${here}`;
 if (!(process.env.NODE_OPTIONS ?? "").includes(here)) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} ${flag}`.trim();
+}
+
+// Bun ignores NODE_OPTIONS and reads BUN_OPTIONS, so a Bun child needs
+// `--preload <absolute path>` there. Both variables are set whatever the
+// parent runtime is: each child runtime reads only its own.
+const file = fileURLToPath(here);
+if (!(process.env.BUN_OPTIONS ?? "").includes(file)) {
+  process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --preload ${file}`.trim();
 }
 
 if (!globalThis.__achNoNetwork) {

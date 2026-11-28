@@ -233,6 +233,7 @@ describe("--offline guard (#40)", () => {
   const guardChild = (body: string): string => {
     const env = { ...process.env };
     delete env.NODE_OPTIONS;
+    delete env.BUN_OPTIONS;
     const mod = new URL("../src/core/offline.ts", import.meta.url).href;
     const src = `import { installOfflineGuard, uninstallOfflineGuard } from ${JSON.stringify(mod)};
 import { get, request } from "node:https";
