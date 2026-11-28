@@ -1,6 +1,5 @@
 // desks.yaml loading (#204). Owner: roster seat. Signatures frozen in wave 0.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
@@ -10,6 +9,7 @@ import { ENGINE_PORT_OFFSET, type Layout } from "./types.ts";
 import { stateDir } from "../core/store.ts";
 import { VERSION } from "../version.ts";
 import { BUILTIN_DESK_ASSETS } from "./builtin-assets.gen.ts";
+import { homeDir } from "../core/home.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -58,7 +58,7 @@ export function loadLayout(file?: string): { layout: Layout; file: string | null
     if (!existsSync(f)) throw new Error(`desks: layout file not found: ${f}`);
     candidates.push(f);
   } else {
-    candidates.push(resolve("desks.yaml"), join(homedir(), ".config", "ach", "desks.yaml"));
+    candidates.push(resolve("desks.yaml"), join(homeDir(), ".config", "ach", "desks.yaml"));
   }
   for (const f of candidates) {
     if (existsSync(f)) return { layout: parseLayout(readFileSync(f, "utf8"), f), file: f };
@@ -197,7 +197,7 @@ export function parseLayout(text: string, source: string): Layout {
 /** `~` and `~/x` mean the home directory; any other relative path is relative to the layout file. */
 function resolveRolesDir(dir: string | undefined, source: string | undefined): string | undefined {
   if (!dir) return dir;
-  const expanded = dir === "~" ? homedir() : dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir;
+  const expanded = dir === "~" ? homeDir() : dir.startsWith("~/") ? join(homeDir(), dir.slice(2)) : dir;
   return !isAbsolute(expanded) && source && isAbsolute(source) ? resolve(dirname(source), expanded) : expanded;
 }
 

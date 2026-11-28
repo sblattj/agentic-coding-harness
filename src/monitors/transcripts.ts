@@ -21,12 +21,12 @@ import type { CanonicalTokenRecord as CentralTokenRecord } from "../core/types.t
 import { createReadStream, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { readFile, readdir } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { isPrimeSessionFile, parsePrimeSession } from "./prime.ts";
 import { copilotSessionStateRoot, isCopilotEventsFile, parseCopilotSession } from "./copilot.ts";
 import { TRANSCRIPT_SOURCES, type TranscriptSourceAgent } from "./transcript-sources.ts";
+import { homeDir } from "../core/home.ts";
 
 // ---------------------------------------------------------------------------
 // Canonical record
@@ -1149,12 +1149,12 @@ export function transcriptSources(opts: ScanOptions = {}): TranscriptSource[] {
   return [
     ...NATIVE_TRANSCRIPT_SOURCES.map((src) => ({
       agent: src.agent,
-      dir: opts[src.option] ?? src.root(homedir()),
+      dir: opts[src.option] ?? src.root(homeDir()),
       keep: src.keep,
       parse: src.parse,
     })),
     ...TRANSCRIPT_SOURCES.flatMap((src) =>
-      (opts.sourceRoots?.[src.agent as TranscriptSourceAgent] ?? src.defaultRoots(homedir())).map((dir) => ({ ...src, dir }))),
+      (opts.sourceRoots?.[src.agent as TranscriptSourceAgent] ?? src.defaultRoots(homeDir())).map((dir) => ({ ...src, dir }))),
   ];
 }
 

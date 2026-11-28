@@ -15,7 +15,6 @@ import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { roleNeedsRefresh, roleRefreshNote, writeRoleSent } from "../role-sent.ts";
 import { deskPaths } from "../roster.ts";
@@ -24,6 +23,7 @@ import type { Engine, EngineEvent, GoalStatus, HostSpec, McpServerDef } from "..
 import { ENGINE_PORT_OFFSET } from "../types.ts";
 import { inputRecipient } from "../boundaries.ts";
 import { readOpencodeGoal, setOpencodeGoal } from "./opencode-goals.ts";
+import { homeDir } from "../../core/home.ts";
 
 /** What start() needs from a spawned `opencode serve`. The default wraps node:child_process. */
 export interface ServeProcess {
@@ -156,7 +156,7 @@ export function opencodeSystemConfigDir(platform: NodeJS.Platform = process.plat
  * api "v2" adds $OPENCODE_CONFIG_DIR (which replaces the XDG dir in opencode 2) and the managed system directory.
  */
 export function opencodeConfigFiles(cwd: string, env: NodeJS.ProcessEnv = process.env, api: OpencodeApi = "v1"): string[] {
-  const home = env.HOME && env.HOME !== "" ? env.HOME : homedir();
+  const home = env.HOME && env.HOME !== "" ? env.HOME : homeDir();
   const cfgHome = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME !== "" ? env.XDG_CONFIG_HOME : join(home, ".config");
   const files = ["config.json", "opencode.json", "opencode.jsonc"].map((f) => join(cfgHome, "opencode", f));
   if (api === "v2") {

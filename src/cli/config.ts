@@ -24,7 +24,6 @@
 // entry beats every global tier for that agent.
 import { parseArgs as nodeParseArgs } from "node:util";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { HarnessError, type RunProfileInfo } from "../core/types.ts";
@@ -42,6 +41,7 @@ import { EXIT_CODES } from "./exit-codes.ts";
 import { DEFAULT_MASK_MODE, MASK_ENV, MASK_SINKS, MaskConfigSchema, SINK_DEFAULT_MASK_MODE, type MaskConfig } from "../core/masking.ts";
 import { DEFAULT_PRIVACY_MODE, PRIVACY_ENV } from "../core/privacy.ts";
 import { ALERTS_KEY, AlertsConfigSchema, alertsConfigProblems, parseAlertsConfig, type AlertRule } from "../core/alert-rules.ts";
+import { homeDir } from "../core/home.ts";
 
 export const CONFIG_ENV = "AGENTIC_CODING_HARNESS_CONFIG";
 export const STATE_DIR_ENV = "AGENTIC_CODING_HARNESS_STATE_DIR";
@@ -76,7 +76,7 @@ export const CONFIG_SCHEMA_URL =
 
 /** Where the default search looks (low to high precedence; a key in the
  *  project file overrides the same key in the user file). */
-export function userConfigPath(home: string = os.homedir()): string {
+export function userConfigPath(home: string = homeDir()): string {
   return path.join(home, ".config", "agentic-coding-harness", "config.json");
 }
 export function projectConfigPath(cwd: string = process.cwd()): string {
@@ -467,7 +467,7 @@ export function configCandidates(opts: { explicit?: string; env?: Env; cwd?: str
   ];
 }
 
-function expandHome(p: string, home: string = os.homedir()): string {
+function expandHome(p: string, home: string = homeDir()): string {
   if (p === "~") return home;
   if (p.startsWith("~/")) return path.join(home, p.slice(2));
   return p;
@@ -973,7 +973,7 @@ export function resolveRows(opts: {
   const sd = opts.merged.get("stateDir");
   if (isSet(env[STATE_DIR_ENV])) rows.push({ key: "stateDir", value: env[STATE_DIR_ENV], source: `env:${STATE_DIR_ENV}` });
   else if (sd !== undefined) rows.push({ key: "stateDir", value: sd.value, source: `file:${sd.file}` });
-  else rows.push({ key: "stateDir", value: path.join(os.homedir(), ".agentic-coding-harness"), source: "default" });
+  else rows.push({ key: "stateDir", value: path.join(homeDir(), ".agentic-coding-harness"), source: "default" });
   for (const section of opts.sections ?? CONFIG_SECTIONS) {
     for (const [flag, spec] of Object.entries(opts.tables[section])) {
       const key = `${section}.${flagToKey(flag)}`;

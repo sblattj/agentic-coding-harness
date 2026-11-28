@@ -17,16 +17,16 @@
 //   when a turn finishes. `--then` waits on that marker.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { parseClaudeSession } from "../monitors/transcripts.ts";
 import type { AgentEvent, CanonicalTokenRecord } from "../core/types.ts";
+import { homeDir } from "../core/home.ts";
 
 /** Claude Code's projects root: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects. */
 export function claudeProjectsRoot(env: NodeJS.ProcessEnv = process.env): string {
   const configDir = env.CLAUDE_CONFIG_DIR;
   if (configDir !== undefined && configDir !== "") return path.join(configDir, "projects");
-  return path.join(os.homedir(), ".claude", "projects");
+  return path.join(homeDir(), ".claude", "projects");
 }
 
 /**

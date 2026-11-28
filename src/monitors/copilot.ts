@@ -26,11 +26,11 @@
 // copy by (agent, sessionId) (src/cli/ach.ts runOwned, src/cli/transcript-view.ts claimed).
 
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { copilotUsageEvents, parseCopilotShutdownEvents } from "../adapters/copilot.ts";
 import type { CanonicalTokenRecord } from "./transcripts.ts";
 import { warnTranscript, type WarnFn } from "./transcript-warnings.ts";
+import { homeDir } from "../core/home.ts";
 
 /**
  * Default session-state root for a home-shaped dir. `$COPILOT_HOME` relocates
@@ -39,7 +39,7 @@ import { warnTranscript, type WarnFn } from "./transcript-warnings.ts";
  */
 export function copilotSessionStateRoot(home: string): string {
   const override = process.env.COPILOT_HOME;
-  const base = home === homedir() && override !== undefined && override !== "" ? override : join(home, ".copilot");
+  const base = home === homeDir() && override !== undefined && override !== "" ? override : join(home, ".copilot");
   return join(base, "session-state");
 }
 

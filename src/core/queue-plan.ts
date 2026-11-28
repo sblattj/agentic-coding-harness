@@ -7,9 +7,9 @@
 // `#` starts a comment at the start of a token; blank lines are skipped.
 // `--pre` / `--post` are consumed by the queue; every other trailing token is
 // passed through to `ach run` unchanged. `-` as the model means "no --model".
-import os from "node:os";
 import path from "node:path";
 import { HarnessError } from "./types.ts";
+import { homeDir } from "./home.ts";
 
 export interface PlanSlice {
   label: string;
@@ -84,8 +84,8 @@ const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const RESERVED_PASSTHROUGH = new Set(["--agent", "--model"]);
 
 function resolveAgainst(baseDir: string, p: string): string {
-  if (p === "~") return os.homedir();
-  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+  if (p === "~") return homeDir();
+  if (p.startsWith("~/")) return path.join(homeDir(), p.slice(2));
   return path.resolve(baseDir, p);
 }
 

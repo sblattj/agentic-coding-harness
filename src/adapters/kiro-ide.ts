@@ -45,6 +45,7 @@ import {
   AUTOPILOT_STATE_JS,
   READ_PERMISSION_MODE_JS,
 } from "./kiro-ide-cdp.ts";
+import { homeDir } from "../core/home.ts";
 
 export const KIRO_IDE_CAPABILITIES: AdapterCapabilities = {
   // A GUI app: needs a display session and a signed-in profile.
@@ -461,7 +462,7 @@ export class KiroIdeAdapter implements AgentAdapter {
     this.#pollMs = options.pollMs ?? 1000;
     this.#readyTimeoutMs = options.readyTimeoutMs ?? 60_000;
     this.#platform = options.platform ?? process.platform;
-    this.#homeDir = options.homeDir ?? os.homedir();
+    this.#homeDir = options.homeDir ?? homeDir();
     this.#recoverMs = options.recoverMs ?? 5000;
     this.#submitTimeoutMs = options.submitTimeoutMs ?? 15_000;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 15 * 60_000;

@@ -12,11 +12,11 @@
 // built-in always wins. Schema reference: docs/CUSTOM-AGENTS.md.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { AGENTS } from './types.js';
 import { CUSTOM_AGENT, getPath, type CustomAgentConfig } from '../adapters/custom.ts';
+import { homeDir } from './home.ts';
 
 const fieldPath = z.string().min(1);
 
@@ -135,8 +135,8 @@ export function descriptorDirs(opts: { cwd?: string; stateDir: string }): string
 }
 
 function expandHome(p: string): string {
-  if (p === '~') return os.homedir();
-  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  if (p === '~') return homeDir();
+  if (p.startsWith('~/')) return path.join(homeDir(), p.slice(2));
   return p;
 }
 

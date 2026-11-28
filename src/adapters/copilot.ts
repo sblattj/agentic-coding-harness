@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterCapabilities, AgentAdapter, CanonicalEvent, RunHandle, RunOptions } from './types.ts';
 import type {
@@ -21,6 +21,7 @@ import {
   type JsonlRunSpec,
   type SpawnFn,
 } from './shared.ts';
+import { homeDir } from '../core/home.ts';
 
 /**
  * GitHub Copilot CLI (`copilot`, npm `@github/copilot`). Headless runs use
@@ -73,7 +74,7 @@ export function nanoAiuToUsd(nanoAiu: number): number {
 /** Copilot's state dir: `$COPILOT_HOME`, else `~/.copilot`. */
 export function copilotHome(env: NodeJS.ProcessEnv = process.env): string {
   const home = env.COPILOT_HOME;
-  return home !== undefined && home !== '' ? home : join(homedir(), '.copilot');
+  return home !== undefined && home !== '' ? home : join(homeDir(), '.copilot');
 }
 
 /** `<copilot home>/session-state/<session id>/events.jsonl` (verified, copilot 1.0.93). */

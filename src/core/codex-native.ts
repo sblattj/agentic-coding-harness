@@ -14,7 +14,6 @@
 // Never fabricates: no rollout -> observed stays absent and the requested model
 // stays labelled "requested"; a child without a rollout is listed as missing,
 // never counted as zero.
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   parseCodexRolloutSession,
@@ -25,6 +24,7 @@ import {
   type CodexTokenTotals,
 } from "../monitors/transcripts.ts";
 import type { CanonicalTokenRecord, UsageAvailability } from "./types.ts";
+import { homeDir } from "./home.ts";
 
 /**
  * Codex sessions root as the codex CHILD resolves it: $CODEX_HOME/sessions,
@@ -35,7 +35,7 @@ import type { CanonicalTokenRecord, UsageAvailability } from "./types.ts";
 export function codexSessionsRoot(env: NodeJS.ProcessEnv = process.env): string {
   const codexHome = env.CODEX_HOME;
   if (codexHome !== undefined && codexHome !== "") return join(codexHome, "sessions");
-  const home = env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir();
+  const home = env.HOME !== undefined && env.HOME !== "" ? env.HOME : homeDir();
   return join(home, ".codex", "sessions");
 }
 

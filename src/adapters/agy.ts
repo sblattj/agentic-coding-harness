@@ -27,9 +27,9 @@ import type {
   SandboxPolicy,
 } from '../core/types.js';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
+import { homeDir } from '../core/home.ts';
 
 export const AGY_CAPABILITIES: AdapterCapabilities = {
   headless: true,
@@ -454,7 +454,7 @@ export class AgyAdapter implements AgentAdapter, CoreAgentAdapter {
       env: spec.env,
       scrubEnv: spec.sandbox?.scrubEnv,
     };
-    const home = spec.env?.HOME !== undefined && spec.env.HOME !== '' ? spec.env.HOME : homedir();
+    const home = spec.env?.HOME !== undefined && spec.env.HOME !== '' ? spec.env.HOME : homeDir();
     const parser = new AgyStreamParser(spec.model === undefined ? agyTranscriptModelReader(home) : undefined);
     const handle = this.#run(jsonlSpec, takeOnOutput(spec), (line) => parser.parse(line));
     return launchDriverHandle({

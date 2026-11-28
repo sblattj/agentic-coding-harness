@@ -34,6 +34,7 @@ import { createInterface } from 'node:readline';
 import tls from 'node:tls';
 import type { Readable } from 'node:stream';
 import type { CanonicalTokenRecord } from '../core/types.js';
+import { homeDir } from '../core/home.js';
 
 export const DEFAULT_MITM_PORT = 8888;
 
@@ -647,7 +648,7 @@ export function tapCaBundle(caPath: string, port: number = DEFAULT_MITM_PORT, di
 // Env to launch kiro-cli through the tap (see module comment).
 export function tapEnv(
   port: number = DEFAULT_MITM_PORT,
-  caPath: string = path.join(os.homedir(), '.mitmproxy', 'mitmproxy-ca-cert.pem'),
+  caPath: string = path.join(homeDir(), '.mitmproxy', 'mitmproxy-ca-cert.pem'),
 ): NodeJS.ProcessEnv {
   return { HTTPS_PROXY: `http://127.0.0.1:${port}`, SSL_CERT_FILE: tapCaBundle(caPath, port), NODE_EXTRA_CA_CERTS: caPath };
 }

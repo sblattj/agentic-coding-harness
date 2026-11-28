@@ -21,7 +21,6 @@
 
 import { constants as fsConstants, accessSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { parseArgs, promisify } from "node:util";
@@ -47,6 +46,7 @@ import { stateDir as defaultStateDir } from "../core/store.ts";
 import { descriptorDirs, loadAgentDescriptors } from "../core/agent-descriptors.ts";
 import { splitTemplate } from "../adapters/custom.ts";
 import { AGENTS, HarnessError, isKnownAgent, type AgentName, type CanonicalTokenRecord } from "../core/types.ts";
+import { homeDir } from "../core/home.ts";
 
 /**
  * `skipped` (issue #216): the agent is not installed / not running and doctor
@@ -161,7 +161,7 @@ const MODEL_FAMILY: Partial<Record<AgentName, { re: RegExp; label: string }>> = 
 // ------------------------------------------------------------------ helpers
 
 function homeOf(env: NodeJS.ProcessEnv): string {
-  return env.HOME && env.HOME !== "" ? env.HOME : os.homedir();
+  return env.HOME && env.HOME !== "" ? env.HOME : homeDir();
 }
 
 function isExecutableFile(p: string): boolean {

@@ -1,5 +1,4 @@
 import { readdirSync, readFileSync, type Dirent } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { isPrimeSessionFile } from '../monitors/prime.ts';
@@ -13,6 +12,7 @@ import type {
   SandboxPolicy,
 } from '../core/types.js';
 import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
+import { homeDir } from "../core/home.ts";
 
 /**
  * Prime Intellect's Prime Agent (`prime-agent`, a pi-mono–style agent).
@@ -336,7 +336,7 @@ export function createPrimeLineParser(): (line: string) => CanonicalEvent[] {
 }
 
 /** prime-agent's state dir (sessions/, session-artifacts/). */
-export const PRIME_AGENT_DIR = join(homedir(), '.prime', 'agent');
+export const PRIME_AGENT_DIR = join(homeDir(), '.prime', 'agent');
 
 /**
  * Usage events for every subagent session spawned under one root session:

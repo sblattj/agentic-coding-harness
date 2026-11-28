@@ -8,7 +8,6 @@
 // dependency is injectable (DesksApiDeps) so tests run against a fake service.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch, type FSWatcher } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { homedir } from "node:os";
 import * as realService from "../desks/service.ts";
 import { hostAttach, hostHealth, hostSubscribe, hostTarget, type HostTarget } from "../desks/host-client.ts";
 import { deskPaths, readDecisions, readHostToken, readRoster, validStackName } from "../desks/roster.ts";
@@ -18,6 +17,7 @@ import { kiroIdeDefaultBin, resolveOnPath, runDoctor, scanMcp, type DoctorCheck 
 import { WEB_API_PREFIX } from "../desks/types.ts";
 import { requestHasToken } from "./auth.ts";
 import type { Decision, DeskMessage, HostEvent, Layout, RosterRow, RosterView, TerminalKind } from "../desks/types.ts";
+import { homeDir } from "../core/home.ts";
 
 export interface DesksApiOptions {
   stateDir: string;
@@ -89,7 +89,7 @@ function pathFromBinaryCheck(c: DoctorCheck | undefined): string | undefined {
 /** Every adapter ach knows, from the same checks `ach doctor` runs (binary on PATH + auth). */
 export async function probeEngines(env: NodeJS.ProcessEnv = process.env, stateDir?: string): Promise<DeskEngineInfo[]> {
   const doctorAgents = AGENTS.filter((a) => !SHALLOW_ONLY.has(a));
-  const report = await runDoctor({ agents: doctorAgents, env, cwd: homedir(), versionTimeoutMs: 5_000, ...(stateDir !== undefined ? { stateDir } : {}) });
+  const report = await runDoctor({ agents: doctorAgents, env, cwd: homeDir(), versionTimeoutMs: 5_000, ...(stateDir !== undefined ? { stateDir } : {}) });
   return AGENTS.map((agent): DeskEngineInfo => {
     if (agent === "kiro") {
       const p = resolveOnPath(env.KIRO_CLI_BIN && env.KIRO_CLI_BIN !== "" ? env.KIRO_CLI_BIN : "kiro-cli", env.PATH);
@@ -162,7 +162,7 @@ export async function listDeskMcps(stateDir: string, stack: string, env: NodeJS.
     agents.add(r.agent);
   }
   if (agents.size === 0) agents.add("opencode"); // no layout and no roster: the default engine
-  const cwd = layout?.cwd ?? homedir();
+  const cwd = layout?.cwd ?? homeDir();
   for (const a of agents) {
     if (!(AGENTS as readonly string[]).includes(a)) continue;
     try {
