@@ -2,7 +2,8 @@
 // pricing.ts), so nothing in stats/watch/dash/web NEEDS the network. This
 // module turns that into an enforced guarantee: installOfflineGuard() wraps
 // the outbound primitives (global fetch, node:http/https request+get,
-// net.connect/createConnection, tls.connect, dns.lookup) so any
+// net.connect/createConnection, tls.connect, and every node:dns query:
+// lookup, resolve*, reverse, Resolver instances, and Bun.dns under Bun) so any
 // attempt to reach a non-loopback host throws a named OfflineViolation
 // instead of silently going out.
 //
@@ -112,6 +113,19 @@ function netHost(args: unknown[]): string | null {
   return typeof second === 'string' ? second : 'localhost';
 }
 
+/**
+ * node:dns calls that send a query (lookup goes to the OS resolver, the rest
+ * to the configured DNS servers). Each takes the name or address first.
+ */
+const DNS_QUERIES = [
+  'lookup', 'lookupService', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCaa', 'resolveCname',
+  'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa', 'resolveSrv', 'resolveTlsa', 'resolveTxt',
+  'reverse',
+];
+
+/** Bun.dns members that never send a query: server config, cache stats, flag constants. */
+const BUN_DNS_LOCAL = new Set(['getServers', 'setServers', 'getCacheStats', 'ADDRCONFIG', 'ALL', 'V4MAPPED']);
+
 function dnsHost(args: unknown[]): string {
   return typeof args[0] === 'string' ? args[0] : '';
 }
@@ -155,10 +169,31 @@ export function installOfflineGuard(): () => void {
   patch(net, 'connect', wrapNet('net.connect'));
   patch(net, 'createConnection', wrapNet('net.createConnection'));
   patch(tls, 'connect', wrapNet('tls.connect'));
-  patch(dns, 'lookup', wrapDns('dns.lookup'));
-  patch(dns.promises, 'lookup', wrapDns('dns.promises.lookup'));
+  for (const key of DNS_QUERIES) {
+    patch(dns, key, wrapDns(`dns.${key}`));
+    patch(dns.promises, key, wrapDns(`dns.promises.${key}`));
+  }
+  // A Resolver instance carries its own methods; the class object is shared by
+  // every import form, so patching its prototype covers `new Resolver()` too.
+  for (const [label, proto] of [
+    ['dns.Resolver', dns.Resolver.prototype],
+    ['dns.promises.Resolver', dns.promises.Resolver.prototype],
+  ] as const) {
+    for (const key of DNS_QUERIES) patch(proto, key, wrapDns(`${label}.${key}`));
+  }
+  // Bun (and the compiled binary) never rebinds named or namespace imports of
+  // node:dns, so `import { lookup } from "node:dns"` keeps the original
+  // (#273). Its node:dns functions all call into Bun.dns, so patch that layer.
+  const bunDns = (globalThis as { Bun?: { dns?: unknown } }).Bun?.dns;
+  if (bunDns !== undefined && bunDns !== null) {
+    for (const key of Object.keys(bunDns)) {
+      if (BUN_DNS_LOCAL.has(key)) continue;
+      patch(bunDns, key, wrapDns(`Bun.dns.${key}`));
+    }
+  }
   // Without this, `import { get } from "node:https"` and namespace imports
-  // keep the original functions: only the default export object was patched.
+  // keep the original functions under Node: only the default export object
+  // was patched.
   syncBuiltinESMExports();
   return uninstallOfflineGuard;
 }
