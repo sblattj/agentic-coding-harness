@@ -4,6 +4,16 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-11-29
+
+### Added
+
+- `ach bakeoff <plan.json>` compares SDLC methods across agent builders (Fixes #281). It runs methods x builders x runs against one frozen contract, each cell in a fresh clone at a pinned SHA with refs past the base removed, and scores every build black-box with a hidden acceptance suite plus an optional live smoke, shown in its own column. A judge blind-reviews one diff per call with method traces redacted, and a finding counts only when its quote is found at the cited line. Method plugins (`init`, `preamble`, `markers`, `traceGlobs`, `traceWords`) install under an isolated per-cell HOME. The page is self-contained HTML with the grid and spread per cell, ranking, per-run results, verified defects, an acceptance checks matrix, tool versions, and tokens and wall time per cell (tokens only, never currency). See docs/BAKEOFF.md.
+- Tokens and effort are read from transcripts for claude and codex builders; a cell whose transcript shows another effort is flagged. Advisor tokens are split out (`advisor`, `excludingAdvisor`) with their own page columns.
+- Leak guard: watched global dirs are diffed per cell. A change counts as contamination only when a path segment matches a method marker or trace word; other changes become a warning. `watch.ignore` (default `~/.claude/skills/synced/**`) and `watch.strict` tune it. Contaminated cells are still scored but kept out of the grid and ranking.
+- Re-running the same command resumes: finished cells are skipped, re-classified and re-scored on the checkout as built, without a rebuild. Work left on a side branch is noted on the page.
+- `parallelBy: "agent"` runs one lane per builder agent, and `maxTokens` stops new launches once spend reaches the cap (exit 1, spent vs cap on the page).
+
 ## [0.41.0] - 2026-11-29
 
 ### Added
