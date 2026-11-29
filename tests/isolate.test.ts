@@ -12,6 +12,7 @@ import { after, before, describe, it } from "node:test";
 import { createMatrixDriver, expandMatrix, parseMatrixPlan, runMatrix } from "../src/cli/trial-matrix.ts";
 import { isolateBranchName, isolateOptionsFromFlags, materializeNodeModules, prepareIsolation } from "../src/core/isolate.ts";
 import { RunRecordSchema, listRunRecords } from "../src/core/registry.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 const NODE = process.execPath;
@@ -20,7 +21,6 @@ const LOADER = TSX_LOADER;
 /** Fake agent: writes <marker>.txt into its cwd, optionally waits, then prints what other markers it can see. */
 const FAKE_AGENT = `
 import fs from 'node:fs';
-import { TSX_LOADER } from "./support/tsx-loader.ts";
 const marker = process.env.MARKER ?? 'agent';
 fs.writeFileSync(marker + '.txt', 'written by ' + marker + '\\n');
 const wait = Number(process.env.WAIT_MS ?? 0);
