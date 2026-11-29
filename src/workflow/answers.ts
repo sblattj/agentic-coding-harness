@@ -10,6 +10,15 @@ const draft7 = new Ajv.default(ajvOptions);
 const draft2019 = new Ajv2019.default(ajvOptions);
 const draft2020 = new Ajv2020.default(ajvOptions);
 
+/** The trimmed reply, then the body of each Markdown code fence in order. */
+export function jsonCandidates(answer: string): string[] {
+  const candidates = [answer.trim()];
+  for (const match of answer.matchAll(/^[ \t]*\x60{3,}[ \t]*(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\x60{3,}[ \t]*$/gim)) {
+    candidates.push(match[1]!);
+  }
+  return candidates;
+}
+
 export function answerParser(schema: StepOptions["schema"]): (answer: string) => CheckedAnswer {
   if (schema === undefined) return (answer) => answer.trim() === "" ? { invalid: "Missing answer" } : { value: answer.trim() };
   if (typeof schema === "object" && Object.keys(schema).length === 1 && Array.isArray(schema.vote)) {
@@ -29,14 +38,22 @@ export function answerParser(schema: StepOptions["schema"]): (answer: string) =>
     : typeof dialect === "string" && dialect.includes("2019-09") ? draft2019 : draft2020;
   const validate = ajv.compile(schema);
   return (answer) => {
-    let value: unknown;
-    try {
-      value = JSON.parse(answer.trim().replace(/^\x60{3}(?:json)?\s*\n([\s\S]*?)\n\x60{3}$/i, "$1")) as unknown;
-    } catch {
-      return { invalid: "Answer is missing or is not JSON" };
+    // The whole reply first, then each fenced block in order: members often
+    // put a sentence before or after the fence, or show an example first.
+    // The first candidate that parses and validates wins; otherwise report
+    // the schema error of the first one that parsed.
+    let firstError: string | undefined;
+    for (const candidate of jsonCandidates(answer)) {
+      let value: unknown;
+      try {
+        value = JSON.parse(candidate) as unknown;
+      } catch {
+        continue;
+      }
+      if (validate(value)) return { value };
+      firstError ??= ajv.errorsText(validate.errors);
     }
-    if (!validate(value)) return { invalid: ajv.errorsText(validate.errors) };
-    return { value };
+    return { invalid: firstError ?? "Answer is missing or is not JSON" };
   };
 }
 

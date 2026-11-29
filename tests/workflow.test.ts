@@ -480,3 +480,60 @@ it("workflow propose-attack-judge sends the code winner and every objection to t
   // The judge-only step lists the code tally of every earlier agent step.
   assert.ok(final.includes(`- step 1 recommendation: "weekly" (5: ${astra}, ${sol}, ${opus}, ${fable}, ${neon}) vs "monthly" (1: ${carbon})`), final);
 });
+
+it("workflow JSON Schema accepts a fenced JSON answer with prose around it, and still rejects prose with no valid JSON", async (t) => {
+  const f = await setup(t);
+  await writeFile(f.script, `export default ({ agent }) => agent("Pick", {
+    schema: { type: "object", required: ["pick"], properties: { pick: { enum: ["a", "b"] } }, additionalProperties: false },
+  });`);
+  const fence = (body: string) => "\x60\x60\x60json\n" + body + "\n\x60\x60\x60";
+  await f.setFixture({ steps: { 1: {
+    "*": { answer: '{"pick":"a"}' },
+    // Prose before the fence: what a live member sent before this fix.
+    [opus]: { answer: "Searches are done; here is the JSON verdict.\n\n" + fence('{"pick":"a"}') },
+    // Prose after the fence, and a bare fence with no language tag.
+    [fable]: { answer: "\x60\x60\x60\n" + '{"pick":"b"}' + "\n\x60\x60\x60\nThat is my answer." },
+    // An example block that fails the schema, then the real answer.
+    [neon]: { answer: "Format:\n" + fence('{"pick":"<a or b>"}') + "\nAnswer:\n" + fence('{"pick":"b"}') },
+    // Prose only, and a fence holding invalid JSON: both stay invalid.
+    [sol]: { answer: "I pick a." },
+    [carbon]: { answer: "Here:\n" + fence("{pick: a}") },
+    judge: { answer: "## Final answer\nA\n\n## Disagreements\nFable and Neon picked b." },
+  } } });
+  const result = await f.start();
+  assert.equal(result.code, 0, result.stderr);
+  const tally = await json<Tally>(join(result.dir, "step-1", "tally.json"));
+  assert.deepEqual(tally.invalid, [sol, carbon]);
+  assert.deepEqual(tally.fields.pick, [
+    { value: "a", count: 2, members: [astra, opus] },
+    { value: "b", count: 2, members: [fable, neon] },
+  ]);
+});
+
+it("workflow standalone judge() receives every earlier agent step's valid answers and tally", async (t) => {
+  const f = await setup(t);
+  await writeFile(f.script, `export default async ({ agent, judge }) => {
+    await agent("Vote yes or no", { schema: { vote: ["yes", "no"] } });
+    await agent("Name one risk");
+    await judge("Write the final recommendation");
+  };`);
+  await f.setFixture({ steps: {
+    1: { ...good, [carbon]: { answer: "no" }, [sol]: { answer: "maybe" } },
+    2: { ...good, "*": { answer: "Risk marker shared" }, [neon]: { answer: "Risk marker neon" } },
+    3: { judge: { answer: "## Final answer\nYes\n\n## Disagreements\nCarbon said no." } },
+  } });
+  const result = await f.start();
+  assert.equal(result.code, 0, result.stderr);
+  const judgePrompt = await readFile(join(result.dir, "step-3", "judge-prompt.txt"), "utf8");
+  assert.match(judgePrompt, /Write the final recommendation/);
+  assert.doesNotMatch(judgePrompt, /Valid panel answers:\n\n\[\]/);
+  const tally1 = await json<Tally>(join(result.dir, "step-1", "tally.json"));
+  const tally2 = await json<Tally>(join(result.dir, "step-2", "tally.json"));
+  assert.ok(judgePrompt.includes(JSON.stringify(tally1, null, 2)), "step 1 tally");
+  assert.ok(judgePrompt.includes(JSON.stringify(tally2, null, 2)), "step 2 tally");
+  for (const marker of ["Risk marker shared", "Risk marker neon", `"member": "${carbon}"`, `"step": 1`, `"step": 2`]) {
+    assert.ok(judgePrompt.includes(marker), marker);
+  }
+  // Only valid answers reach the judge.
+  assert.doesNotMatch(judgePrompt, /"vote": "maybe"/);
+});
