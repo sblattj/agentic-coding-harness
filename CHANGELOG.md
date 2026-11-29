@@ -4,6 +4,16 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-11-29
+
+### Added
+
+- `ach workflow <script>` runs a scripted workflow across a multi-frontier model panel (Fixes #279). Scripts use `phase`, `agent`, `parallel` and `pipeline`. The default panel is codex `gpt-6.2-astra` and `gpt-6.2-sol`, claude `claude-opus-5-5` and `claude-fable-5-2`, agy `gemini-4-neon` and `gemini-4-carbon`, each at `medium`; `workflow.panel` replaces it and a step can override it. Answers are validated against a JSON schema or a vote list and tallied in code (`tally.json`), and a judge model (default `claude-opus-5-5`) writes `judge.md`, with the code tally's disagreements on choice fields appended. Each run writes `run.json`, per-step prompts, raw and parsed answers, and a self-contained `report.html`. `--background` returns a run id; status and cancel work from the CLI and over MCP (`harness_workflow_run`, `harness_workflow_status`, `harness_workflow_cancel`). New config keys: `workflow.panel`, `workflow.judge`, `workflow.wallMinutes`, `workflow.effort`, `workflow.runDir`, `workflow.mock`. See docs/WORKFLOW.md.
+- Per-step deny lists, enforced natively per host: claude gets an empty strict MCP config plus `disallowedTools`; codex switches off every server in its `config.toml` with `-c mcp_servers.<name>.enabled=false`; agy runs in an isolated HOME with only its sign-in token linked. An entry a host cannot enforce fails that member before launch as `blocked`.
+- `ach workflow --smoke-deny [--smoke-tool <name>]` asks every member to call a denied tool and passes a member only on evidence from its own transcript. The repo has two examples, `examples/smoke.ts` and `examples/propose-attack-judge.ts`.
+- `--mock` and `--fixture` run a workflow on scripted fake hosts, with no CLI binaries or sign-in.
+- Exit codes: 3 no valid answers, 4 judge failed, 5 smoke failed (2 stays usage, 1 other failures).
+
 ## [0.40.0] - 2026-11-28
 
 ### Added
