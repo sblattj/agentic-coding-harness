@@ -1,0 +1,2 @@
+{"type":"step","agent":"claude","sessionId":"GONE"}
+{"type":"usage","agent":"claude","finalAccounting":true,"data":{"input":2,"output":15,"cacheRead":24,"cacheWrite":19,"reasoning":0,"models":[{"model":"opus-x","input":2,"output":15,"cacheRead":24,"cacheWrite":19,"reasoning":0}]}}

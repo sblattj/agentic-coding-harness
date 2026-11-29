@@ -143,4 +143,5 @@ These commands have their own exit codes and do not use the ladder above. Each c
 - `ach queue run`: `0` drained, `1` a slice or `post` hook failed, `40` `--max-hours` expired, `130` interrupted. See [QUEUE.md](QUEUE.md#exit-codes).
 - `ach replay vet`: `0` pass or warn, `1` usage or `gh` error, `40` a vet check failed. See [REPLAY.md](REPLAY.md).
 - `ach smoke`: `0` every step passed or was fixed, `1` friction left, `2` usage (missing file, bad flag, no runnable steps). See [SMOKE.md](SMOKE.md#exit-codes).
+- `ach bakeoff`: `0` every selected cell ended `done` (and every judge succeeded, when the review phase ran), `1` a cell timed out, errored, was contaminated, hit a provider limit or has not run, or a judge failed, `2` usage (bad flag, bad plan, unreadable plan or contract, unknown `--only` id). See [BAKEOFF.md](BAKEOFF.md).
 - Config file errors (any command, and `ach config`): `1`, before the command does any work, with a message naming the file, section and key (unknown section, unknown key, wrong type, invalid JSON, or a missing `--config` file). See [CONFIG.md](CONFIG.md#errors).

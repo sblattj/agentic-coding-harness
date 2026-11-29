@@ -1,0 +1,2 @@
+{"type":"assistant","effort":"medium","message":{"id":"a","model":"opus-x","usage":{"input_tokens":1,"output_tokens":1}}}
+{"type":"assistant","effort":"high","message":{"id":"b","model":"opus-x","usage":{"input_tokens":1,"output_tokens":1}}}

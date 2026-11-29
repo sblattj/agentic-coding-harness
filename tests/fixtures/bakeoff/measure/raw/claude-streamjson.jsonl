@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"S1","model":"opus-x","skills":["alpha-skill","raw-skill"],"slash_commands":["raw-cmd","alpha-skill"]}
+{"type":"assistant","message":{"id":"r1","model":"opus-x","usage":{"input_tokens":999,"output_tokens":999}}}

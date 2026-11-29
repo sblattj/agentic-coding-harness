@@ -1,0 +1,7 @@
+{"type":"attachment","attachment":{"type":"skill_listing","names":["alpha-skill","beta-skill"],"content":"- alpha-skill\n- beta-skill"}}
+{"type":"api-request","params":{"output_config":{"effort":"medium"}}}
+{"type":"assistant","effort":"medium","message":{"id":"m1","model":"opus-x","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}
+{"type":"assistant","effort":"medium","message":{"id":"m1","model":"opus-x","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}
+{"type":"user","message":{"content":"hi"}}
+{"type":"assistant","effort":"medium","message":{"id":"m2","model":"opus-x","usage":{"input_tokens":1,"output_tokens":2,"iterations":[{"type":"message","input_tokens":1,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},{"type":"advisor_message","model":"adv-y","input_tokens":50,"output_tokens":7}]}}}
+not json at all

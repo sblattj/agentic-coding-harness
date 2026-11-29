@@ -281,6 +281,7 @@ usage or rate limit (429, `overloaded`, `hit your session limit`) is `skipped-pr
 verdict, not a failure, and run again next time, like an unavailable CLI. The plan schema, task
 directories (`task.md`, `setup.sh`, `verify.sh`), and ledger format are in
 [docs/TRIALS.md](docs/TRIALS.md#ach-trial---matrix-resumable-trial-grids).
+To compare SDLC methods x builders on one frozen contract (fresh clone per cell, hidden acceptance, blind review), see [docs/BAKEOFF.md](docs/BAKEOFF.md).
 
 To compare agents without writing tasks, run the bundled suite: 12 self-verifying
 shell, JavaScript and Python tasks, with every installed agent by default.

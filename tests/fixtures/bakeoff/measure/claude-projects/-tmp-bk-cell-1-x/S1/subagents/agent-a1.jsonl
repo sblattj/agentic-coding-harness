@@ -1,0 +1,2 @@
+{"type":"api-request","params":{"output_config":{"effort":"medium"}}}
+{"type":"assistant","effort":"medium","message":{"id":"s1","model":"sonnet-z","usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":5,"cache_creation_input_tokens":6}}}

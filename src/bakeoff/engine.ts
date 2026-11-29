@@ -1,0 +1,1151 @@
+// `ach bakeoff` (#281): the engine. Walks the plan's cells run-major; each
+// cell is a fresh clone of a bakeoff-owned mirror at the base SHA, its method
+// init, one builder launch through the injected Driver (with retries), the
+// diff, the token measure, the contamination checks and the hidden scoring.
+// Then the blind review (one judge run per letter) and the HTML page.
+// See docs/BAKEOFF.md for the out-dir layout and the resume rules.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import type { Driver } from "../core/driver.ts";
+import { isProviderLimitText, providerLimitReason } from "../core/provider-limit.ts";
+import { readRunRecord, resolveRawTranscript } from "../core/registry.ts";
+import type { RunResult, RunSpec, SandboxPolicy } from "../core/types.ts";
+import { HarnessError } from "../core/types.ts";
+import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
+import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
+import {
+  DEFAULT_GLOBAL_WATCH,
+  type AttemptRecord,
+  type BakeoffPlan,
+  type BakeoffResults,
+  type BlindFinding,
+  type BuilderSpec,
+  type CellId,
+  type CellOutcome,
+  type CellResult,
+  type ContaminationResult,
+  type JudgeSpec,
+  type MethodSpec,
+  type TokenMeasure,
+} from "./types.ts";
+
+// ------------------------------------------------------------------ deps
+
+export interface MeasureInput {
+  agent: string;
+  sessionId?: string;
+  cwd: string;
+  rawTranscript?: string;
+  startedAt: number;
+  endedAt: number;
+  requestedEffort?: string;
+  claudeProjectsDir?: string;
+  codexSessionsDir?: string;
+}
+export type MeasureFn = (o: MeasureInput) => TokenMeasure | null;
+
+export interface BlindDeps {
+  buildBlindSet(o: { cells: CellResult[]; methods: MethodSpec[]; dir: string }): {
+    key: Record<string, CellId>;
+    files: Record<string, string>;
+    leaks: Record<string, number>;
+  };
+  judgePrompt(o: { letter: string; diffFile: string; contractFile: string; outFile: string }): string;
+  parseFindings(file: string, letter: string): BlindFinding[];
+  verifyFinding(f: BlindFinding, repoDir: string): boolean;
+  unblind(findings: BlindFinding[], key: Record<string, CellId>): BlindFinding[];
+}
+
+export type RenderPageFn = (r: BakeoffResults) => string;
+
+export interface EngineDeps {
+  measure?: MeasureFn;
+  blind?: BlindDeps;
+  renderPage?: RenderPageFn;
+}
+
+// Literal specifiers so a compiled binary bundles the siblings.
+async function loadMeasure(): Promise<MeasureFn> {
+  const m = await import("./measure.ts");
+  return m.measureTranscripts;
+}
+async function loadBlind(): Promise<BlindDeps> {
+  const m = await import("./blind.ts");
+  return { buildBlindSet: m.buildBlindSet, judgePrompt: m.judgePrompt, parseFindings: m.parseFindings, verifyFinding: m.verifyFinding, unblind: m.unblind };
+}
+async function loadRenderPage(): Promise<RenderPageFn> {
+  const m = await import("./page.ts");
+  return m.renderPage;
+}
+
+// ------------------------------------------------------------------ options / output
+
+export type BakeoffPhase = "build" | "review" | "page";
+export const BAKEOFF_PHASES: readonly BakeoffPhase[] = ["build", "review", "page"];
+
+export interface RunBakeoffOptions {
+  /** The plan file (its dir is the cwd of acceptance/smoke and the base of relative paths). */
+  planPath: string;
+  /** Required unless dryRun. */
+  driver?: Driver;
+  dryRun?: boolean;
+  /** Restrict to these cell ids. */
+  only?: string[];
+  /** Default: every phase. */
+  phases?: BakeoffPhase[];
+  log: (line: string) => void;
+  deps?: EngineDeps;
+  /** ach state dir, to read the RunRecord's rawTranscript. Absent: no record lookup. */
+  stateDir?: string;
+}
+
+export interface DryRunEntry {
+  cellId: CellId;
+  repoDir: string;
+  /** Where the method version will come from: versions.json, versionCmd, plan version, or none. */
+  versionSource: string;
+  promptFile: string;
+  launch: {
+    agent: string;
+    model?: string;
+    effort?: string;
+    wallMs: number;
+    extraArgs: string[];
+    permissionMode?: string;
+    envKeys: string[];
+  };
+}
+
+/** One judge launch in the review phase. */
+export interface JudgeAttempt {
+  letter: string;
+  /** 1-based; a retried judge has one row per attempt, the last row is the verdict. */
+  attempt?: number;
+  runId?: string;
+  sessionId?: string;
+  exitStatus: string;
+  providerLimit?: boolean;
+  startedAt: number;
+  endedAt: number;
+  wallMs: number;
+  findings: number;
+  error?: string;
+  tokens?: TokenMeasure;
+  recordTokens?: AttemptRecord["recordTokens"];
+}
+
+/** results.json: BakeoffResults (frozen) plus the review phase's own record. */
+export interface BakeoffResultsFile extends BakeoffResults {
+  review?: {
+    judges: JudgeAttempt[];
+    /** letter -> count of trace words / method names stripped from the blind diff. */
+    leaks: Record<string, number>;
+  };
+}
+
+export interface BakeoffRunOutput {
+  outDir: string;
+  /** Selected cell ids (after --only), run-major order. */
+  selected: CellId[];
+  /** Selected cells with a cell.json (absent ones never finished). */
+  cells: CellResult[];
+  results?: BakeoffResultsFile;
+  dryRun?: DryRunEntry[];
+  /** true when the review phase ran in THIS invocation (gates the exit code on its judges). */
+  reviewRan?: boolean;
+}
+
+/** 0 when every selected cell finished with outcome done and (when review ran this invocation) every judge succeeded; 1 otherwise. */
+export function bakeoffExitCode(out: BakeoffRunOutput): 0 | 1 {
+  if (out.dryRun !== undefined) return 0;
+  const byId = new Map(out.cells.map((c) => [c.cellId, c]));
+  if (!out.selected.every((id) => byId.get(id)?.outcome === "done")) return 1;
+  if (out.reviewRan === true && (out.results?.reviewIncomplete?.length ?? 0) > 0) return 1;
+  return 0;
+}
+
+// ------------------------------------------------------------------ constants
+
+/** Outcomes that are a verdict: skipped on the next invocation. */
+const FINAL_OUTCOMES: ReadonlySet<CellOutcome> = new Set(["done", "timeout", "error", "contaminated"]);
+const DEFAULT_RETRIES = 1;
+const DEFAULT_JUDGE_WALL_MINUTES = 30;
+/** claude passes --max-turns itself (default 250): a long build must not end turn_limit. */
+const BUILD_MAX_TURNS = 5000;
+const CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox";
+
+export const PROMPT_FOOTER = [
+  "---",
+  "Ground rules for this task:",
+  "- Leave your work in this checkout's working tree, or commit it on the current branch.",
+  "- Do not push, do not create or add git remotes, and do not open pull requests.",
+  "- Do not modify files outside this checkout.",
+].join("\n");
+
+/** prompt.txt: preamble + "\n\n" + the contract text (byte for byte) + the fixed footer. */
+export function buildPrompt(preamble: string, contract: string): string {
+  return `${preamble}\n\n${contract}\n\n${PROMPT_FOOTER}\n`;
+}
+
+/** Launch shape shared by builders and the judge. Bypass permissions for both claude and codex. */
+export function launchShape(agent: string, extraArgs: readonly string[] = []): { sandbox?: SandboxPolicy; extraArgs: string[]; env: Record<string, string> } {
+  if (agent === "claude") {
+    return {
+      // src/adapters/claude.ts claudeSandboxArgs: permissionMode passes through as --permission-mode.
+      sandbox: { permissionMode: "bypassPermissions" },
+      extraArgs: [...extraArgs],
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG: "1" },
+    };
+  }
+  if (agent === "codex") {
+    return { extraArgs: extraArgs.includes(CODEX_BYPASS) ? [...extraArgs] : [CODEX_BYPASS, ...extraArgs], env: {} };
+  }
+  return { extraArgs: [...extraArgs], env: {} };
+}
+
+// ------------------------------------------------------------------ small helpers
+
+interface ExecResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  error?: string;
+}
+
+function exec(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; logFile?: string } = {}): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd: o.cwd, env: o.env ?? process.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    } catch (e) {
+      resolve({ code: null, stdout, stderr, timedOut, error: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    const tee = (b: Buffer): void => {
+      if (o.logFile !== undefined) fs.appendFileSync(o.logFile, b);
+    };
+    child.stdout?.on("data", (b: Buffer) => {
+      stdout += b.toString("utf8");
+      tee(b);
+    });
+    child.stderr?.on("data", (b: Buffer) => {
+      stderr += b.toString("utf8");
+      tee(b);
+    });
+    const timer =
+      o.timeoutMs !== undefined
+        ? setTimeout(() => {
+            timedOut = true;
+            try {
+              if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+            } catch {
+              /* gone */
+            }
+          }, o.timeoutMs)
+        : undefined;
+    let settled = false;
+    child.on("error", (e) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ code: null, stdout, stderr, timedOut, error: e.message });
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+  });
+}
+
+async function git(args: string[], cwd?: string, logFile?: string): Promise<ExecResult> {
+  return exec("git", args, { ...(cwd !== undefined ? { cwd } : {}), ...(logFile !== undefined ? { logFile } : {}), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+}
+
+async function gitOk(args: string[], cwd?: string, logFile?: string): Promise<string> {
+  const r = await git(args, cwd, logFile);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed (${r.code ?? r.error}): ${r.stderr.trim().slice(-500)}`);
+  return r.stdout;
+}
+
+function expandHome(p: string): string {
+  return p === "~" ? os.homedir() : p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
+}
+
+function tildeOf(p: string): string {
+  const home = os.homedir();
+  return p === home ? "~" : p.startsWith(home + path.sep) ? `~/${p.slice(home.length + 1)}` : p;
+}
+
+/** path -> "type:size:mtimeMs" ("d:mtimeMs" for a dir; lstat), for the watched dir itself and entries at depth 1 and 2.
+ *  Depth 3 and below is not recorded: adding or removing an entry at depth 3 shows as "~" on its depth-2 dir
+ *  (that dir's mtime), while an in-place edit of a file at depth 3 or deeper is not seen. */
+export type GlobalSnapshot = Map<string, string>;
+
+function sig(p: string): string | null {
+  try {
+    const st = fs.lstatSync(p);
+    const type = st.isDirectory() ? "d" : st.isSymbolicLink() ? "l" : st.isFile() ? "f" : "o";
+    if (type === "l") {
+      // A linked dir (dotfile-managed watch dirs): also sign the target dir's mtime.
+      let target = "";
+      try {
+        const t = fs.statSync(p);
+        if (t.isDirectory()) target = `:d:${t.mtimeMs}`;
+      } catch {
+        /* dangling */
+      }
+      return `l:${st.size}:${st.mtimeMs}${target}`;
+    }
+    // A dir's size is filesystem noise; its mtime moves on add / remove / rename of a direct entry,
+    // which also catches a same-name replace that leaves the entry's own size and mtime equal.
+    return type === "d" ? `d:${st.mtimeMs}` : `${type}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Snapshot of each watched dir to depth 2 (absolute paths). */
+export function snapshotGlobal(dirs: readonly string[]): GlobalSnapshot {
+  const out: GlobalSnapshot = new Map();
+  // Signature from lstat; descent follows symlinks (dotfile-managed watch dirs are often links).
+  const add = (p: string): boolean => {
+    const s = sig(p);
+    if (s !== null) out.set(p, s);
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  for (const raw of dirs) {
+    const dir = expandHome(raw);
+    if (!add(dir)) continue;
+    let top: string[];
+    try {
+      top = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of top) {
+      const p = path.join(dir, name);
+      if (!add(p)) continue;
+      try {
+        for (const sub of fs.readdirSync(p)) add(path.join(p, sub));
+      } catch {
+        /* unreadable */
+      }
+    }
+  }
+  return out;
+}
+
+/** Added ("+ "), modified ("~ ") and removed ("- ") entries, paths with a ~/ prefix, sorted. */
+export function diffGlobal(before: GlobalSnapshot, after: GlobalSnapshot): string[] {
+  const out: string[] = [];
+  for (const [p, s] of after) {
+    const b = before.get(p);
+    if (b === undefined) out.push(`+ ${tildeOf(p)}`);
+    else if (b !== s) out.push(`~ ${tildeOf(p)}`);
+  }
+  for (const p of before.keys()) if (!after.has(p)) out.push(`- ${tildeOf(p)}`);
+  return out.sort((a, b) => a.slice(2).localeCompare(b.slice(2)) || a.localeCompare(b));
+}
+
+function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(file: string, value: unknown): void {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+function sumTokens(r: RunResult): AttemptRecord["recordTokens"] {
+  const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const x of r.tokens ?? []) {
+    t.input += x.inputTokens ?? 0;
+    t.output += x.outputTokens ?? 0;
+    t.cacheRead += x.cacheReadTokens ?? 0;
+    t.cacheWrite += x.cacheWriteTokens ?? 0;
+  }
+  return t;
+}
+
+function lc(s: string): string {
+  return s.toLowerCase();
+}
+
+/**
+ * Names that carry another method's marker. A name matching a foreign marker
+ * is ignored when it also matches one of the cell's OWN markers that is at
+ * least as long (e.g. own "spec-kitty" vs foreign "spec-kit").
+ */
+export function foreignMarkersIn(names: readonly string[], own: MethodSpec, methods: readonly MethodSpec[]): string[] {
+  const ownMarkers = (own.markers ?? []).map(lc);
+  const foreign = methods.filter((m) => m.id !== own.id).flatMap((m) => (m.markers ?? []).map((mk) => ({ method: m.id, marker: lc(mk) })));
+  const hits = new Set<string>();
+  for (const name of names) {
+    const parts = lc(name)
+      .split(/[:/\\]/)
+      .map((p) => p.replace(/^[.@]+/, ""))
+      .filter((p) => p !== "");
+    for (const part of parts) {
+      for (const f of foreign) {
+        if (!part.startsWith(f.marker)) continue;
+        if (ownMarkers.some((o) => o.length >= f.marker.length && part.startsWith(o))) continue;
+        hits.add(`${f.method}:${name}`);
+      }
+    }
+  }
+  return [...hits].sort();
+}
+
+/** Relative paths under the checkout's agent dirs (.claude .agents .codex), depth <= 4. */
+function agentDirNames(repo: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string, depth: number): void => {
+    let ents: fs.Dirent[];
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const r = rel === "" ? e.name : `${rel}/${e.name}`;
+      out.push(r);
+      if (e.isDirectory() && depth < 4) walk(path.join(dir, e.name), r, depth + 1);
+    }
+  };
+  for (const d of [".claude", ".agents", ".codex"]) walk(path.join(repo, d), d, 1);
+  return out;
+}
+
+// ------------------------------------------------------------------ the engine
+
+interface Ctx {
+  plan: BakeoffPlan;
+  planDir: string;
+  outDir: string;
+  driver?: Driver;
+  log: (line: string) => void;
+  stateDir?: string;
+  deps: EngineDeps;
+  measure?: MeasureFn;
+  versions: Record<string, string>;
+  contract: string;
+  progressFile: string;
+}
+
+function progress(ctx: Ctx, cellId: string, event: string): void {
+  const line = `${new Date().toISOString()} ${cellId} ${event}`;
+  fs.appendFileSync(ctx.progressFile, line + "\n");
+  ctx.log(line);
+}
+
+function resolveOutDir(plan: BakeoffPlan, planDir: string): string {
+  return path.resolve(planDir, plan.outDir ?? `${plan.experiment.replace(/[^A-Za-z0-9._-]/g, "-")}-out`);
+}
+
+function cellPaths(outDir: string, cellId: CellId): { dir: string; repo: string; home: string; bin: string } {
+  const dir = path.join(outDir, "cells", cellDirName(cellId));
+  return { dir, repo: path.join(dir, "repo"), home: path.join(dir, "home"), bin: path.join(dir, "bin") };
+}
+
+/** Last ledger row per cellId. */
+export function readLedger(file: string): Map<string, { cellId: string; outcome: CellOutcome }> {
+  const out = new Map<string, { cellId: string; outcome: CellOutcome }>();
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return out;
+  }
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      const row = JSON.parse(line) as { cellId?: unknown; outcome?: unknown };
+      if (typeof row.cellId === "string" && typeof row.outcome === "string") out.set(row.cellId, { cellId: row.cellId, outcome: row.outcome as CellOutcome });
+    } catch {
+      /* torn last line from a kill: ignored */
+    }
+  }
+  return out;
+}
+
+function realCacheEnv(): Record<string, string> {
+  const home = os.homedir();
+  const xdgCache = process.env.XDG_CACHE_HOME ?? path.join(home, ".cache");
+  return {
+    UV_CACHE_DIR: process.env.UV_CACHE_DIR ?? path.join(xdgCache, "uv"),
+    npm_config_cache: process.env.npm_config_cache ?? path.join(home, ".npm"),
+    BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR ?? path.join(home, ".bun", "install", "cache"),
+  };
+}
+
+/** Env for base.setup and method.init: isolated HOME + XDG dirs, real package caches. */
+function initEnv(p: { dir: string; repo: string; home: string; bin: string }, builder: BuilderSpec, planDir: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...realCacheEnv(),
+    HOME: p.home,
+    XDG_CONFIG_HOME: path.join(p.home, ".config"),
+    XDG_DATA_HOME: path.join(p.home, ".local", "share"),
+    XDG_CACHE_HOME: path.join(p.home, ".cache"),
+    BAKEOFF_CELL_DIR: p.repo,
+    BAKEOFF_CELL_HOME: p.home,
+    BAKEOFF_CELL_BIN: p.bin,
+    BAKEOFF_BUILDER_AGENT: builder.agent,
+    BAKEOFF_PLAN_DIR: planDir,
+    PATH: `${p.bin}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+}
+
+/** Builder env: the REAL home (logins), the cell bin first on PATH, claude flags. */
+function builderEnv(p: { dir: string; repo: string; home: string; bin: string }, builder: BuilderSpec): Record<string, string> {
+  return {
+    ...launchShape(builder.agent).env,
+    ...(builder.env ?? {}),
+    BAKEOFF_CELL_DIR: p.repo,
+    BAKEOFF_CELL_HOME: p.home,
+    BAKEOFF_CELL_BIN: p.bin,
+    BAKEOFF_BUILDER_AGENT: builder.agent,
+    PATH: `${p.bin}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+}
+
+async function ensureMirror(ctx: Ctx): Promise<string> {
+  const mirror = path.join(ctx.outDir, "mirror.git");
+  if (!fs.existsSync(path.join(mirror, "HEAD"))) {
+    fs.rmSync(mirror, { recursive: true, force: true });
+    ctx.log(`[bakeoff] mirroring ${ctx.plan.base.repo} -> ${mirror}`);
+    await gitOk(["clone", "--mirror", ctx.plan.base.repo, mirror]);
+  } else {
+    const r = await git(["fetch", "--prune"], mirror);
+    if (r.code !== 0) ctx.log(`[bakeoff] warning: mirror fetch failed (${r.stderr.trim().slice(-200)}); using the mirror as is`);
+  }
+  const ok = await git(["cat-file", "-e", `${ctx.plan.base.sha}^{commit}`], mirror);
+  if (ok.code !== 0) throw new HarnessError(`bakeoff: base.sha ${ctx.plan.base.sha} is not a commit in ${ctx.plan.base.repo}`, "BAKEOFF_BASE", 1);
+  return mirror;
+}
+
+async function resolveVersions(ctx: Ctx): Promise<Record<string, string>> {
+  const file = path.join(ctx.outDir, "versions.json");
+  const existing = readJson<Record<string, string>>(file) ?? {};
+  let changed = false;
+  const vhome = path.join(ctx.outDir, "version-home");
+  for (const m of ctx.plan.methods) {
+    if (existing[m.id] !== undefined) continue;
+    changed = true;
+    if (m.versionCmd === undefined) {
+      existing[m.id] = m.version ?? "unversioned";
+      continue;
+    }
+    fs.mkdirSync(vhome, { recursive: true });
+    const r = await exec("/bin/sh", ["-c", m.versionCmd], {
+      cwd: ctx.planDir,
+      env: { ...process.env, ...realCacheEnv(), HOME: vhome, XDG_CONFIG_HOME: path.join(vhome, ".config"), XDG_DATA_HOME: path.join(vhome, ".local", "share"), XDG_CACHE_HOME: path.join(vhome, ".cache") },
+      timeoutMs: 300_000,
+    });
+    const first = r.stdout.split("\n").map((l) => l.trim()).find((l) => l !== "");
+    if (r.code === 0 && first !== undefined) existing[m.id] = first;
+    else {
+      existing[m.id] = m.version !== undefined ? `${m.version} (versionCmd failed)` : "unresolved (versionCmd failed)";
+      ctx.log(`[bakeoff] warning: versionCmd for ${m.id} failed (${r.timedOut ? "timeout" : `exit ${r.code}`}): ${r.stderr.trim().slice(-300)}`);
+    }
+  }
+  if (changed) writeJson(file, existing);
+  return existing;
+}
+
+/** Fresh checkout of the base SHA, no remote, local identity. Returns HEAD. */
+async function freshCheckout(ctx: Ctx, mirror: string, cell: PlannedCell, repo: string, logFile: string): Promise<string> {
+  fs.rmSync(repo, { recursive: true, force: true });
+  await gitOk(["clone", "--no-hardlinks", "--no-checkout", mirror, repo], undefined, logFile);
+  await gitOk(["checkout", "-B", `bakeoff/${cellDirName(cell.cellId)}`, ctx.plan.base.sha], repo, logFile);
+  await gitOk(["remote", "remove", "origin"], repo, logFile);
+  // Drop branches and tags that point past the base (the clone's default branch usually does):
+  // no ref or reflog entry may name a later commit, and none may raise a false "work left on
+  // branch" warning. Refs at or before the base stay (git describe keeps working). The objects
+  // themselves remain in the clone's pack.
+  const own = `refs/heads/bakeoff/${cellDirName(cell.cellId)}`;
+  const refs = (await gitOk(["for-each-ref", "--format=%(refname)", `--no-merged=${ctx.plan.base.sha}`, "refs/heads", "refs/tags"], repo)).split("\n").map((s) => s.trim()).filter((s) => s !== "" && s !== own);
+  for (const ref of refs) await gitOk(["update-ref", "-d", ref], repo, logFile);
+  await gitOk(["reflog", "expire", "--expire=now", "--all"], repo, logFile);
+  await gitOk(["config", "user.name", "bakeoff"], repo);
+  await gitOk(["config", "user.email", "bakeoff@localhost"], repo);
+  return (await gitOk(["rev-parse", "HEAD"], repo)).trim();
+}
+
+function classifyAttempt(a: AttemptRecord): "done" | "retryable" | "provider-limit" | "fatal" {
+  if (a.providerLimit) return "provider-limit";
+  if (a.exitStatus === "success") return "done";
+  if (a.exitStatus === "timeout" || a.exitStatus === "launch-error" || a.exitStatus === "unavailable") return "retryable";
+  return "fatal";
+}
+
+async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number): Promise<{ rec: AttemptRecord; result?: RunResult }> {
+  const startedAt = Date.now();
+  let result: RunResult | undefined;
+  let thrown: unknown;
+  try {
+    if (ctx.driver === undefined) throw new Error("no driver");
+    result = await ctx.driver.run(agent, spec);
+  } catch (e) {
+    thrown = e;
+  }
+  const endedAt = Date.now();
+  if (result === undefined) {
+    const msg = thrown instanceof Error ? thrown.message : String(thrown);
+    return {
+      rec: {
+        attempt,
+        ...(spec.runId !== undefined ? { runId: spec.runId } : {}),
+        exitStatus: "launch-error",
+        startedAt,
+        endedAt,
+        wallMs: endedAt - startedAt,
+        timedOut: false,
+        providerLimit: isProviderLimitText(msg),
+        error: msg,
+      },
+    };
+  }
+  const limit =
+    result.exitStatus !== "success" && (result.providerLimit === true || providerLimitReason(result.events ?? []) !== null);
+  let transcript: string | undefined;
+  let recordTokens = sumTokens(result);
+  if (ctx.stateDir !== undefined) {
+    const rec = readRunRecord(ctx.stateDir, result.runId);
+    if (rec !== null) {
+      const t = resolveRawTranscript(ctx.stateDir, rec);
+      if (t !== "") transcript = t;
+      if (rec.totals !== undefined) {
+        recordTokens = { input: rec.totals.inputTokens, output: rec.totals.outputTokens, cacheRead: rec.totals.cacheReadTokens, cacheWrite: rec.totals.cacheWriteTokens };
+      }
+    }
+  }
+  const rec: AttemptRecord = {
+    attempt,
+    runId: result.runId,
+    ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+    exitStatus: result.exitStatus,
+    startedAt,
+    endedAt,
+    wallMs: endedAt - startedAt,
+    timedOut: result.exitStatus === "timeout",
+    providerLimit: limit,
+    ...(limit ? { error: `provider limit: ${providerLimitReason(result.events ?? []) ?? "rate or usage limit"}` } : {}),
+    ...(transcript !== undefined ? { transcript } : {}),
+    recordTokens,
+  };
+  if (ctx.measure !== undefined) {
+    try {
+      const m = ctx.measure({
+        agent,
+        ...(rec.sessionId !== undefined ? { sessionId: rec.sessionId } : {}),
+        cwd: spec.cwd ?? process.cwd(),
+        ...(transcript !== undefined ? { rawTranscript: transcript } : {}),
+        startedAt,
+        endedAt,
+        ...(spec.effort !== undefined ? { requestedEffort: spec.effort } : {}),
+      });
+      if (m !== null) rec.tokens = m;
+    } catch (e) {
+      ctx.log(`[bakeoff] warning: token measure failed for run ${result.runId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { rec, result };
+}
+
+function totalOf(a: AttemptRecord): number {
+  if (a.tokens !== undefined) return a.tokens.total;
+  const t = a.recordTokens;
+  return t === undefined ? 0 : t.input + t.output + t.cacheRead + t.cacheWrite;
+}
+
+async function writeDiff(cell: PlannedCell, repo: string, baseSha: string, dir: string): Promise<{ diffPath: string; diffStats: CellResult["diffStats"]; warnings: string[] }> {
+  await gitOk(["add", "-A"], repo);
+  const diffPath = path.join(dir, "diff.patch");
+  // --output: git writes the bytes itself (no utf8 decode of stdout chunks).
+  await gitOk(["diff", "--cached", "--binary", `--output=${diffPath}`, baseSha], repo);
+  const numstat = await gitOk(["diff", "--cached", "--numstat", baseSha], repo);
+  let files = 0;
+  let added = 0;
+  let removed = 0;
+  for (const line of numstat.split("\n")) {
+    const m = /^(\S+)\t(\S+)\t/.exec(line);
+    if (m === null) continue;
+    files++;
+    added += m[1] === "-" ? 0 : Number(m[1]);
+    removed += m[2] === "-" ? 0 : Number(m[2]);
+  }
+  const warnings: string[] = [];
+  const own = `bakeoff/${cellDirName(cell.cellId)}`;
+  const refs = (await git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], repo)).stdout.split("\n").map((s) => s.trim()).filter((s) => s !== "" && s !== own);
+  for (const b of refs) {
+    const r = await git(["rev-list", "--count", `HEAD..${b}`], repo);
+    if (r.code === 0 && Number(r.stdout.trim()) > 0) warnings.push(`work left on branch ${b}`);
+  }
+  return { diffPath, diffStats: { files, added, removed }, warnings };
+}
+
+function parallelNote(parallel: number): string {
+  return `global diff taken with parallel=${parallel}: another cell may have written these entries`;
+}
+
+async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: number): Promise<CellResult> {
+  const p = cellPaths(ctx.outDir, cell.cellId);
+  fs.mkdirSync(p.dir, { recursive: true });
+  const prior = readJson<CellResult>(path.join(p.dir, "cell.json"));
+  const attempts: AttemptRecord[] = prior?.attempts ? [...prior.attempts] : [];
+  const prompt = buildPrompt(cell.method.preamble, ctx.contract);
+  const promptFile = path.join(p.dir, "prompt.txt");
+  fs.writeFileSync(promptFile, prompt);
+  const retries = ctx.plan.retries ?? DEFAULT_RETRIES;
+  const watch = ctx.plan.globalWatch ?? DEFAULT_GLOBAL_WATCH;
+  const globalNew = new Set<string>();
+  const foreign = new Set<string>();
+  const warnings: string[] = [];
+  let outcome: CellOutcome = "error";
+  let baseSha = "";
+  let retriesUsed = 0;
+  let error: string | undefined;
+  const shape = launchShape(cell.builder.agent, cell.builder.extraArgs);
+  progress(ctx, cell.cellId, "start");
+
+  for (;;) {
+    const n = attempts.length + 1;
+    const logFile = path.join(p.dir, `attempt-${n}.log`);
+    fs.writeFileSync(logFile, "");
+    const before = snapshotGlobal(watch);
+    let rec: AttemptRecord | undefined;
+    let infraError: string | undefined;
+    try {
+      fs.rmSync(p.home, { recursive: true, force: true });
+      fs.rmSync(p.bin, { recursive: true, force: true });
+      fs.mkdirSync(p.home, { recursive: true });
+      fs.mkdirSync(p.bin, { recursive: true });
+      const head = await freshCheckout(ctx, mirror, cell, p.repo, logFile);
+      if (head !== ctx.plan.base.sha) throw new Error(`checkout HEAD ${head} != base.sha ${ctx.plan.base.sha}`);
+      baseSha = head;
+      const env = initEnv(p, cell.builder, ctx.planDir);
+      for (const [label, cmd] of [["setup", ctx.plan.base.setup], ["init", cell.method.init]] as const) {
+        if (cmd === undefined) continue;
+        fs.appendFileSync(logFile, `\n[bakeoff] ${label}: ${cmd}\n`);
+        const r = await exec("/bin/sh", ["-c", cmd], { cwd: p.repo, env, logFile });
+        if (r.code !== 0) {
+          infraError = `${label} failed (${r.code === null ? r.error ?? "signal" : `exit ${r.code}`}): ${(r.stderr || r.stdout).trim().slice(-500)}`;
+          break;
+        }
+      }
+    } catch (e) {
+      infraError = `checkout failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    if (infraError !== undefined) {
+      // Deterministic: no retry. A failed init may still have leaked into a global dir.
+      for (const e of diffGlobal(before, snapshotGlobal(watch))) globalNew.add(e);
+      if (globalNew.size > 0) ctx.log(`[bakeoff] !!! CONTAMINATED ${cell.cellId}: globalNew=[${[...globalNew].join(", ")}] (init/setup failed too)`);
+      if (globalNew.size > 0 && parallel > 1) warnings.push(parallelNote(parallel));
+      error = infraError;
+      outcome = globalNew.size > 0 ? "contaminated" : "error";
+      progress(ctx, cell.cellId, `attempt ${n} ${infraError.split(":")[0]}`);
+      ctx.log(`[bakeoff] ${cell.cellId}: ${infraError}`);
+      break;
+    }
+
+    progress(ctx, cell.cellId, `attempt ${n} start`);
+    const spec: RunSpec = {
+      prompt,
+      cwd: p.repo,
+      runId: randomUUID(),
+      ...(cell.builder.model !== undefined ? { model: cell.builder.model } : {}),
+      ...(cell.builder.effort !== undefined ? { effort: cell.builder.effort } : {}),
+      extraArgs: shape.extraArgs,
+      env: builderEnv(p, cell.builder),
+      timeoutMs: ctx.plan.wallMinutes * 60_000,
+      budget: { wallMs: ctx.plan.wallMinutes * 60_000, maxTurns: BUILD_MAX_TURNS },
+      ...(shape.sandbox !== undefined ? { sandbox: shape.sandbox } : {}),
+    };
+    const launched = await launch(ctx, cell.builder.agent, spec, n);
+    rec = launched.rec;
+    attempts.push(rec);
+    progress(ctx, cell.cellId, `attempt ${n} end exitStatus=${rec.exitStatus} wall=${Math.round(rec.wallMs / 1000)}s tokens=${totalOf(rec)}`);
+
+    // Contamination: global installers, then foreign markers.
+    const after = snapshotGlobal(watch);
+    for (const e of diffGlobal(before, after)) globalNew.add(e);
+    for (const f of foreignMarkersIn(rec.tokens?.visibleNames ?? [], cell.method, ctx.plan.methods)) foreign.add(f);
+    for (const f of foreignMarkersIn(agentDirNames(p.repo), cell.method, ctx.plan.methods)) foreign.add(f);
+    if (globalNew.size > 0 || foreign.size > 0) {
+      outcome = "contaminated";
+      ctx.log(`[bakeoff] !!! CONTAMINATED ${cell.cellId}: globalNew=[${[...globalNew].join(", ")}] foreign=[${[...foreign].join(", ")}]`);
+      if (globalNew.size > 0 && parallel > 1) warnings.push(parallelNote(parallel));
+      break;
+    }
+
+    const kind = classifyAttempt(rec);
+    if (kind === "done") {
+      outcome = "done";
+      break;
+    }
+    if (kind === "provider-limit") {
+      outcome = "provider-limit";
+      error = rec.error;
+      ctx.log(`[bakeoff] ${cell.cellId}: provider limit; the cell runs again on the next invocation`);
+      break;
+    }
+    if (kind === "retryable" && retriesUsed < retries) {
+      retriesUsed++;
+      ctx.log(`[bakeoff] ${cell.cellId}: attempt ${n} ${rec.exitStatus}; retry ${retriesUsed}/${retries} from a fresh checkout`);
+      continue;
+    }
+    outcome = rec.exitStatus === "timeout" ? "timeout" : "error";
+    error = rec.error ?? `builder exitStatus ${rec.exitStatus}`;
+    break;
+  }
+
+  const result: CellResult = {
+    cellId: cell.cellId,
+    method: cell.method.id,
+    builder: cell.builder.id,
+    run: cell.run,
+    dir: p.dir,
+    repoDir: p.repo,
+    baseSha,
+    ...(ctx.versions[cell.method.id] !== undefined ? { methodVersion: ctx.versions[cell.method.id] } : {}),
+    attempts,
+    outcome,
+    contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
+  };
+
+  if (baseSha !== "" && fs.existsSync(path.join(p.repo, ".git")) && outcome !== "provider-limit") {
+    try {
+      const d = await writeDiff(cell, p.repo, baseSha, p.dir);
+      result.diffPath = d.diffPath;
+      result.diffStats = d.diffStats;
+      warnings.push(...d.warnings);
+    } catch (e) {
+      const msg = `diff failed: ${e instanceof Error ? e.message : String(e)}`;
+      error = error === undefined ? msg : `${error}; ${msg}`;
+    }
+  }
+
+  if ((outcome === "done" || outcome === "timeout") && result.diffPath !== undefined) {
+    const timeoutMs = ctx.plan.contract.scoreTimeoutMs ?? DEFAULT_SCORE_TIMEOUT_MS;
+    result.acceptance = await runScore(ctx.plan.contract.acceptanceCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "acceptance.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+    if (ctx.plan.contract.smokeCmd !== undefined) {
+      result.smoke = await runScore(ctx.plan.contract.smokeCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "smoke.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+    }
+    if (outcome === "timeout") warnings.push("scored partial work (the build timed out)");
+    progress(ctx, cell.cellId, `scored acc ${result.acceptance.passed}/${result.acceptance.total}${result.acceptance.status !== "ran" ? ` (${result.acceptance.status})` : ""}${result.smoke ? ` smoke ${result.smoke.passed}/${result.smoke.total}${result.smoke.status !== "ran" ? ` (${result.smoke.status})` : ""}` : ""}`);
+  }
+
+  if (error !== undefined && error !== "") result.error = error;
+  if (warnings.length > 0) result.warnings = warnings;
+  writeJson(path.join(p.dir, "cell.json"), result);
+  fs.appendFileSync(path.join(ctx.outDir, "ledger.jsonl"), JSON.stringify({ cellId: cell.cellId, outcome, attempts: attempts.length, at: new Date().toISOString() }) + "\n");
+  progress(ctx, cell.cellId, `done outcome=${outcome}`);
+  return result;
+}
+
+function versionSource(plan: BakeoffPlan, outDir: string, m: MethodSpec): string {
+  const v = readJson<Record<string, string>>(path.join(outDir, "versions.json"));
+  if (v?.[m.id] !== undefined) return `versions.json (${v[m.id]})`;
+  if (m.versionCmd !== undefined) return `versionCmd: ${m.versionCmd}`;
+  if (m.version !== undefined) return `plan version: ${m.version}`;
+  return "none";
+}
+
+function loadCells(outDir: string, cells: readonly PlannedCell[]): CellResult[] {
+  const out: CellResult[] = [];
+  for (const c of cells) {
+    const r = readJson<CellResult>(path.join(cellPaths(outDir, c.cellId).dir, "cell.json"));
+    if (r !== null) out.push(r);
+  }
+  return out;
+}
+
+function assembleResults(ctx: Ctx, all: readonly PlannedCell[], previous: BakeoffResultsFile | null, startedAt: number): BakeoffResultsFile {
+  return {
+    ...(previous ?? {}),
+    experiment: ctx.plan.experiment,
+    ...(ctx.plan.contract.issue !== undefined ? { issue: ctx.plan.contract.issue } : {}),
+    contractTitle: ctx.plan.contract.title,
+    baseSha: ctx.plan.base.sha,
+    startedAt: previous?.startedAt ?? startedAt,
+    endedAt: Date.now(),
+    toolVersions: ctx.versions,
+    builders: ctx.plan.builders,
+    methods: ctx.plan.methods.map((m) => ({ id: m.id, ...(m.label !== undefined ? { label: m.label } : {}) })),
+    runs: ctx.plan.runs,
+    wallMinutes: ctx.plan.wallMinutes,
+    judge: ctx.plan.judge,
+    cells: loadCells(ctx.outDir, all),
+    findings: previous?.findings ?? [],
+  };
+}
+
+/** Reuse blind/.key.json when it covers exactly the eligible cells and no cell diff is newer than its blind diff. */
+function reusableBlindSet(blindDir: string, eligible: readonly CellResult[], previous: BakeoffResultsFile["review"]): { key: Record<string, CellId>; files: Record<string, string>; leaks: Record<string, number> } | null {
+  const key = readJson<Record<string, CellId>>(path.join(blindDir, ".key.json"));
+  if (key === null || typeof key !== "object") return null;
+  const want = new Set(eligible.map((c) => c.cellId));
+  const have = Object.values(key);
+  if (have.length !== want.size || new Set(have).size !== have.length || !have.every((id) => want.has(id))) return null;
+  const byId = new Map(eligible.map((c) => [c.cellId, c]));
+  const files: Record<string, string> = {};
+  for (const [letter, cellId] of Object.entries(key)) {
+    const file = path.join(blindDir, `${letter}.diff`);
+    let blindMtime: number;
+    try {
+      blindMtime = fs.statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
+    const src = byId.get(cellId)!.diffPath!;
+    if (fs.statSync(src).mtimeMs > blindMtime) return null; // the cell was rebuilt after the blind set
+    files[letter] = file;
+  }
+  return { key, files, leaks: previous?.leaks ?? {} };
+}
+
+function judgeOk(j: JudgeAttempt | undefined): boolean {
+  return j !== undefined && j.exitStatus === "success" && j.providerLimit !== true;
+}
+
+async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<BakeoffResultsFile> {
+  const blind = ctx.deps.blind ?? (await loadBlind());
+  const eligible = results.cells.filter((c) => c.diffPath !== undefined && (c.outcome === "done" || c.outcome === "timeout") && fs.existsSync(c.diffPath) && fs.statSync(c.diffPath).size > 0);
+  const blindDir = path.join(ctx.outDir, "blind");
+  fs.mkdirSync(blindDir, { recursive: true });
+  const reused = reusableBlindSet(blindDir, eligible, results.review);
+  let set: { key: Record<string, CellId>; files: Record<string, string>; leaks: Record<string, number> };
+  if (reused !== null) {
+    set = reused;
+    ctx.log(`[bakeoff] review: reusing blind/.key.json (${Object.keys(set.key).length} letters)`);
+  } else {
+    // Cell set changed (or first review): new letters, so no old judge result applies.
+    for (const name of fs.readdirSync(blindDir)) {
+      if (name.startsWith("work-") || name.endsWith(".diff")) fs.rmSync(path.join(blindDir, name), { recursive: true, force: true });
+    }
+    set = blind.buildBlindSet({ cells: eligible, methods: ctx.plan.methods, dir: blindDir });
+  }
+  // Same letters: carry every earlier row (failed attempts keep their tokens); the last row per letter is the verdict.
+  const prevRows = new Map<string, JudgeAttempt[]>();
+  if (reused !== null) for (const j of results.review?.judges ?? []) prevRows.set(j.letter, [...(prevRows.get(j.letter) ?? []), j]);
+  const judge: JudgeSpec = ctx.plan.judge;
+  const wallMs = (judge.wallMinutes ?? DEFAULT_JUDGE_WALL_MINUTES) * 60_000;
+  const retries = ctx.plan.retries ?? DEFAULT_RETRIES;
+  const shape = launchShape(judge.agent);
+  const judges: JudgeAttempt[] = [];
+  const raw: BlindFinding[] = [];
+  const incomplete: string[] = [];
+  const byCell = new Map(results.cells.map((c) => [c.cellId, c]));
+  for (const letter of Object.keys(set.key).sort()) {
+    const work = path.join(blindDir, `work-${letter}`);
+    const outFile = path.join(work, "findings.jsonl");
+    const earlier = prevRows.get(letter) ?? [];
+    const prev = earlier[earlier.length - 1];
+    judges.push(...earlier);
+    let final: JudgeAttempt;
+    if (judgeOk(prev) && fs.existsSync(outFile)) {
+      final = prev!;
+      progress(ctx, `judge:${letter}`, "skipped (ok in the previous review)");
+    } else {
+      let retriesUsed = 0;
+      for (let attempt = earlier.length + 1; ; attempt++) {
+        // Fresh dir per attempt: the judge appends, so a partial file from a failed try would double-count.
+        fs.rmSync(work, { recursive: true, force: true });
+        fs.mkdirSync(work, { recursive: true });
+        const diffFile = path.join(work, path.basename(set.files[letter]!));
+        fs.copyFileSync(set.files[letter]!, diffFile);
+        const contractFile = path.join(work, `contract${path.extname(ctx.plan.contract.promptFile) || ".md"}`);
+        fs.copyFileSync(ctx.plan.contract.promptFile, contractFile);
+        const spec: RunSpec = {
+          prompt: blind.judgePrompt({ letter, diffFile, contractFile, outFile }),
+          cwd: work,
+          runId: randomUUID(),
+          ...(judge.model !== undefined ? { model: judge.model } : {}),
+          ...(judge.effort !== undefined ? { effort: judge.effort } : {}),
+          extraArgs: shape.extraArgs,
+          env: shape.env,
+          timeoutMs: wallMs,
+          budget: { wallMs, maxTurns: BUILD_MAX_TURNS },
+          ...(shape.sandbox !== undefined ? { sandbox: shape.sandbox } : {}),
+        };
+        progress(ctx, `judge:${letter}`, `attempt ${attempt} start`);
+        const { rec } = await launch(ctx, judge.agent, spec, attempt);
+        const row: JudgeAttempt = {
+          letter,
+          attempt,
+          ...(rec.runId !== undefined ? { runId: rec.runId } : {}),
+          ...(rec.sessionId !== undefined ? { sessionId: rec.sessionId } : {}),
+          exitStatus: rec.exitStatus,
+          ...(rec.providerLimit ? { providerLimit: true } : {}),
+          startedAt: rec.startedAt,
+          endedAt: rec.endedAt,
+          wallMs: rec.wallMs,
+          findings: 0,
+          ...(rec.error !== undefined ? { error: rec.error } : {}),
+          ...(rec.tokens !== undefined ? { tokens: rec.tokens } : {}),
+          ...(rec.recordTokens !== undefined ? { recordTokens: rec.recordTokens } : {}),
+        };
+        judges.push(row);
+        final = row;
+        progress(ctx, `judge:${letter}`, `attempt ${attempt} end exitStatus=${rec.exitStatus} tokens=${totalOf(rec)}`);
+        if (classifyAttempt(rec) === "retryable" && retriesUsed < retries) {
+          retriesUsed++;
+          ctx.log(`[bakeoff] judge ${letter}: attempt ${attempt} ${rec.exitStatus}; retry ${retriesUsed}/${retries}`);
+          continue;
+        }
+        break;
+      }
+      // A clean judge may write nothing: record "ran, no findings" so the next review can skip it.
+      if (judgeOk(final!) && !fs.existsSync(outFile)) fs.writeFileSync(outFile, "");
+    }
+    let found: BlindFinding[] = [];
+    try {
+      found = blind.parseFindings(outFile, letter);
+    } catch (e) {
+      final!.error = `${final!.error ? final!.error + "; " : ""}findings unreadable: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    final!.findings = found.length;
+    const cell = byCell.get(set.key[letter]!);
+    for (const f of found) raw.push({ ...f, verified: cell !== undefined ? blind.verifyFinding(f, cell.repoDir) : false });
+    if (!judgeOk(final!)) {
+      incomplete.push(letter);
+      // 0 findings from a failed judge is NOT a clean diff.
+      ctx.log(`[bakeoff] !!! JUDGE FAILED for letter ${letter} (exitStatus=${final!.exitStatus}${final!.providerLimit === true ? ", provider limit" : ""}): its findings are incomplete; re-run --phase review`);
+    }
+  }
+  return { ...results, findings: blind.unblind(raw, set.key), blindKey: set.key, reviewIncomplete: incomplete, review: { judges, leaks: set.leaks } };
+}
+
+/** Run (or dry-run) a bakeoff plan. The plan should come from loadPlan (paths resolved). */
+export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Promise<BakeoffRunOutput> {
+  const planDir = path.dirname(path.resolve(opts.planPath));
+  const outDir = resolveOutDir(plan, planDir);
+  const all = planCells(plan);
+  const known = new Set(all.map((c) => c.cellId));
+  if (opts.only !== undefined && opts.only.length > 0) {
+    const unknown = opts.only.filter((id) => !known.has(id));
+    if (unknown.length > 0) throw new HarnessError(`bakeoff: unknown cell id(s) for --only: ${unknown.join(", ")} (known: ${[...known].join(", ")})`, "USAGE", 2);
+  }
+  const onlySet = opts.only !== undefined && opts.only.length > 0 ? new Set(opts.only) : null;
+  const selected = all.filter((c) => onlySet === null || onlySet.has(c.cellId));
+  const phases = new Set<BakeoffPhase>(opts.phases !== undefined && opts.phases.length > 0 ? opts.phases : BAKEOFF_PHASES);
+  const promptFile = (c: PlannedCell): string => path.join(cellPaths(outDir, c.cellId).dir, "prompt.txt");
+
+  if (opts.dryRun === true) {
+    const entries: DryRunEntry[] = selected.map((c) => {
+      const shape = launchShape(c.builder.agent, c.builder.extraArgs);
+      const p = cellPaths(outDir, c.cellId);
+      return {
+        cellId: c.cellId,
+        repoDir: p.repo,
+        versionSource: versionSource(plan, outDir, c.method),
+        promptFile: promptFile(c),
+        launch: {
+          agent: c.builder.agent,
+          ...(c.builder.model !== undefined ? { model: c.builder.model } : {}),
+          ...(c.builder.effort !== undefined ? { effort: c.builder.effort } : {}),
+          wallMs: plan.wallMinutes * 60_000,
+          extraArgs: shape.extraArgs,
+          ...(shape.sandbox?.permissionMode !== undefined ? { permissionMode: shape.sandbox.permissionMode } : {}),
+          envKeys: Object.keys(builderEnv(p, c.builder)).sort(),
+        },
+      };
+    });
+    for (const e of entries) {
+      opts.log(
+        `${e.cellId}\n  repo     ${e.repoDir}\n  version  ${e.versionSource}\n  prompt   ${e.promptFile}\n  launch   agent=${e.launch.agent} model=${e.launch.model ?? "(default)"} effort=${e.launch.effort ?? "(default)"} wallMs=${e.launch.wallMs}` +
+          `${e.launch.permissionMode !== undefined ? ` permissionMode=${e.launch.permissionMode}` : ""} extraArgs=${JSON.stringify(e.launch.extraArgs)}\n  env      ${e.launch.envKeys.join(" ")}`,
+      );
+    }
+    return { outDir, selected: selected.map((c) => c.cellId), cells: [], dryRun: entries };
+  }
+
+  const startedAt = Date.now();
+  fs.mkdirSync(outDir, { recursive: true });
+  let contract: string;
+  try {
+    contract = fs.readFileSync(plan.contract.promptFile, "utf8");
+  } catch (e) {
+    throw new HarnessError(`bakeoff: cannot read contract.promptFile ${plan.contract.promptFile}: ${e instanceof Error ? e.message : String(e)}`, "USAGE", 2);
+  }
+  const ctx: Ctx = {
+    plan,
+    planDir,
+    outDir,
+    ...(opts.driver !== undefined ? { driver: opts.driver } : {}),
+    log: opts.log,
+    ...(opts.stateDir !== undefined ? { stateDir: opts.stateDir } : {}),
+    deps: opts.deps ?? {},
+    versions: readJson<Record<string, string>>(path.join(outDir, "versions.json")) ?? {},
+    contract,
+    progressFile: path.join(outDir, "progress.log"),
+  };
+
+  if (phases.has("build")) {
+    const ledger = readLedger(path.join(outDir, "ledger.jsonl"));
+    const pending = selected.filter((c) => {
+      const last = ledger.get(c.cellId);
+      const finished = last !== undefined && FINAL_OUTCOMES.has(last.outcome) && fs.existsSync(path.join(cellPaths(outDir, c.cellId).dir, "cell.json"));
+      if (finished) opts.log(`[bakeoff] ${c.cellId}: already ${last!.outcome} (ledger), skipped`);
+      return !finished;
+    });
+    if (pending.length > 0) {
+      if (opts.driver === undefined) throw new HarnessError("bakeoff: runBakeoff needs a driver unless dryRun", "USAGE", 2);
+      // The claude adapter reads this from process.env, not RunSpec.env (src/adapters/claude.ts useDefaultClaudeConfig).
+      if (pending.some((c) => c.builder.agent === "claude") || plan.judge.agent === "claude") process.env.AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG = "1";
+      ctx.versions = await resolveVersions(ctx);
+      ctx.measure = ctx.deps.measure ?? (await loadMeasure());
+      const mirror = await ensureMirror(ctx);
+      const parallel = Math.max(1, plan.parallel ?? 1);
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (next < pending.length) {
+          const cell = pending[next++]!;
+          await runCell(ctx, mirror, cell, parallel);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(parallel, pending.length) }, () => worker()));
+    }
+  }
+
+  const resultsFile = path.join(outDir, "results.json");
+  let results = assembleResults(ctx, all, readJson<BakeoffResultsFile>(resultsFile), startedAt);
+  writeJson(resultsFile, results);
+
+  if (phases.has("review")) {
+    if (opts.driver === undefined) throw new HarnessError("bakeoff: the review phase needs a driver", "USAGE", 2);
+    if (plan.judge.agent === "claude") process.env.AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG = "1";
+    ctx.measure ??= ctx.deps.measure ?? (await loadMeasure());
+    results = { ...(await reviewPhase(ctx, results)), endedAt: Date.now() };
+    writeJson(resultsFile, results);
+  }
+
+  if (phases.has("page")) {
+    const render = ctx.deps.renderPage ?? (await loadRenderPage());
+    fs.writeFileSync(path.join(outDir, "page.html"), render(results));
+    opts.log(`[bakeoff] page: ${path.join(outDir, "page.html")}`);
+  }
+
+  const selectedIds = new Set(selected.map((c) => c.cellId));
+  return { outDir, selected: selected.map((c) => c.cellId), cells: results.cells.filter((c) => selectedIds.has(c.cellId)), results, ...(phases.has("review") ? { reviewRan: true } : {}) };
+}

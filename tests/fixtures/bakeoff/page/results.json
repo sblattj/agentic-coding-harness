@@ -1,0 +1,1176 @@
+{
+  "experiment": "demo-bakeoff",
+  "issue": 281,
+  "contractTitle": "Add resumable matrix <b>runner</b>",
+  "baseSha": "0123456789abcdef0123456789abcdef01234567",
+  "startedAt": 1760000000000,
+  "endedAt": 1760090000000,
+  "toolVersions": {
+    "bare": "none",
+    "opsx": "opsx 0.9.2-rc1"
+  },
+  "builders": [
+    {
+      "id": "claude",
+      "agent": "claude",
+      "model": "opus",
+      "effort": "high"
+    },
+    {
+      "id": "codex",
+      "agent": "codex",
+      "model": "sol",
+      "effort": "high"
+    }
+  ],
+  "methods": [
+    {
+      "id": "bare"
+    },
+    {
+      "id": "opsx",
+      "label": "OpenSpec"
+    }
+  ],
+  "runs": 3,
+  "wallMinutes": 45,
+  "judge": {
+    "agent": "claude",
+    "model": "opus",
+    "effort": "high"
+  },
+  "cells": [
+    {
+      "cellId": "bare:claude:run1",
+      "method": "bare",
+      "builder": "claude",
+      "run": 1,
+      "dir": "/tmp/out/cells/bare_claude_run1",
+      "repoDir": "/tmp/out/cells/bare_claude_run1/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760001000000,
+          "endedAt": 1760002260000,
+          "wallMs": 1260000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 10123456,
+            "tokens": {
+              "input": 506173,
+              "output": 506173,
+              "cacheRead": 8098764,
+              "cacheWrite": 1012346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 6,
+        "added": 100,
+        "removed": 7
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 19,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": false
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "bare:claude:run2",
+      "method": "bare",
+      "builder": "claude",
+      "run": 2,
+      "dir": "/tmp/out/cells/bare_claude_run2",
+      "repoDir": "/tmp/out/cells/bare_claude_run2/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760002000000,
+          "endedAt": 1760003320000,
+          "wallMs": 1320000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 11123456,
+            "tokens": {
+              "input": 556173,
+              "output": 556173,
+              "cacheRead": 8898764,
+              "cacheWrite": 1112346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 7,
+        "added": 200,
+        "removed": 14
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 24,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": false
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": false
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": false
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 3,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "bare:claude:run3",
+      "method": "bare",
+      "builder": "claude",
+      "run": 3,
+      "dir": "/tmp/out/cells/bare_claude_run3",
+      "repoDir": "/tmp/out/cells/bare_claude_run3/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760003000000,
+          "endedAt": 1760004380000,
+          "wallMs": 1380000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 12123456,
+            "tokens": {
+              "input": 606173,
+              "output": 606173,
+              "cacheRead": 9698764,
+              "cacheWrite": 1212346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 8,
+        "added": 300,
+        "removed": 21
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 21,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": false
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": false
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": false
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "bare:codex:run1",
+      "method": "bare",
+      "builder": "codex",
+      "run": 1,
+      "dir": "/tmp/out/cells/bare_codex_run1",
+      "repoDir": "/tmp/out/cells/bare_codex_run1/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760004000000,
+          "endedAt": 1760005800000,
+          "wallMs": 1800000,
+          "timedOut": false,
+          "providerLimit": false
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 9,
+        "added": 400,
+        "removed": 28
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 15,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": false
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": false
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": false
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "bare:codex:run2",
+      "method": "bare",
+      "builder": "codex",
+      "run": 2,
+      "dir": "/tmp/out/cells/bare_codex_run2",
+      "repoDir": "/tmp/out/cells/bare_codex_run2/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760005000000,
+          "endedAt": 1760006500000,
+          "wallMs": 1500000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 14123456,
+            "tokens": {
+              "input": 706173,
+              "output": 706173,
+              "cacheRead": 11298764,
+              "cacheWrite": 1412346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 10,
+        "added": 500,
+        "removed": 35
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 18,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": false
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": false
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": false
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 3,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "bare:codex:run3",
+      "method": "bare",
+      "builder": "codex",
+      "run": 3,
+      "dir": "/tmp/out/cells/bare_codex_run3",
+      "repoDir": "/tmp/out/cells/bare_codex_run3/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760006000000,
+          "endedAt": 1760007560000,
+          "wallMs": 1560000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 15123456,
+            "tokens": {
+              "input": 756173,
+              "output": 756173,
+              "cacheRead": 12098764,
+              "cacheWrite": 1512346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 11,
+        "added": 600,
+        "removed": 42
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      }
+    },
+    {
+      "cellId": "opsx:claude:run1",
+      "method": "opsx",
+      "builder": "claude",
+      "run": 1,
+      "dir": "/tmp/out/cells/opsx_claude_run1",
+      "repoDir": "/tmp/out/cells/opsx_claude_run1/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760007000000,
+          "endedAt": 1760008620000,
+          "wallMs": 1620000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 16123456,
+            "tokens": {
+              "input": 806173,
+              "output": 806173,
+              "cacheRead": 12898764,
+              "cacheWrite": 1612346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 12,
+        "added": 700,
+        "removed": 49
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 26,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": false
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "opsx:claude:run2",
+      "method": "opsx",
+      "builder": "claude",
+      "run": 2,
+      "dir": "/tmp/out/cells/opsx_claude_run2",
+      "repoDir": "/tmp/out/cells/opsx_claude_run2/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760008000000,
+          "endedAt": 1760009680000,
+          "wallMs": 1680000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 17123456,
+            "tokens": {
+              "input": 856173,
+              "output": 856173,
+              "cacheRead": 13698764,
+              "cacheWrite": 1712346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 13,
+        "added": 800,
+        "removed": 56
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 22,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": false
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 3,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "opsx:claude:run3",
+      "method": "opsx",
+      "builder": "claude",
+      "run": 3,
+      "dir": "/tmp/out/cells/opsx_claude_run3",
+      "repoDir": "/tmp/out/cells/opsx_claude_run3/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760009000000,
+          "endedAt": 1760010740000,
+          "wallMs": 1740000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 18123456,
+            "tokens": {
+              "input": 906173,
+              "output": 906173,
+              "cacheRead": 14498764,
+              "cacheWrite": 1812346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "contaminated",
+      "diffStats": {
+        "files": 14,
+        "added": 900,
+        "removed": 63
+      },
+      "contamination": {
+        "ok": false,
+        "globalNew": [
+          "~/.claude/skills/speckit-plan"
+        ],
+        "foreign": [
+          "speckit"
+        ]
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 25,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": false
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "opsx:codex:run1",
+      "method": "opsx",
+      "builder": "codex",
+      "run": 1,
+      "dir": "/tmp/out/cells/opsx_codex_run1",
+      "repoDir": "/tmp/out/cells/opsx_codex_run1/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760010000000,
+          "endedAt": 1760011800000,
+          "wallMs": 1800000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 19123456,
+            "tokens": {
+              "input": 956173,
+              "output": 956173,
+              "cacheRead": 15298764,
+              "cacheWrite": 1912346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 15,
+        "added": 1000,
+        "removed": 70
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 20,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": false
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "opsx:codex:run2",
+      "method": "opsx",
+      "builder": "codex",
+      "run": 2,
+      "dir": "/tmp/out/cells/opsx_codex_run2",
+      "repoDir": "/tmp/out/cells/opsx_codex_run2/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "timeout",
+          "startedAt": 1760011000000,
+          "endedAt": 1760013700000,
+          "wallMs": 2700000,
+          "timedOut": true,
+          "providerLimit": false,
+          "tokens": {
+            "total": 3000000,
+            "tokens": {
+              "input": 150000,
+              "output": 150000,
+              "cacheRead": 2400000,
+              "cacheWrite": 300000,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        },
+        {
+          "attempt": 2,
+          "exitStatus": "timeout",
+          "startedAt": 1760011000000,
+          "endedAt": 1760013700000,
+          "wallMs": 2700000,
+          "timedOut": true,
+          "providerLimit": false,
+          "tokens": {
+            "total": 4200000,
+            "tokens": {
+              "input": 210000,
+              "output": 210000,
+              "cacheRead": 3360000,
+              "cacheWrite": 420000,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": false,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "timeout",
+      "diffStats": {
+        "files": 16,
+        "added": 1100,
+        "removed": 77
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 12,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": false
+          },
+          {
+            "id": "FR-02",
+            "ok": true
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": false
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": false
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 3,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    },
+    {
+      "cellId": "opsx:codex:run3",
+      "method": "opsx",
+      "builder": "codex",
+      "run": 3,
+      "dir": "/tmp/out/cells/opsx_codex_run3",
+      "repoDir": "/tmp/out/cells/opsx_codex_run3/repo",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "methodVersion": "opsx 0.9.2",
+      "attempts": [
+        {
+          "attempt": 1,
+          "exitStatus": "ok",
+          "startedAt": 1760012000000,
+          "endedAt": 1760013920000,
+          "wallMs": 1920000,
+          "timedOut": false,
+          "providerLimit": false,
+          "tokens": {
+            "total": 21123456,
+            "tokens": {
+              "input": 1056173,
+              "output": 1056173,
+              "cacheRead": 16898764,
+              "cacheWrite": 2112346,
+              "reasoning": 0
+            },
+            "byModel": {},
+            "subagents": 2,
+            "effortSeen": {
+              "high": 40
+            },
+            "effortOk": true,
+            "transcripts": [],
+            "visibleNames": []
+          }
+        }
+      ],
+      "outcome": "done",
+      "diffStats": {
+        "files": 17,
+        "added": 1200,
+        "removed": 84
+      },
+      "contamination": {
+        "ok": true,
+        "globalNew": [],
+        "foreign": []
+      },
+      "acceptance": {
+        "status": "ran",
+        "passed": 17,
+        "total": 30,
+        "durationMs": 1000,
+        "checks": [
+          {
+            "id": "FR-01",
+            "ok": true
+          },
+          {
+            "id": "FR-02",
+            "ok": false
+          },
+          {
+            "id": "FR-12",
+            "ok": true
+          },
+          {
+            "id": "NFR-03",
+            "ok": true
+          },
+          {
+            "id": "NFR-99-never",
+            "ok": false
+          },
+          {
+            "id": "FR-99-always",
+            "ok": true
+          },
+          {
+            "id": "y01-kept-ff",
+            "ok": true
+          }
+        ]
+      },
+      "smoke": {
+        "status": "ran",
+        "passed": 4,
+        "total": 4,
+        "durationMs": 500,
+        "checks": []
+      }
+    }
+  ],
+  "findings": [
+    {
+      "letter": "A",
+      "cellId": "bare:claude:run1",
+      "severity": "high",
+      "file": "src/a.ts",
+      "line": 10,
+      "quote": "const x = a || b;",
+      "why": "wrong default",
+      "verified": true
+    },
+    {
+      "letter": "B",
+      "cellId": "opsx:claude:run1",
+      "severity": "medium",
+      "file": "src/b/long/path/name.ts",
+      "line": 42,
+      "quote": "if (x) { return <script>alert(1)</script>; }",
+      "why": "injects markup",
+      "verified": true
+    },
+    {
+      "letter": "C",
+      "cellId": "opsx:codex:run1",
+      "severity": "low",
+      "file": "src/c.ts",
+      "line": 7,
+      "quote": "let y = 1",
+      "why": "style",
+      "verified": true
+    },
+    {
+      "letter": "D",
+      "cellId": "bare:codex:run2",
+      "severity": "high",
+      "file": "src/d.ts",
+      "line": 3,
+      "quote": "quoted \"q\" & more",
+      "why": "claimed but not found in tree",
+      "verified": false
+    },
+    {
+      "letter": "E",
+      "cellId": "opsx:claude:run2",
+      "severity": "medium",
+      "file": "src/e.ts",
+      "line": 99,
+      "quote": "foo()",
+      "why": "unverified guess",
+      "verified": false
+    }
+  ]
+}

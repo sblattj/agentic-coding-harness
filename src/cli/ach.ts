@@ -432,6 +432,14 @@ usage:
                  refuses to start and names the task, unless --allow-drift (loud warning).
                  Every RunRecord carries pack {name, version, hash, taskHash, locked};
                  experiment pack/<name>@<version>; see docs/TASK-PACKS.md)
+  ach bakeoff <plan.json> [--dry-run] [--only <cellId>]... [--phase build|review|page]... [--json]
+                (#281: SDLC methods x builders x runs against one frozen contract; every cell
+                 is a fresh clone at the plan's base SHA, scored by a hidden acceptance command,
+                 then a blind review and an HTML page; --dry-run lists every cell and its launch
+                 and launches nothing; --only runs one cell id (repeatable); --phase picks
+                 build / review / page (repeatable, default all); --json prints the result as
+                 JSON; finished cells are skipped on re-run; exit 0 every selected cell done,
+                 1 otherwise, 2 usage; see docs/BAKEOFF.md)
   ach pack lock <path|name@version> | add <path> | list | show <path|name@version> [--packs-dir DIR] [--json]
                 (lock: write ach-pack.lock.json with every task's content hash; add: copy a
                  pack into the registry as <name>/<version>/, refusing to change a published
@@ -2729,7 +2737,7 @@ const SUBCOMMANDS = new Set([
   "run", "preflight", "doctor", "watch", "stats", "audit", "verify-run", "status", "statusline",
   "archive", "emit", "regrade", "report", "dash", "serve", "web", "mcp", "quota", "agents", "import",
   "trial", "queue", "replay", "smoke", "gc", "config", "init", "attach", "desk", "lane", "listener", "update", "profiles",
-  "scrub", "export", "alerts", "context", "pack", "judge",
+  "scrub", "export", "alerts", "context", "pack", "judge", "bakeoff",
 ]);
 
 /** #98: commands that never get the automatic update line (stdio protocols and
@@ -2865,6 +2873,8 @@ async function main(argvIn: string[]): Promise<number> {
       return cmdJudge(rest);
     case "trial":
       return cmdTrial(rest);
+    case "bakeoff":
+      return (await import("./bakeoff.ts")).cmdBakeoff(rest);
     case "report":
       return cmdReport(rest);
     case "scrub":
