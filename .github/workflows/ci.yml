@@ -6,12 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
-# No concurrency block: since 2026-11-29 any `concurrency:` in this repo's workflows
-# makes GitHub fail the run at setup with 0 jobs ("Internal server error"), even a
-# one-step workflow; the same file without it runs. Restore it once that is fixed:
-#   concurrency:
-#     group: ci-${{ github.head_ref || github.ref_name }}
-#     cancel-in-progress: true
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
