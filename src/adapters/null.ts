@@ -70,6 +70,8 @@ export interface NullAdapterOptions {
   forceExit?: string;
   /** Overrides AGENTIC_CODING_HARNESS_NULL_TURNS for this instance (tests). */
   turns?: number;
+  /** Optional event script for offline workflow fixtures. */
+  script?: { answer: string; delayMs?: number; toolEvents?: AgentEvent[] };
 }
 
 function readForceExit(options: NullAdapterOptions): ForceableExit {
@@ -155,9 +157,23 @@ export class NullAdapter implements AgentAdapter {
     const turns = readTurns(this.#options);
     const sessionId = spec.resume && spec.resume !== "" ? spec.resume : `null-${randomUUID()}`;
     const events = scriptedEvents(sessionId, spec.prompt, turns);
+    const script = this.#options.script;
+    if (script !== undefined) {
+      const answer = events.find((event) => event.type === "message");
+      if (answer) answer.content = script.answer;
+      events.splice(1, 0, ...(script.toolEvents ?? []));
+    }
     let aborted = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let wake: () => void;
+    const ready = new Promise<void>((resolve) => {
+      wake = resolve;
+      if (script?.delayMs) timer = setTimeout(resolve, script.delayMs);
+      else resolve();
+    });
 
     async function* attach(): AsyncIterable<AgentEvent> {
+      await ready;
       for (const e of events) {
         if (aborted) return;
         yield e;
@@ -169,8 +185,11 @@ export class NullAdapter implements AgentAdapter {
       attach,
       abort(): void {
         aborted = true;
+        clearTimeout(timer);
+        wake();
       },
       async wait(): Promise<AdapterExit> {
+        await ready;
         if (aborted) return "aborted";
         // See FORCEABLE_EXITS comment above: 'budget_exceeded' is outside
         // the AdapterExit union on purpose (a real adapter never reports

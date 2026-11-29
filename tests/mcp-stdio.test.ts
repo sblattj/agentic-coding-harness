@@ -16,7 +16,7 @@ import { after, afterEach, beforeEach, describe, it } from 'node:test';
 // so nothing touches the real ~/.agentic-coding-harness.
 //
 // Protocol behaviors under test: initialize handshake + silent notifications,
-// the exact 10-tool surface, tools/call, error codes (-32601/-32602/-32700/
+// the exact 13-tool local surface, tools/call, error codes (-32601/-32602/-32700/
 // -32600), batch request arrays (one response-array line; all-notification
 // batch -> []), stdout purity (every line ever written must JSON.parse), and
 // exit semantics (stdin end -> exit 0).
@@ -35,6 +35,9 @@ const EXPECTED_TOOLS = [
   'harness_emit',
   'harness_stats',
   'harness_agents',
+  'harness_workflow_run',
+  'harness_workflow_status',
+  'harness_workflow_cancel',
 ] as const;
 
 type RpcMsg = {
@@ -289,7 +292,7 @@ describe('ach mcp (stdio subcommand, real subprocess)', () => {
     },
   );
 
-  it('tools/list exposes exactly the ten harness tools', { timeout: 30_000 }, async () => {
+  it('tools/list exposes exactly the local harness tools', { timeout: 30_000 }, async () => {
     const res = await rpc('tools/list');
     assert.equal(res.error, undefined, `tools/list failed: ${JSON.stringify(res.error)}`);
     const tools = (res.result as { tools: Array<{ name: string }> }).tools;

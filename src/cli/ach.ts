@@ -178,6 +178,7 @@ import { cmdVerifyRun } from "./verify-run.ts";
 import { cmdContext } from "./context.ts";
 import { cmdReplay } from "./replay-vet.ts";
 import { cmdSmoke } from "./smoke.ts";
+import { cmdWorkflow, workflowWorker, WORKFLOW_WORKER } from "./workflow.ts";
 import { EXIT_CODES, noDataExitCode, parseExitCodesMode, repeatExitCode, runExitCode } from "./exit-codes.ts";
 import { formatOutcomeLine, summarizeRunOutcomes } from "./run-outcomes.ts";
 import { alertFlagsToBudget } from "./alerts.ts";
@@ -565,6 +566,8 @@ usage:
                  ticket id (title/body/branch), merge + base commits in the clone or a fallback,
                  squash vs merge, diff stat; prints a draft {pr, workItem, merge, base} entry and
                  the next commands; uses gh. exit 0 pass/warn, 40 fail; see docs/REPLAY.md)
+  ach workflow <script> [--background] [--mock]
+                (run a scripted model panel and judge; see ach workflow --help)
   ach smoke <message-file> [--account EMAIL] [--agent A=claude] [--cdp URL] [--no-browser]
             [--stub SPEC]... [--block-host HOST]... [--allow-path DIR]... [--timeout SECS=300]
             [--no-fix] [--fix-agent A] [--fix-tool REPO] [--out DIR] [--copy]
@@ -2797,6 +2800,8 @@ const CONFIG_COMMANDS = { run: cmdRun, stats: cmdStats, web: cmdWeb, serve: cmdS
 async function main(argvIn: string[]): Promise<number> {
   const { argv, config } = takeConfigFlag(argvIn);
   const [cmd, ...raw] = argv;
+  if (cmd === "workflow") return cmdWorkflow(raw, config);
+  if (cmd === WORKFLOW_WORKER && raw.length === 2) return workflowWorker(raw[0]!, raw[1]!);
   // #104: the space-separated `--extra-args <value>` form is joined into the
   // unambiguous `--extra-args=<value>` form before parseArgs (and before the
   // #101 help scan, so `--extra-args --help` passes --help through as the
@@ -2895,7 +2900,7 @@ async function main(argvIn: string[]): Promise<number> {
     case "listener":
       return cmdListener(rest);
     case "mcp":
-      return cmdMcp(rest);
+      return cmdMcp(rest, config);
     case "quota":
       return cmdQuota(rest);
     case "queue":

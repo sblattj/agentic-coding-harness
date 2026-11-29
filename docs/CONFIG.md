@@ -47,6 +47,11 @@ is not an error. A missing `--config` / `AGENTIC_CODING_HARNESS_CONFIG` file is.
   - on/off flags take `true` / `false`;
   - repeatable flags (`run.extraArg`, `run.allowedTools`, `stats.by`, ...) take one value or an
     array.
+- `workflow`: defaults for [model panel workflows](WORKFLOW.md). `panel` is an array of
+  `{ host, model, effort?, wallMinutes? }` members and `judge` is one such member.
+  `effort` defaults to `medium` and `wallMinutes` defaults to 30 per model. `runDir`
+  defaults to `<stateDir>/workflows`. `mock` enables the offline null adapter and
+  `fixture` points to scripted mock replies. Relative paths resolve against the config file.
 - `profiles`: named sets of `run` flags, selected with `ach run --profile <name>`; see
   [Agent profiles](#agent-profiles).
 - `mask`: secret masking before export (#71). `mode` (`none` | `preview` | `all`, the mode for

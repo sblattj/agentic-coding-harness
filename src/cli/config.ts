@@ -42,6 +42,7 @@ import { DEFAULT_MASK_MODE, MASK_ENV, MASK_SINKS, MaskConfigSchema, SINK_DEFAULT
 import { DEFAULT_PRIVACY_MODE, PRIVACY_ENV } from "../core/privacy.ts";
 import { ALERTS_KEY, AlertsConfigSchema, alertsConfigProblems, parseAlertsConfig, type AlertRule } from "../core/alert-rules.ts";
 import { homeDir } from "../core/home.ts";
+import { workflowConfigSchema } from "../workflow/config.ts";
 
 export const CONFIG_ENV = "AGENTIC_CODING_HARNESS_CONFIG";
 export const STATE_DIR_ENV = "AGENTIC_CODING_HARNESS_STATE_DIR";
@@ -562,8 +563,15 @@ export function validateConfig(file: LoadedFile, tables: SectionTables): void {
 /** Every problem in one file, as messages (empty = valid). */
 export function configProblems(file: LoadedFile, tables: SectionTables): string[] {
   const problems: string[] = [];
-  const topKeys = ["$schema", "stateDir", ...CONFIG_SECTIONS, PROFILES_KEY, MASK_KEY, CONTENT_CAPTURE_KEY, ALERTS_KEY];
+  const topKeys = ["$schema", "stateDir", ...CONFIG_SECTIONS, PROFILES_KEY, MASK_KEY, CONTENT_CAPTURE_KEY, ALERTS_KEY, "workflow"];
   for (const [section, body] of Object.entries(file.data)) {
+    if (section === "workflow") {
+      const result = workflowConfigSchema.safeParse(body);
+      if (!result.success) for (const issue of result.error.issues) {
+        problems.push(`config ${file.path}: workflow.${issue.path.join(".")}: ${issue.message}`);
+      }
+      continue;
+    }
     if (section === ALERTS_KEY) {
       problems.push(...alertsConfigProblems(body, ALERTS_KEY).map((m) => `config ${file.path}: ${m}`));
       continue;
@@ -1095,6 +1103,7 @@ export function configZodSchema(tables: SectionTables) {
     ...(profilesSchema !== undefined ? { [PROFILES_KEY]: profilesSchema } : {}),
     [MASK_KEY]: MaskConfigSchema.optional(),
     [ALERTS_KEY]: AlertsConfigSchema.optional(),
+    workflow: workflowConfigSchema.optional(),
     [CONTENT_CAPTURE_KEY]: z
       .union([
         z.enum(CAPTURE_MODES),

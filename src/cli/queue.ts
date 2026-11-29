@@ -74,8 +74,7 @@ export function liveRunPidsIn(dirs: readonly string[], now = Date.now()): Set<nu
 
 /** argv that re-enters this same `ach` program with `args` (works under
  *  `tsx`/`bun run src/cli/ach.ts`, `node dist/cli/ach.js` and compiled binaries). */
-export function selfArgv(args: string[]): { cmd: string; args: string[] } {
-  const script = process.argv[1];
+export function selfArgv(args: string[], script = process.argv[1]): { cmd: string; args: string[] } {
   const compiled = script === undefined || script.startsWith("/$bunfs/") || script.startsWith("B:/~BUN/");
   return { cmd: process.execPath, args: compiled ? args : [...absoluteExecArgv(process.execArgv), script, ...args] };
 }

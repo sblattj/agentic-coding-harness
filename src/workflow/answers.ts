@@ -1,0 +1,95 @@
+import Ajv from "ajv";
+import Ajv2019 from "ajv/dist/2019.js";
+import Ajv2020 from "ajv/dist/2020.js";
+import type { StepOptions } from "./config.ts";
+
+type CheckedAnswer = { value: unknown } | { invalid: string };
+
+const ajvOptions = { strict: false, allErrors: true };
+const draft7 = new Ajv.default(ajvOptions);
+const draft2019 = new Ajv2019.default(ajvOptions);
+const draft2020 = new Ajv2020.default(ajvOptions);
+
+export function answerParser(schema: StepOptions["schema"]): (answer: string) => CheckedAnswer {
+  if (schema === undefined) return (answer) => answer.trim() === "" ? { invalid: "Missing answer" } : { value: answer.trim() };
+  if (typeof schema === "object" && Object.keys(schema).length === 1 && Array.isArray(schema.vote)) {
+    const options: unknown[] = schema.vote;
+    if (options.length === 0 || options.some((option) => typeof option !== "string" || option === "" || option.trim() !== option)
+      || new Set(options).size !== options.length) {
+      throw new Error("Vote schema requires unique, nonempty string options");
+    }
+    return (answer) => {
+      const value = answer.trim();
+      return options.includes(value) ? { value: { vote: value } } : { invalid: `Expected one of ${options.join(", ")}` };
+    };
+  }
+
+  const dialect = typeof schema === "object" ? schema.$schema : undefined;
+  const ajv = typeof dialect === "string" && dialect.includes("draft-07") ? draft7
+    : typeof dialect === "string" && dialect.includes("2019-09") ? draft2019 : draft2020;
+  const validate = ajv.compile(schema);
+  return (answer) => {
+    let value: unknown;
+    try {
+      value = JSON.parse(answer.trim().replace(/^\x60{3}(?:json)?\s*\n([\s\S]*?)\n\x60{3}$/i, "$1")) as unknown;
+    } catch {
+      return { invalid: "Answer is missing or is not JSON" };
+    }
+    if (!validate(value)) return { invalid: ajv.errorsText(validate.errors) };
+    return { value };
+  };
+}
+
+export interface Choice {
+  value: unknown;
+  count: number;
+  members: string[];
+}
+export interface Tally {
+  fields: Record<string, Choice[]>;
+  invalid: string[];
+  timedOut: string[];
+}
+
+function canonicalValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.entries(value).sort(([a], [b]) => compare(a, b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalValue(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function tallyAnswers(members: Record<string, { state: string; value?: unknown }>): Tally {
+  const groups = new Map<string, Map<string, Choice>>();
+  const invalid: string[] = [];
+  const timedOut: string[] = [];
+  for (const [id, member] of Object.entries(members)) {
+    if (member.state === "invalid") invalid.push(id);
+    if (member.state === "timeout") timedOut.push(id);
+    if (member.state !== "done") continue;
+    const value = member.value;
+    const fields = value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.entries(value) : [["answer", value] as const];
+    for (const [key, item] of fields) {
+      let choices = groups.get(key);
+      if (choices === undefined) groups.set(key, choices = new Map());
+      const serialized = canonicalValue(item);
+      let choice = choices.get(serialized);
+      if (choice === undefined) choices.set(serialized, choice = { value: item, count: 0, members: [] });
+      choice.count += 1;
+      choice.members.push(id);
+    }
+  }
+  return {
+    fields: Object.fromEntries([...groups].map(([key, choices]) => [
+      key, [...choices.entries()].sort(([a, left], [b, right]) => right.count - left.count || compare(a, b)).map(([, choice]) => choice),
+    ])),
+    invalid,
+    timedOut,
+  };
+}

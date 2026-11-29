@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
 import { stateDir } from "../core/store.ts";
 import { createMcpServer } from "../mcp/server.ts";
+import { registerWorkflowTools } from "../mcp/tools-workflow.ts";
 import { registerHarnessTools } from "../mcp/register-tools.ts";
 import { gatewayConfigFromFlags } from "../serve/gateway.ts";
 import { VERSION } from "../version.ts";
@@ -18,7 +19,7 @@ function optPositiveInt(v: string | undefined, flag: string): number | undefined
   return n;
 }
 
-export async function cmdMcp(rest: string[]): Promise<number> {
+export async function cmdMcp(rest: string[], config?: string): Promise<number> {
   const args = parseArgs({
     args: rest,
     options: {
@@ -48,6 +49,9 @@ export async function cmdMcp(rest: string[]): Promise<number> {
   }
   const server = createMcpServer({ name: "agentic-coding-harness", version: VERSION });
   registerHarnessTools(server, { stateDir: stateDir(), gateway });
+  // A workflow executes trusted local JavaScript. Gateway profiles expose
+  // constrained jobs rather than arbitrary executable entrypoints.
+  if (!gateway.enabled) registerWorkflowTools(server, config);
   try {
     await server.serve();
   } catch (err) {

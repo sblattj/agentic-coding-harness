@@ -61,12 +61,14 @@ JSON-RPC batch arrays are supported.
 
 ## Tools
 
-`tools/list` exposes ten tools: `harness_run`, `harness_run_async`,
+`tools/list` exposes these tools across transports: `harness_run`, `harness_run_async`,
 `harness_run_status`, `harness_run_events`, `harness_run_cancel`,
 `harness_kiro_preflight`, `harness_report`, `harness_emit`, `harness_stats`,
 `harness_agents`. Sections below cover the main ones; the async job tools
 (`harness_run_async` / `_status` / `_events` / `_cancel`) submit a long run and
 poll, page, or cancel it — see [docs/TOOLHIVE.md](TOOLHIVE.md).
+Trusted local stdio also exposes `harness_workflow_run`, `harness_workflow_status`
+and `harness_workflow_cancel`. See [Model panel workflows](WORKFLOW.md#mcp).
 
 ### harness_run
 

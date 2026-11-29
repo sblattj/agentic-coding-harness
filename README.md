@@ -1361,6 +1361,7 @@ Precedence: per-run flag > env default > built-in default. Claude enforces its t
 ## Docs
 
 - [Cost modes and provenance](docs/PROVENANCE.md), [billing blocks and plan estimates](docs/USAGE-WINDOWS.md), [quota headroom](docs/QUOTA.md).
+- [Model panel workflows](docs/WORKFLOW.md): script phases, parallel panels, code tallies, and judge reports.
 - [Config file (`.ach/config.json`, `ach config`)](docs/CONFIG.md): per-command flag defaults, precedence flag > env > file > default, named agent profiles (`ach run --profile`), [JSON schema](docs/config.schema.json).
 - [Content capture (`--capture-mode full|metadata|off`, `contentCapture`)](docs/CAPTURE.md): how much prompt and tool text ach records, per run and per agent.
 - [W3C trace context (`TRACEPARENT` in, child spans out)](docs/TRACE-CONTEXT.md).

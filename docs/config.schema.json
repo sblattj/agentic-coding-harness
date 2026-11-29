@@ -2137,6 +2137,120 @@
       "additionalProperties": false,
       "description": "alert rules engine (#74): error_rate and idle rules with webhook and desktop destinations"
     },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string",
+                "enum": [
+                  "codex",
+                  "claude",
+                  "agy",
+                  "gemini",
+                  "copilot"
+                ]
+              },
+              "model": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "wallMinutes": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 35791.39411666667
+              }
+            },
+            "required": [
+              "host",
+              "model"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "judge": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude",
+                "agy",
+                "gemini",
+                "copilot"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "wallMinutes": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 35791.39411666667
+            }
+          },
+          "required": [
+            "host",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        "wallMinutes": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 35791.39411666667
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "runDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mock": {
+          "type": "boolean"
+        },
+        "fixture": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "contentCapture": {
       "description": "content-capture policy applied at record time (#72): full | metadata | off; a bare tier is the default",
       "anyOf": [
