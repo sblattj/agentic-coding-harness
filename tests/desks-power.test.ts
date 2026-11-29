@@ -293,8 +293,13 @@ describe('desk power on fake-engine hosts', () => {
       assert.equal((await health(sd, stack, e))?.runId, e.runId, 'the host still answers right after the reply');
       await until('LISTENER off after the delay', () => readRoster(sd, stack).entries.LISTENER?.off !== undefined, 30_000);
       await until('host gone', async () => (await health(sd, stack, e)) === null, 15_000);
-      const log = readMessages(sd, stack, { name: 'LISTENER' }).map((m) => `${m.from} -> ${m.to}: ${m.text}`);
-      assert.ok(log.some((l) => /^LISTENER -> LISTENER: .*\boff\b/.test(l)), log.join('\n'));
+      // turnDeskOff marks the roster off first and logs the switch right after,
+      // in the detached process, so wait for the line instead of reading once.
+      const logLines = (): string[] => readMessages(sd, stack, { name: 'LISTENER' }).map((m) => `${m.from} -> ${m.to}: ${m.text}`);
+      const selfOff = (l: string): boolean => /^LISTENER -> LISTENER: .*\boff\b/.test(l);
+      await until('the self-off is logged', () => logLines().some(selfOff), 10_000).catch(() => {});
+      const log = logLines();
+      assert.ok(log.some(selfOff), log.join('\n'));
     } finally {
       await svc.deskDown({ stateDir: sd, stack });
     }

@@ -338,6 +338,11 @@ describe("close", () => {
     const held = net.connect(ports[0]!, "127.0.0.1");
     await new Promise<void>((r) => held.once("connect", () => r()));
     held.on("error", () => {});
+    // Make it a real keep-alive connection: one request answered, socket kept.
+    // A socket that never sends anything is not handed to the server under Bun
+    // on Linux (no 'connection' event), so close() could not see it at all.
+    held.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n");
+    await new Promise<void>((r) => held.once("data", () => r()));
     await s.close();
     await s.close();
     for (const p of ports) {
