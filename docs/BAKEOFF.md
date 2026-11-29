@@ -25,7 +25,8 @@ ach bakeoff plan.json --phase review --phase page
 Exit codes: `0` every selected cell finished with outcome `done` and, when
 the review phase ran in this invocation, every judge ended `success`; `1`
 otherwise (a cell timed out, errored, was contaminated, hit a provider limit
-or has not run, or a judge failed or timed out after its retry); `2` usage
+or has not run, a judge failed or timed out after its retry, or the
+`maxTokens` cap stopped a launch); `2` usage
 error (bad flag, bad plan, unreadable plan or contract file, unknown `--only`
 id). The `2` follows `ach smoke`. A `--phase page` run does not re-judge, so
 its exit code follows the cells only. Also listed in
@@ -55,6 +56,8 @@ its exit code follows the cells only. Also listed in
   "runs": 2, "wallMinutes": 90, "retries": 1, "parallel": 1,
   "judge": { "agent": "claude", "model": "opus", "effort": "high", "wallMinutes": 30 },
   "globalWatch": ["~/.claude/skills", "~/.codex/prompts"],
+  "watch": { "ignore": ["~/.claude/skills/synced/**"], "strict": false },
+  "parallelBy": "agent", "maxTokens": 400000000,
   "outDir": "out"
 }
 ```
@@ -77,7 +80,7 @@ its exit code follows the cells only. Also listed in
 | `methods[].init` | Shell run in the cell checkout before the builder (env below). Non-zero exit = cell `error`, no retry. |
 | `methods[].preamble` | Text placed before the contract. `""` for bare. |
 | `methods[].traceGlobs`, `.traceWords` | Method artifacts and words stripped / redacted from the blind diff. |
-| `methods[].markers` | Name prefixes of skills / commands the method installs; another method's marker seen in a cell fails it as `contaminated`. |
+| `methods[].markers` | Name prefixes of skills / commands the method installs; another method's marker seen in a cell fails it as `contaminated`. The union of every method's markers (and `traceWords`) also decides which global changes count (Contamination). |
 | `builders[].id` | `[A-Za-z0-9._-]+`, unique. |
 | `builders[].agent` | ach agent name (`claude`, `codex`, an agents.d descriptor, ...). |
 | `builders[].model`, `.effort` | As `ach run --model` / `--effort`. |
@@ -85,9 +88,13 @@ its exit code follows the cells only. Also listed in
 | `runs` | Repeats per method x builder, >= 1. |
 | `wallMinutes` | Per-build wall-clock bound (RunSpec `timeoutMs`), > 0. |
 | `retries` | Extra attempts after a timeout or launch error, default 1. |
-| `parallel` | Cells at once, default 1 (see contamination below). |
+| `parallel` | Cells at once, default 1 (see contamination below). Ignored with `parallelBy`. |
+| `parallelBy` | `"agent"`: one lane per distinct `builders[].agent` (claude, codex, ...). Each lane runs its own cells one at a time in plan (run-major) order, and the lanes run side by side, so two cells of the same agent never overlap. |
+| `maxTokens` | Token cap over the whole out dir: builds and judges together, across resumes (summed from every `cell.json` attempt and `results.json` `review.judges` row, plus each launch since). Checked before every build, retry and judge launch; at or above it nothing more launches (in-flight cells finish), the log says `budget stop: <spent> >= <cap>`, `results.json` gets `budgetStopped: true`, and the run exits `1`. Cells never started stay unrun; a later invocation with a higher cap picks them up. `tokensSpent` and `maxTokens` are written to `results.json` and shown in the page header. |
 | `judge` | Agent / model / effort / `wallMinutes` (default 30) of the blind reviewer. |
 | `globalWatch` | Global dirs diffed around every cell, default `DEFAULT_GLOBAL_WATCH` (src/bakeoff/types.ts). |
+| `watch.ignore` | Globs (`~/...` or absolute) of global paths dropped before classifying, default `["~/.claude/skills/synced/**"]` (`DEFAULT_WATCH_IGNORE`). Matched with the blind-set glob rules (`globMatches`); `X/**` also covers `X` itself. Setting it replaces the default. |
+| `watch.strict` | `true`: every global change counts as contamination and `ignore` is not applied (the rule before classification). Default `false`. |
 | `outDir` | Output dir (relative to the plan file). |
 
 Cell ids are `<method>:<builder>:run<N>` and run **run-major**: run 1 of every
@@ -173,13 +180,30 @@ skipped (loaded from `cell.json`); `provider-limit` cells and cells with no
 row run. A process killed mid-cell leaves no ledger row, so the cell runs
 again.
 
+**Re-classified on resume.** A finished `done`, `timeout` or `contaminated`
+cell is re-checked first: its stored global lines (`globalNew` plus
+`unrelated`) are classified again with the CURRENT plan's markers,
+`traceWords` and `watch` settings, together with its stored `foreign` hits.
+When the verdict flips, nothing is rebuilt:
+
+- contaminated -> clean: the outcome comes from its last attempt (`done`, or
+  `timeout` with partial work), acceptance and smoke run on the existing
+  `repo/`, and `cell.json` is rewritten;
+- clean -> contaminated: the outcome becomes `contaminated`.
+
+Either way the cell's `warnings` get `re-classified on resume` and the ledger
+gets a row with `"event": "rescored"` and `from`. A changed split with the same
+verdict only updates the `globalNew` / `unrelated` lists.
+
 Timeout cells are still scored: their partial work counts, and the cell's
 `warnings` say `scored partial work (the build timed out)`.
 
 `error` holds real errors only (setup / init / checkout failed, the builder's
 exit status, a failed diff). Notes that do not fail a cell go in `warnings`
 (`work left on branch X`, `scored partial work ...`, the `parallel > 1`
-global-diff caveat); the page shows them as a muted line under the cell id in
+global-diff caveat, `N global changes outside the methods (see
+contamination)`, `re-classified on resume`, `budget stop: retry not
+launched ...`); the page shows them as a muted line under the cell id in
 the per-run table.
 
 ## Diff
@@ -188,7 +212,11 @@ After the final attempt: `git add -A`, then `git diff --cached --binary
 <baseSha>` into `diff.patch`, which catches committed, uncommitted and
 untracked work. `diffStats` comes from `--numstat`. Branches the builder made
 with commits not in HEAD are named in `warnings` as `work left on branch X`;
-they are never merged.
+they are never merged or checked out. `git add -A` touches only the index:
+the diff and the acceptance / smoke commands see the checkout exactly as the
+builder left it (its final HEAD plus working tree), so work that exists only
+on a side branch is not scored. The page says so in that cell's per-run row
+and its grid defects line: `work on side branch X not on HEAD`.
 
 ## Tokens
 
@@ -197,6 +225,15 @@ agent, session id, the cell checkout as cwd, the RunRecord's raw transcript,
 the attempt's time window and the requested effort; it folds in subagent
 transcripts. The RunResult token totals are kept beside it as
 `recordTokens`, a control.
+
+**Advisor.** Claude builders run with the user's advisor model when one is
+configured. Its calls show up as `usage.iterations[]` entries of type
+`advisor_message` (with their own `model`). They are part of `total`, and are
+also split out by TYPE (never by model name): `advisor` is their sum,
+`excludingAdvisor` is `total - advisor`, and `advisorModels` lists their
+models. Codex has no equivalent (`advisor` is 0). The page shows per-run
+`advisor tokens` and `tokens minus advisor` columns, both means in each grid
+cell's token line, and a header line naming the advisor model.
 
 ## Acceptance and smoke commands
 
@@ -221,9 +258,17 @@ killed too. `passed` / `total` count the checks.
   size, mtime) for a file or link, and (type, mtime) for a dir (a dir's size
   is filesystem noise; its mtime moves when a direct entry is added, removed
   or renamed). A symlinked dir also carries its target dir's mtime. Every
-  difference lands in `contamination.globalNew` with a prefix: `+ ~/.x`
-  added, `~ ~/.x` modified, `- ~/.x` removed. Any entry makes the cell
-  `contaminated`.
+  difference is a line with a prefix: `+ ~/.x` added, `~ ~/.x` modified,
+  `- ~/.x` removed.
+  **Classification (paths only, never file contents).** A line matching a
+  `watch.ignore` glob is dropped. Otherwise it is METHOD-RELATED when some path
+  segment below HOME (for a watched dir outside HOME: below the watched dir's
+  parent) starts with a marker from the union of every method's `markers`, or
+  matches any method's `traceWords` regex, case-insensitive. Related lines go
+  to `contamination.globalNew` and make the cell `contaminated`. The rest go to
+  `contamination.unrelated` (another session, a host sync) and only add the
+  warning `N global changes outside the methods (see contamination)`. With
+  `watch.strict: true` every line is related, as before classification.
   **Depth limit:** nothing below depth 2 is recorded. Adding or removing an
   entry at depth 3 still shows, as `~` on its depth-2 dir (that dir's mtime);
   an in-place edit of a file at depth 3 or deeper is NOT seen. A host CLI that
@@ -241,7 +286,13 @@ killed too. `passed` / `total` count the checks.
   is still marked contaminated (its builder could have seen it) and
   `warnings` carries a note. Default `parallel` is 1.
 
-Contamination is logged loudly (`!!! CONTAMINATED <cell>`) and is final.
+Contamination is logged loudly (`!!! CONTAMINATED <cell>`) and is final for
+the builder (no retry), but the verdict is re-checked on resume (above).
+A contaminated cell whose builder ran is still scored (acceptance and smoke):
+the page shows its score in the per-run table and keeps it out of the grid,
+the ranking and the checks matrix. Unrelated lines are listed in the
+contamination section under a muted `outside the methods (not counted)`
+subhead.
 
 ## Blind review
 
@@ -277,4 +328,6 @@ is judged.
 ## The page
 
 `renderPage` (src/bakeoff/page.ts) turns `results.json` into a
-self-contained `page.html`.
+self-contained `page.html`. Its header carries the confounds: the advisor
+line for claude builders, and `token cap: <spent> spent of <cap>` (plus a
+`budget stop` note) when `maxTokens` is set.

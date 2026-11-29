@@ -45,9 +45,12 @@ interface Acc {
   names: Set<string>;
   transcripts: string[];
   subagents: number;
+  /** Tokens of `advisor_message` usage iterations (identified by type, not model name). */
+  advisor: number;
+  advisorModels: Set<string>;
 }
 
-const newAcc = (): Acc => ({ byModel: {}, effortSeen: {}, names: new Set(), transcripts: [], subagents: 0 });
+const newAcc = (): Acc => ({ byModel: {}, effortSeen: {}, names: new Set(), transcripts: [], subagents: 0, advisor: 0, advisorModels: new Set() });
 
 function addTokens(acc: Acc, model: string, t: Partial<ModelTokens>): void {
   const slot = (acc.byModel[model] ??= zero());
@@ -92,8 +95,12 @@ function finish(acc: Acc, requestedEffort: string | undefined): TokenMeasure {
     tokens.reasoning += t.reasoning;
   }
   const levels = Object.keys(acc.effortSeen);
+  const total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
   return {
-    total: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite,
+    total,
+    advisor: acc.advisor,
+    excludingAdvisor: total - acc.advisor,
+    advisorModels: [...acc.advisorModels].sort(),
     tokens,
     byModel: acc.byModel,
     subagents: acc.subagents,
@@ -166,13 +173,14 @@ function foldClaudeLines(acc: Acc, lines: Record<string, unknown>[]): void {
     const u = isObj(m.usage) ? m.usage : {};
     const its = Array.isArray(u.iterations) && u.iterations.length > 0 ? u.iterations.filter(isObj) : [u];
     for (const it of its) {
-      const itModel = it.type === "advisor_message" && typeof it.model === "string" ? it.model : model;
-      addTokens(acc, itModel, {
-        input: num(it.input_tokens),
-        output: num(it.output_tokens),
-        cacheRead: num(it.cache_read_input_tokens),
-        cacheWrite: num(it.cache_creation_input_tokens),
-      });
+      const isAdvisor = it.type === "advisor_message";
+      const itModel = isAdvisor && typeof it.model === "string" ? it.model : model;
+      const t = { input: num(it.input_tokens), output: num(it.output_tokens), cacheRead: num(it.cache_read_input_tokens), cacheWrite: num(it.cache_creation_input_tokens) };
+      addTokens(acc, itModel, t);
+      if (isAdvisor) {
+        acc.advisor += t.input + t.output + t.cacheRead + t.cacheWrite;
+        acc.advisorModels.add(itModel);
+      }
     }
   }
 }

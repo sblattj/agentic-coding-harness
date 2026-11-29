@@ -101,9 +101,22 @@ export interface BakeoffPlan {
   retries?: number;
   /** How many cells run at once, default 1. */
   parallel?: number;
+  /** "agent": one lane per distinct builder agent (claude, codex), each running its own cells in plan order;
+   *  never two cells of the same agent at once. `parallel` is then ignored. */
+  parallelBy?: "agent";
+  /** Token cap over the whole outDir (builds + judges, across resumes). At or above it nothing more launches. */
+  maxTokens?: number;
   judge: JudgeSpec;
   /** Global agent dirs snapshotted before and diffed after every cell (default DEFAULT_GLOBAL_WATCH). */
   globalWatch?: string[];
+  /** How globalWatch changes are judged (see docs/BAKEOFF.md, Contamination). */
+  watch?: {
+    /** Globs (`~/...` relative to HOME, or absolute) whose changes are dropped before classifying.
+     *  Default DEFAULT_WATCH_IGNORE. A value here replaces the default. */
+    ignore?: string[];
+    /** true: every change counts as contamination (no method-related / unrelated split). Default false. */
+    strict?: boolean;
+  };
   /** Output dir, default <plan dir>/<experiment>-out. */
   outDir?: string;
 }
@@ -115,6 +128,9 @@ export const DEFAULT_GLOBAL_WATCH = [
   "~/.gemini/commands", "~/.cursor/commands", "~/.config/opencode/commands",
   "~/.kittify", "~/.spec-kitty", "~/.qwen", "~/.kilocode",
 ];
+
+/** Changes here are host noise (Claude Code's own skill sync), dropped before classifying. */
+export const DEFAULT_WATCH_IGNORE = ["~/.claude/skills/synced/**"];
 
 export interface CheckResult { id: string; ok: boolean; detail?: string }
 
@@ -139,6 +155,12 @@ export interface ModelTokens {
 export interface TokenMeasure {
   /** Sum over main session + subagents. total = input + output + cacheRead + cacheWrite (reasoning is inside output where the host reports it so; never added twice). */
   total: number;
+  /** Tokens of the host's advisor (claude `advisor_message` usage iterations), already inside total. 0 when none / not reported (codex). */
+  advisor?: number;
+  /** total - advisor. */
+  excludingAdvisor?: number;
+  /** Model ids the advisor iterations ran on (e.g. claude-fable-5-2). */
+  advisorModels?: string[];
   tokens: ModelTokens;
   /** Per model id (main + subagents), same fields. */
   byModel: Record<string, ModelTokens>;
@@ -177,9 +199,13 @@ export interface ContaminationResult {
   /**
    * Changes under the globalWatch dirs (snapshot to depth 2) between before init and after the
    * builder, one line each, path with a ~/ prefix: "+ <path>" added, "~ <path>" modified (type,
-   * size or mtime of a file / link; mtime of a dir), "- <path>" removed. Any line = contaminated.
+   * size or mtime of a file / link; mtime of a dir), "- <path>" removed. Only METHOD-RELATED lines
+   * (a path segment starts with a plan marker or matches a traceWord; every line with watch.strict)
+   * land here, and any of them = contaminated.
    */
   globalNew: string[];
+  /** Global changes outside the methods (same line format): reported, never counted. Ignored paths are in neither list. */
+  unrelated?: string[];
   /** Foreign method markers seen (in visibleNames or in the cell checkout's agent dirs). */
   foreign: string[];
 }
@@ -247,4 +273,9 @@ export interface BakeoffResults {
   /** Letters whose judge did not finish with success (failed, timed out, provider limit) after its retries:
    *  their findings are incomplete, not zero. Written by the review phase. */
   reviewIncomplete?: string[];
+  /** Tokens spent so far (builds + judges, every invocation), set when plan.maxTokens is. */
+  tokensSpent?: number;
+  maxTokens?: number;
+  /** true when THIS invocation refused a launch because tokensSpent >= maxTokens. */
+  budgetStopped?: boolean;
 }

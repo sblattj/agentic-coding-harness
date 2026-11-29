@@ -52,6 +52,23 @@ function cellTokens(c: CellResult): number | undefined {
   const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).total);
   return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
 }
+function cellAdvisor(c: CellResult): number | undefined {
+  const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).advisor ?? 0);
+  return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
+}
+function cellExclAdvisor(c: CellResult): number | undefined {
+  const t = c.attempts.filter((a) => a.tokens).map((a) => {
+    const m = a.tokens as NonNullable<typeof a.tokens>;
+    return m.excludingAdvisor ?? m.total - (m.advisor ?? 0);
+  });
+  return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
+}
+/** Branches named by the engine's "work left on branch X" warning. */
+function sideBranches(c: CellResult): string[] {
+  return (c.warnings ?? []).map((w) => /^work left on branch (.+)$/.exec(w)?.[1]).filter((x): x is string => x !== undefined);
+}
+const sideText = (b: string): string => `<span class="no">work on side branch ${esc(b)} not on HEAD</span>`;
+
 function cellTokenPart(c: CellResult, k: "input" | "output" | "cacheRead" | "cacheWrite"): number | undefined {
   const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).tokens[k]);
   return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
@@ -107,18 +124,22 @@ function incompleteByCell(r: BakeoffResults): Map<string, string> {
 }
 const incompleteText = (letters: string[]): string => `<span class="no">review incomplete: letter ${letters.map(esc).join(", ")}</span>`;
 
+/** A contaminated cell is scored (per-run table) but never counted in the grid, ranking or matrix. */
+const counted = (c: CellResult): boolean => c.outcome !== "contaminated";
+
 function gridCell(cells: CellResult[], findings: BlindFinding[], incomplete: Map<string, string>): string {
   if (!cells.length) return `<td class="na">${NA}</td>`;
   const lines: string[] = [];
+  const scored = cells.filter(counted);
   // acceptance
-  const accs = cells.map(accScore).filter((x): x is { passed: number; total: number } => !!x);
+  const accs = scored.map(accScore).filter((x): x is { passed: number; total: number } => !!x);
   if (accs.length) {
     const ps = accs.map((a) => a.passed);
     const tot = Math.round(mean(accs.map((a) => a.total)) as number);
-    lines.push(`<div class="acc"><b>${fmt1(mean(ps) as number)}/${tot}</b> (${Math.min(...ps)}–${Math.max(...ps)}) ${dotStrip(cells)}</div>`);
+    lines.push(`<div class="acc"><b>${fmt1(mean(ps) as number)}/${tot}</b> (${Math.min(...ps)}–${Math.max(...ps)}) ${dotStrip(scored)}</div>`);
   } else lines.push(`<div class="acc"><b>${NA}</b></div>`);
   // smoke
-  const sm = cells.map(smokeScore).filter((x): x is { passed: number; total: number } => !!x);
+  const sm = scored.map(smokeScore).filter((x): x is { passed: number; total: number } => !!x);
   if (sm.length) {
     const full = sm.filter((s) => s.total > 0 && s.passed === s.total).length;
     lines.push(`<div class="sub">smoke ${full}/${sm.length} runs clean, mean ${fmt1(mean(sm.map((s) => s.passed)) as number)} checks</div>`);
@@ -135,9 +156,13 @@ function gridCell(cells: CellResult[], findings: BlindFinding[], incomplete: Map
       ? `<div class="sub">defects ${incompleteText(missing)}${missing.length < cells.length ? ` <span class="grey">(other runs: ${counts})</span>` : ""}</div>`
       : `<div class="sub">defects ${counts}</div>`,
   );
+  const sides = [...new Set(cells.flatMap(sideBranches))];
+  if (sides.length) lines[lines.length - 1] = lines[lines.length - 1]!.replace(/<\/div>$/, ` ${sides.map(sideText).join(" ")}</div>`);
   // tokens, wall
   const toks = cells.map(cellTokens).filter((x): x is number => x !== undefined);
-  lines.push(`<div class="sub">tokens ${medRange(toks, fmtTok)}</div>`);
+  const adv = cells.map(cellAdvisor).filter((x): x is number => x !== undefined);
+  const excl = cells.map(cellExclAdvisor).filter((x): x is number => x !== undefined);
+  lines.push(`<div class="sub">tokens ${medRange(toks, fmtTok)}${adv.length ? `, mean advisor ${fmtTok(mean(adv) as number)}, mean minus advisor ${fmtTok(mean(excl) as number)}` : ""}</div>`);
   const walls = cells.map(cellWallMs).filter((x): x is number => x !== undefined);
   lines.push(`<div class="sub">wall ${walls.length ? medRange(walls, fmtMin) + " min" : NA}</div>`);
   // badges
@@ -157,7 +182,7 @@ function rankingLines(r: BakeoffResults, incomplete: Map<string, string>): strin
   const rows = r.builders.map((b) => {
     const entries = r.methods.map((m) => {
       const cs = r.cells.filter((c) => c.method === m.id && c.builder === b.id);
-      const ps = cs.map(accScore).filter((x): x is { passed: number; total: number } => !!x).map((x) => x.passed);
+      const ps = cs.filter(counted).map(accScore).filter((x): x is { passed: number; total: number } => !!x).map((x) => x.passed);
       const ids = new Set(cs.map((c) => c.cellId));
       const high = r.findings.filter((f) => isVerified(f) && f.severity === "high" && f.cellId && ids.has(f.cellId)).length;
       return { m, mean: mean(ps), high, partial: cs.some((c) => incomplete.has(c.cellId)) };
@@ -232,8 +257,18 @@ export function renderPage(r: BakeoffResults): string {
 <dt>judge</dt><dd>${esc(r.judge.agent)} / ${esc(r.judge.model ?? NA)}${r.judge.effort ? ` / ${esc(r.judge.effort)}` : ""}</dd>
 <dt>builders</dt><dd>${r.builders.map((b) => `${esc(b.id)}: ${esc(b.agent)} / ${esc(b.model ?? NA)} / ${esc(b.effort ?? NA)}`).join("<br>")}</dd>
 <dt>runs per cell</dt><dd>${esc(r.runs)}</dd>
-<dt>wall bound</dt><dd>${esc(r.wallMinutes)} min</dd>
+<dt>wall bound</dt><dd>${esc(r.wallMinutes)} min</dd>${
+    r.maxTokens !== undefined
+      ? `\n<dt>token cap</dt><dd>${fmtTok(r.tokensSpent ?? 0)} spent of ${fmtTok(r.maxTokens)}${r.budgetStopped === true ? ` <span class="no">budget stop: launches refused at ${esc(r.tokensSpent ?? 0)} &gt;= ${esc(r.maxTokens)}</span>` : ""}</dd>`
+      : ""
+  }
 </dl>`);
+  {
+    // Only when the transcripts show advisor iterations: a claude builder alone does not prove an advisor ran.
+    const claudeIds = new Set(r.builders.filter((b) => b.agent === "claude").map((b) => b.id));
+    const models = [...new Set(cells.filter((c) => claudeIds.has(c.builder)).flatMap((c) => c.attempts.flatMap((a) => a.tokens?.advisorModels ?? [])))].sort();
+    if (models.length) out.push(`<p class="grey confound">Claude builders ran with the user's advisor model (${models.map(esc).join(", ")}); advisor tokens are shown separately; codex has no equivalent.</p>`);
+  }
   out.push(`<h2>Tool versions</h2>`);
   out.push(
     tv.length
@@ -272,7 +307,9 @@ export function renderPage(r: BakeoffResults): string {
     const s = sevCounts(mine);
     const num = (n: number | undefined): string => (n === undefined ? NA : fmtTok(n));
     const letter = incomplete.get(c.cellId);
-    const warn = (c.warnings ?? []).map((w) => `<div class="sub grey warning">${esc(w)}</div>`).join("");
+    const warn =
+      (c.warnings ?? []).map((w) => `<div class="sub grey warning">${esc(w)}</div>`).join("") +
+      sideBranches(c).map((b) => `<div class="sub">${sideText(b)}</div>`).join("");
     return [
       `${esc(c.cellId)}${warn}`,
       esc(c.outcome),
@@ -281,6 +318,8 @@ export function renderPage(r: BakeoffResults): string {
       frac(smokeScore(c)),
       letter !== undefined ? incompleteText([letter]) : `${s.high}/${s.medium}/${s.low}`,
       num(cellTokens(c)),
+      num(cellAdvisor(c)),
+      num(cellExclAdvisor(c)),
       num(cellTokenPart(c, "input")),
       num(cellTokenPart(c, "output")),
       num(cellTokenPart(c, "cacheRead")),
@@ -293,7 +332,7 @@ export function renderPage(r: BakeoffResults): string {
   });
   out.push(
     table(
-      ["cell", "outcome", "attempts", "acceptance", "smoke", "verified H/M/L", "tokens", "input", "output", "cache read", "cache write", "subagents", "effort seen", "wall min", "diff files/+/-"],
+      ["cell", "outcome", "attempts", "acceptance", "smoke", "verified H/M/L", "tokens", "advisor tokens", "tokens minus advisor", "input", "output", "cache read", "cache write", "subagents", "effort seen", "wall min", "diff files/+/-"],
       runRows,
     ),
   );
@@ -333,7 +372,7 @@ export function renderPage(r: BakeoffResults): string {
     const mark = (ok: boolean | undefined): string =>
       ok === undefined ? `<span class="na">${NA}</span>` : ok ? `<span class="ok">\u2713</span>` : `<span class="no">\u2717</span>`;
     const verdictOf = (c: CellResult, id: string): boolean | undefined =>
-      !c.acceptance || c.acceptance.status !== "ran" ? undefined : c.acceptance.checks.find((x) => x.id === id)?.ok;
+      !counted(c) || !c.acceptance || c.acceptance.status !== "ran" ? undefined : c.acceptance.checks.find((x) => x.id === id)?.ok;
     const body: string[] = [];
     for (const [g, gids] of groups) {
       let gp = 0;
@@ -373,6 +412,17 @@ export function renderPage(r: BakeoffResults): string {
       }),
     ),
   );
+  const outside = cells.filter((c) => (c.contamination?.unrelated ?? []).length > 0);
+  if (outside.length) {
+    out.push(`<h3 class="grey">outside the methods (not counted)</h3>`);
+    out.push(
+      table(
+        ["cell", "global changes outside the methods"],
+        outside.map((c) => [esc(c.cellId), `<span class="grey">${c.contamination!.unrelated!.map(esc).join("<br>")}</span>`]),
+        "muted",
+      ),
+    );
+  }
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

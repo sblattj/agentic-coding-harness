@@ -66,8 +66,9 @@ describe("bakeoff page", () => {
   });
 
   it("groups the checks matrix by id prefix with pass rates and per-check counts", () => {
-    const ran = results.cells.filter((c) => c.acceptance?.status === "ran");
-    assert.equal(ran.length, 11);
+    // the contaminated cell is scored but not counted in the matrix
+    const ran = results.cells.filter((c) => c.acceptance?.status === "ran" && c.outcome !== "contaminated");
+    assert.equal(ran.length, 10);
     const prefix = (id: string): string => /^[^-\d]*/.exec(id)![0] || "other";
     const rate = (g: string): string => {
       let p = 0;
@@ -87,8 +88,8 @@ describe("bakeoff page", () => {
       return `${vs.filter(Boolean).length}/${vs.length}`;
     };
     for (const id of ["FR-01", "FR-12", "NFR-03", "y01-kept-ff"]) assert.ok(rowOf(id).includes(`<td>${count(id)}`), id);
-    assert.ok(rowOf("FR-99-always").includes("11/11 <span class=\"grey\">does not discriminate"));
-    assert.ok(rowOf("NFR-99-never").includes("0/11 <span class=\"grey\">does not discriminate"));
+    assert.ok(rowOf("FR-99-always").includes("10/10 <span class=\"grey\">does not discriminate"));
+    assert.ok(rowOf("NFR-99-never").includes("0/10 <span class=\"grey\">does not discriminate"));
     assert.ok(!rowOf("FR-01").includes("does not discriminate"));
   });
 
@@ -124,5 +125,67 @@ describe("bakeoff page", () => {
     assert.match(gridRow, /defects <span class="no">review incomplete: letter Q<\/span>/);
     // ranking: the entry carries the mark
     assert.match(page.split("<h2>Ranking</h2>")[1]!.split("<h2>")[0]!, /review incomplete/);
+  });
+
+  it("a contaminated cell is scored in the per-run table but kept out of the grid and ranking", () => {
+    const r = structuredClone(results);
+    // opsx x claude: give the contaminated run a score that would move the grid mean if it were counted
+    const bad = r.cells.find((c) => c.cellId === "opsx:claude:run3")!;
+    bad.acceptance = { ...bad.acceptance!, passed: 30, total: 30 };
+    const counted = r.cells.filter((c) => c.method === "opsx" && c.builder === "claude" && c.outcome !== "contaminated").map((c) => c.acceptance!.passed);
+    const mean = Math.round((counted.reduce((a, b) => a + b, 0) / counted.length) * 10) / 10;
+    const page = renderPage(r);
+    const grid = page.split("<h2>Ranking</h2>")[0]!;
+    assert.ok(grid.includes(`${mean}/30</b> (${Math.min(...counted)}–${Math.max(...counted)})`), `grid mean ${mean} over the 2 clean runs`);
+    const row = page.split("<tr").find((x) => x.includes("opsx:claude:run3") && x.includes("<td"))!;
+    assert.match(row, /30\/30/, "its score still shows per run");
+  });
+
+  it("lists unrelated global changes under a muted 'outside the methods (not counted)' subhead", () => {
+    const r = structuredClone(results);
+    const c = r.cells.find((x) => x.cellId === "bare:claude:run1")!;
+    c.contamination = { ok: true, globalNew: [], foreign: [], unrelated: ["+ ~/.claude/skills/other-session-skill"] };
+    const page = renderPage(r);
+    const sec = page.split('<h3 class="grey">outside the methods (not counted)</h3>')[1];
+    assert.ok(sec !== undefined, "subhead present");
+    assert.ok(sec.split("</table>")[0]!.includes("~/.claude/skills/other-session-skill"));
+    assert.ok(sec.split("</table>")[0]!.includes("bare:claude:run1"));
+    assert.ok(!html.includes("outside the methods (not counted)"), "no subhead when nothing is unrelated");
+  });
+
+  it("side-branch work: the per-run row and the grid defects line say 'work on side branch X not on HEAD'", () => {
+    const r = structuredClone(results);
+    r.cells.find((x) => x.cellId === "bare:codex:run2")!.warnings = ["work left on branch feat-x"];
+    const page = renderPage(r);
+    const note = "work on side branch feat-x not on HEAD";
+    const row = page.split("<tr").find((x) => x.includes("bare:codex:run2") && x.includes("<td"))!;
+    assert.ok(row.includes(note), "per-run row");
+    const grid = page.split("<h2>Ranking</h2>")[0]!;
+    const defects = grid.split("\n").filter((l) => l.includes("defects"));
+    assert.equal(defects.filter((l) => l.includes(note)).length, 1, "exactly the bare x codex grid cell");
+    assert.ok(!html.includes("work on side branch"), "absent without the warning");
+  });
+
+  it("advisor tokens: per-run columns, grid means and the header confound line", () => {
+    const r = structuredClone(results);
+    for (const c of r.cells.filter((x) => x.builder === "claude")) {
+      for (const a of c.attempts) if (a.tokens) Object.assign(a.tokens, { advisor: 4_200_000, excludingAdvisor: a.tokens.total - 4_200_000, advisorModels: ["claude-fable-5-2"] });
+    }
+    const page = renderPage(r);
+    assert.ok(page.includes("<th>advisor tokens</th>") && page.includes("<th>tokens minus advisor</th>"));
+    assert.ok(page.includes("Claude builders ran with the user's advisor model (claude-fable-5-2); advisor tokens are shown separately; codex has no equivalent."));
+    const grid = page.split("<h2>Ranking</h2>")[0]!;
+    assert.match(grid, /mean advisor [^,<]+, mean minus advisor/);
+    const row = page.split("<tr").find((x) => x.includes("bare:claude:run1") && x.includes("<td"))!;
+    // bare:claude:run1 has one attempt of 10,123,456 tokens: 4.2M advisor, 5.9M without
+    assert.equal(r.cells.find((x) => x.cellId === "bare:claude:run1")!.attempts.length, 1);
+    assert.match(row, /<td>10\.1M<\/td><td>4\.2M<\/td><td>5\.9M<\/td>/);
+    assert.ok(!html.includes("advisor model"), "no confound line when no advisor iteration was recorded");
+  });
+
+  it("token cap: the header shows spent vs cap and a budget stop", () => {
+    assert.ok(!html.includes("token cap"));
+    const page = renderPage({ ...results, tokensSpent: 1200, maxTokens: 1000, budgetStopped: true });
+    assert.match(page, /<dt>token cap<\/dt><dd>[^<]+ spent of [^<]+ <span class="no">budget stop: launches refused at 1200 &gt;= 1000<\/span>/);
   });
 });

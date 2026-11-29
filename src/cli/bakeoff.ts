@@ -77,7 +77,7 @@ export async function cmdBakeoff(argv: string[]): Promise<number> {
       JSON.stringify(
         out.dryRun !== undefined
           ? { dryRun: true, outDir: out.outDir, cells: out.dryRun }
-          : { dryRun: false, outDir: out.outDir, exitCode: code, cells: out.cells.map((c) => ({ cellId: c.cellId, outcome: c.outcome, attempts: c.attempts.length, acceptance: c.acceptance ? `${c.acceptance.passed}/${c.acceptance.total}` : null, smoke: c.smoke ? `${c.smoke.passed}/${c.smoke.total}` : null, ...(c.warnings !== undefined ? { warnings: c.warnings } : {}) })), ...(out.reviewRan === true ? { reviewIncomplete: out.results?.reviewIncomplete ?? [] } : {}), missing: out.selected.filter((id) => !out.cells.some((c) => c.cellId === id)) },
+          : { dryRun: false, outDir: out.outDir, exitCode: code, cells: out.cells.map((c) => ({ cellId: c.cellId, outcome: c.outcome, attempts: c.attempts.length, acceptance: c.acceptance ? `${c.acceptance.passed}/${c.acceptance.total}` : null, smoke: c.smoke ? `${c.smoke.passed}/${c.smoke.total}` : null, ...(c.warnings !== undefined ? { warnings: c.warnings } : {}) })), ...(out.reviewRan === true ? { reviewIncomplete: out.results?.reviewIncomplete ?? [] } : {}), ...(out.results?.maxTokens !== undefined ? { tokensSpent: out.results.tokensSpent, maxTokens: out.results.maxTokens, budgetStopped: out.results.budgetStopped === true } : {}), missing: out.selected.filter((id) => !out.cells.some((c) => c.cellId === id)) },
         null,
         2,
       ) + "\n",

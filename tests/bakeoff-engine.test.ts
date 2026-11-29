@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { bakeoffExitCode, buildPrompt, diffGlobal, foreignMarkersIn, launchShape, runBakeoff, snapshotGlobal, type BlindDeps, type EngineDeps, type MeasureFn } from "../src/bakeoff/engine.ts";
+import { bakeoffExitCode, buildPrompt, diffGlobal, spentOnDisk, foreignMarkersIn, launchShape, runBakeoff, snapshotGlobal, type BlindDeps, type EngineDeps, type MeasureFn } from "../src/bakeoff/engine.ts";
 import { cellDirName, loadPlan, planCells } from "../src/bakeoff/plan.ts";
 import { runScore } from "../src/bakeoff/score.ts";
 import type { BakeoffPlan, BlindFinding, CellResult, TokenMeasure } from "../src/bakeoff/types.ts";
@@ -344,7 +344,7 @@ describe("bakeoff engine", () => {
   });
 
   it("an init writing a NEW entry into a watched global dir is contaminated", async () => {
-    const f = fixture("global-new", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
+    const f = fixture("global-new", (p, c) => (p.watch = { strict: true }, p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
     const d = fakeDriver(builds);
     const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
     const c = out.cells[0]!;
@@ -358,6 +358,7 @@ describe("bakeoff engine", () => {
   it("an init MODIFYING an existing file in a watched global dir is contaminated", async () => {
     const f = fixture("global-mod", (p, c) => {
       fs.writeFileSync(path.join(c.watch, "existing.md"), "v1\n");
+      p.watch = { strict: true };
       p.methods = [{ id: "bare", preamble: "", init: `echo more >> '${c.watch}/existing.md'` }];
     });
     const d = fakeDriver(builds);
@@ -375,6 +376,7 @@ describe("bakeoff engine", () => {
       const link = path.join(c.dir, "linked-skills");
       fs.symlinkSync(real, link);
       p.globalWatch = [link];
+      p.watch = { strict: true };
       p.methods = [{ id: "bare", preamble: "", init: `touch '${real}/leak.md'` }];
     });
     const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
@@ -384,7 +386,7 @@ describe("bakeoff engine", () => {
   });
 
   it("an init that leaks into a watched dir and then fails is still contaminated", async () => {
-    const f = fixture("global-fail", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `touch '${c.watch}/leak'; exit 1` }]));
+    const f = fixture("global-fail", (p, c) => (p.watch = { strict: true }, p.methods = [{ id: "bare", preamble: "", init: `touch '${c.watch}/leak'; exit 1` }]));
     const d = fakeDriver(builds);
     const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
     assert.equal(d.calls.length, 0);
@@ -674,5 +676,301 @@ describe("bakeoff engine", () => {
     fs.rmSync(path.join(f.plan.outDir!, "ledger.jsonl"));
     const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
     assert.equal(out.cells[0]!.methodVersion, "pinned");
+  });
+
+  // ------------------------------------------------ global classifier (paths only)
+
+  it("an UNRELATED global change (no marker, no traceWord) is done plus a warning, listed in contamination.unrelated", async () => {
+    const f = fixture("global-unrelated", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(c.outcome, "done");
+    assert.equal(c.contamination?.ok, true);
+    assert.deepEqual(c.contamination?.globalNew, []);
+    assert.ok(c.contamination!.unrelated!.some((g) => g.startsWith("+ ") && g.endsWith("/skills/leak")), JSON.stringify(c.contamination));
+    assert.ok(c.warnings?.some((w) => /^\d+ global changes outside the methods \(see contamination\)$/.test(w)), JSON.stringify(c.warnings));
+    assert.equal(bakeoffExitCode(out), 0);
+  });
+
+  it("a marker path `+ ~/.codex/prompts/opsx-x.md` is contaminated (HOME is the test sandbox)", async () => {
+    assert.equal(process.env.ACH_TEST_SANDBOX, os.homedir(), "run via scripts/test-sandbox.mjs: this test writes under HOME");
+    const prompts = path.join(os.homedir(), ".codex", "prompts");
+    const file = path.join(prompts, `opsx-x-${seq}.md`);
+    const f = fixture("global-marker", (p) => {
+      fs.mkdirSync(prompts, { recursive: true });
+      p.globalWatch = ["~/.codex/prompts"];
+      p.methods = [{ id: "opsx", preamble: "", markers: ["opsx"], init: `touch '${file}'` }];
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(c.outcome, "contaminated");
+    assert.ok(c.contamination!.globalNew.includes(`+ ~/.codex/prompts/${path.basename(file)}`), JSON.stringify(c.contamination));
+  });
+
+  it("a traceWords path `+ ~/.kittify` is contaminated", async () => {
+    assert.equal(process.env.ACH_TEST_SANDBOX, os.homedir(), "run via scripts/test-sandbox.mjs: this test writes under HOME");
+    const dirName = `.kittify-${seq}`;
+    const f = fixture("global-trace", (p) => {
+      p.globalWatch = ["~"];
+      p.methods = [{ id: "kitty", preamble: "", traceWords: ["kittify"], init: `mkdir '${path.join(os.homedir(), dirName)}'` }];
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(c.outcome, "contaminated");
+    assert.ok(c.contamination!.globalNew.includes(`+ ~/${dirName}`), JSON.stringify(c.contamination));
+  });
+
+  it("an ignored path (~/.claude/skills/synced/**, the default) is silent even with a marker name", async () => {
+    assert.equal(process.env.ACH_TEST_SANDBOX, os.homedir(), "run via scripts/test-sandbox.mjs: this test writes under HOME");
+    const synced = path.join(os.homedir(), ".claude", "skills", "synced");
+    const f = fixture("global-ignored", (p) => {
+      fs.mkdirSync(synced, { recursive: true });
+      p.globalWatch = ["~/.claude/skills"];
+      p.methods = [{ id: "opsx", preamble: "", markers: ["opsx"], init: `touch '${synced}/opsx-synced-${seq}'` }];
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(c.outcome, "done", JSON.stringify(c.contamination));
+    // The sandbox HOME is shared with other test files: assert on the synced lines only.
+    const all = [...c.contamination!.globalNew, ...(c.contamination!.unrelated ?? [])];
+    assert.deepEqual(all.filter((l) => l.includes("/synced")), [], JSON.stringify(c.contamination));
+  });
+
+  it("watch.strict restores the old rule: the same unrelated line is contaminated, and the contaminated cell still gets acceptance", async () => {
+    const f = fixture("global-strict", (p, c) => {
+      p.watch = { strict: true };
+      p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }];
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(c.outcome, "contaminated");
+    assert.ok(c.contamination!.globalNew.some((g) => g.endsWith("/skills/leak")));
+    assert.equal(c.acceptance?.status, "ran", "contaminated cells are scored too");
+    assert.equal(c.acceptance?.passed, 1);
+  });
+
+  // ------------------------------------------------ re-classify on resume
+
+  function replan(f: Fixture, edit: (p: Record<string, unknown>) => void): BakeoffPlan {
+    const raw = JSON.parse(fs.readFileSync(f.planPath, "utf8")) as Record<string, unknown>;
+    edit(raw);
+    fs.writeFileSync(f.planPath, JSON.stringify(raw, null, 2));
+    return loadPlan(f.planPath);
+  }
+  const ledgerRows = (f: Fixture): Record<string, unknown>[] =>
+    fs.readFileSync(path.join(f.plan.outDir!, "ledger.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it("resume re-classifies: a cell contaminated only by an unrelated line comes back done and scored with 0 builder launches", async () => {
+    const f = fixture("reclass-clean", (p, c) => {
+      p.watch = { strict: true };
+      p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }];
+    });
+    const first = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    assert.equal(first.cells[0]!.outcome, "contaminated");
+    // Make the stored score stale so a re-score is observable.
+    const cj = path.join(f.plan.outDir!, "cells", cellDirName("bare:cl:run1"), "cell.json");
+    const stale = JSON.parse(fs.readFileSync(cj, "utf8")) as CellResult;
+    delete stale.acceptance;
+    fs.writeFileSync(cj, JSON.stringify(stale));
+    const plan2 = replan(f, (p) => delete p.watch);
+    const d = fakeDriver(builds);
+    const out = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.equal(d.calls.length, 0, "no rebuild");
+    assert.equal(c.outcome, "done");
+    assert.equal(c.acceptance?.status, "ran");
+    assert.equal(c.acceptance?.passed, 1);
+    assert.deepEqual(c.contamination?.globalNew, []);
+    assert.ok(c.contamination!.unrelated!.some((g) => g.endsWith("/skills/leak")));
+    assert.ok(c.warnings?.includes("re-classified on resume"), JSON.stringify(c.warnings));
+    const last = ledgerRows(f).at(-1)!;
+    assert.equal(last.event, "rescored");
+    assert.equal(last.outcome, "done");
+    assert.equal(last.from, "contaminated");
+    assert.equal(bakeoffExitCode(out), 0);
+  });
+
+  it("resume re-classifies the reverse way: a clean cell that now counts (strict) is marked contaminated, 0 launches", async () => {
+    const f = fixture("reclass-dirty", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
+    const first = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    assert.equal(first.cells[0]!.outcome, "done");
+    const plan2 = replan(f, (p) => (p.watch = { strict: true }));
+    const d = fakeDriver(builds);
+    const out = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(d.calls.length, 0);
+    assert.equal(out.cells[0]!.outcome, "contaminated");
+    assert.ok(out.cells[0]!.warnings?.includes("re-classified on resume"));
+    assert.equal(ledgerRows(f).at(-1)!.event, "rescored");
+    // a third run with the same plan changes nothing
+    const again = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(again.cells[0]!.outcome, "contaminated");
+    assert.equal(ledgerRows(f).filter((r) => r.event === "rescored").length, 1);
+  });
+
+  it("resume scores a cell that stays contaminated but was never scored (0 launches, ledger 'scored')", async () => {
+    const f = fixture("reclass-unscored", (p, c) => {
+      p.watch = { strict: true };
+      p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }];
+    });
+    await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    const cj = path.join(f.plan.outDir!, "cells", cellDirName("bare:cl:run1"), "cell.json");
+    const old = JSON.parse(fs.readFileSync(cj, "utf8")) as CellResult;
+    delete old.acceptance; // as written by an engine that did not score contaminated cells
+    fs.writeFileSync(cj, JSON.stringify(old));
+    const d = fakeDriver(builds);
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(d.calls.length, 0);
+    assert.equal(out.cells[0]!.outcome, "contaminated");
+    assert.equal(out.cells[0]!.acceptance?.status, "ran");
+    assert.equal(ledgerRows(f).at(-1)!.event, "scored");
+    // scored once: the next resume leaves it alone
+    await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(ledgerRows(f).filter((r) => r.event === "scored").length, 1);
+  });
+
+  // ------------------------------------------------ side branch
+
+  it("scoring runs on the checkout as built (HEAD + working tree), never the side branch", async () => {
+    const f = fixture("side-score", (p) => {
+      p.methods = [{ id: "bare", preamble: "" }];
+      (p.contract as Record<string, unknown>).acceptanceCmd =
+        `r=$BAKEOFF_CELL_DIR; b=$(git -C "$r" symbolic-ref --short HEAD); if [ -f "$r/side.txt" ]; then s=false; else s=true; fi; printf '{"checks":[{"id":"head","ok":%s,"detail":"%s"},{"id":"no-side","ok":%s}]}' "$([ "$b" = bakeoff/bare_cl_run1 ] && echo true || echo false)" "$b" "$s" > "$BAKEOFF_OUT"`;
+    });
+    const d = fakeDriver((spec) => {
+      fs.writeFileSync(path.join(spec.cwd!, "feature.txt"), "done\n");
+      git(spec.cwd!, "checkout", "-q", "-b", "side");
+      fs.writeFileSync(path.join(spec.cwd!, "side.txt"), "side\n");
+      git(spec.cwd!, "add", "side.txt");
+      git(spec.cwd!, "commit", "-q", "-m", "side");
+      git(spec.cwd!, "checkout", "-q", "-");
+      return result(spec, "success");
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    const c = out.cells[0]!;
+    assert.deepEqual(c.warnings, ["work left on branch side"]);
+    assert.deepEqual(c.acceptance?.checks.map((k) => [k.id, k.ok]), [["head", true], ["no-side", true]], JSON.stringify(c.acceptance));
+    assert.equal(git(c.repoDir, "symbolic-ref", "--short", "HEAD"), "bakeoff/bare_cl_run1", "the engine left HEAD where the builder put it");
+  });
+
+  // ------------------------------------------------ lanes
+
+  it("parallelBy agent: one lane per agent, never two cells of one agent at once, the lanes overlap, run-major inside a lane", async () => {
+    const f = fixture("lanes", (p) => {
+      p.runs = 2;
+      p.parallel = 4; // ignored under parallelBy
+      p.parallelBy = "agent";
+      p.methods = [{ id: "bare", preamble: "" }];
+      p.builders = [{ id: "cl", agent: "claude" }, { id: "cx", agent: "codex" }];
+    });
+    const spans: { agent: string; cell: string; start: number; end: number }[] = [];
+    // Latch: a build waits until both agents have a build running (bounded, so a serial engine just times out here).
+    const running = new Set<string>();
+    let release!: () => void;
+    const both = new Promise<void>((r) => (release = r));
+    const d = fakeDriver(async (spec, _n, agent) => {
+      const start = Date.now();
+      running.add(agent);
+      if (running.size === 2) release();
+      await Promise.race([both, new Promise((r) => setTimeout(r, 2000))]);
+      await new Promise((r) => setTimeout(r, 50));
+      fs.writeFileSync(path.join(spec.cwd!, "feature.txt"), "done\n");
+      spans.push({ agent, cell: path.basename(path.dirname(spec.cwd!)), start, end: Date.now() });
+      return result(spec, "success");
+    });
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(out.cells.length, 4);
+    assert.ok(out.cells.every((c) => c.outcome === "done"));
+    const overlap = (a: (typeof spans)[0], b: (typeof spans)[0]): boolean => a.start < b.end && b.start < a.end;
+    for (const a of spans) for (const b of spans) if (a !== b && a.agent === b.agent) assert.equal(overlap(a, b), false, `${a.cell} overlaps ${b.cell}`);
+    assert.ok(spans.some((a) => a.agent === "claude" && spans.some((b) => b.agent === "codex" && overlap(a, b))), "the claude and codex lanes run at the same time");
+    assert.deepEqual(spans.filter((s) => s.agent === "claude").map((s) => s.cell), ["bare_cl_run1", "bare_cl_run2"]);
+    assert.deepEqual(spans.filter((s) => s.agent === "codex").map((s) => s.cell), ["bare_cx_run1", "bare_cx_run2"]);
+    assert.ok(logs.some((l) => l === "[bakeoff] lanes: claude=2, codex=2"));
+  });
+
+  // ------------------------------------------------ token cap
+
+  it("maxTokens: at the cap nothing more launches, budgetStopped + exit 1; a resume under a raised cap continues", async () => {
+    const f = fixture("cap", (p) => {
+      p.runs = 3;
+      p.maxTokens = 150; // measureOf: 100 tokens per build
+      p.methods = [{ id: "bare", preamble: "" }];
+    });
+    const d = fakeDriver(builds);
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(d.calls.length, 2, "0 < 150 launches run1, 100 < 150 launches run2, 200 >= 150 stops run3");
+    assert.deepEqual(out.cells.map((c) => c.cellId), ["bare:cl:run1", "bare:cl:run2"]);
+    assert.equal(out.results?.budgetStopped, true);
+    assert.equal(out.results?.tokensSpent, 200);
+    assert.equal(out.results?.maxTokens, 150);
+    assert.ok(logs.includes("[bakeoff] budget stop: 200 >= 150"));
+    assert.equal(bakeoffExitCode(out), 1);
+    // same cap: still stopped, spend read back from disk
+    const d2 = fakeDriver(builds);
+    const same = await runBakeoff(f.plan, { planPath: f.planPath, driver: d2, log, phases: BUILD, deps: deps() });
+    assert.equal(d2.calls.length, 0);
+    assert.equal(same.results?.budgetStopped, true);
+    // raised cap: run3 builds, the stop flag clears
+    const plan2 = replan(f, (p) => (p.maxTokens = 1000));
+    const d3 = fakeDriver(builds);
+    const more = await runBakeoff(plan2, { planPath: f.planPath, driver: d3, log, phases: BUILD, deps: deps() });
+    assert.equal(d3.calls.length, 1);
+    assert.equal(more.cells.length, 3);
+    assert.equal(more.results?.budgetStopped, undefined);
+    assert.equal(more.results?.tokensSpent, 300);
+    assert.equal(bakeoffExitCode(more), 0);
+    // the flag alone gates the exit code too (a stop with every cell done)
+    assert.equal(bakeoffExitCode({ ...more, results: { ...more.results!, budgetStopped: true } }), 1);
+  });
+
+  it("maxTokens stops judges too (builds + judges share the cap); a resume under a raised cap judges the rest", async () => {
+    const f = fixture("cap-judge", (p) => (p.maxTokens = 250)); // 2 builds x 100, then judge A (200 < 250) -> 300
+    const { d, judged } = judgeDriver((letter, _t, spec) => (writeFinding(letter, spec), result(spec, "success")));
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, deps: REAL() });
+    assert.deepEqual(judged, ["A"]);
+    assert.deepEqual(out.results?.reviewIncomplete, ["B"]);
+    assert.equal(out.results?.budgetStopped, true);
+    assert.equal(out.results?.tokensSpent, 300);
+    assert.ok(logs.includes("[bakeoff] budget stop: 300 >= 250"));
+    assert.equal(bakeoffExitCode(out), 1);
+    const plan2 = replan(f, (p) => (p.maxTokens = 10_000));
+    const out2 = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: ["review", "page"], deps: REAL() });
+    assert.deepEqual(judged, ["A", "B"], "A is skipped (ok before), B runs");
+    assert.deepEqual(out2.results?.reviewIncomplete, []);
+    assert.equal(out2.results?.budgetStopped, undefined);
+    assert.equal(out2.results?.tokensSpent, 400);
+    assert.equal(bakeoffExitCode(out2), 0);
+  });
+
+  it("maxTokens: judge spend survives a blind-set rebuild (judge-spend.jsonl is append-only)", async () => {
+    const f = fixture("cap-rebuild", (p) => (p.maxTokens = 10_000));
+    const { d, judged } = judgeDriver((letter, _t, spec) => (writeFinding(letter, spec), result(spec, "success")));
+    await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, only: ["bare:cl:run1"], deps: REAL() });
+    assert.equal(judged.length, 1);
+    // a new cell set rebuilds the blind set: results.json review.judges is replaced by the 2 new rows
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, only: ["kit:cl:run1"], deps: REAL() });
+    assert.equal(judged.length, 3);
+    assert.equal(out.results?.review?.judges.length, 2, "results.json lost the first judge row");
+    assert.equal(spentOnDisk(f.plan.outDir!, planCells(f.plan)), 2 * 100 + 3 * 100, "2 builds + 3 judges");
+    assert.equal(out.results?.tokensSpent, 500);
+  });
+
+  it("maxTokens: a retry is a launch, so the cap stops it; spentOnDisk counts judges too", async () => {
+    const f = fixture("cap-retry", (p) => {
+      p.maxTokens = 50;
+      p.methods = [{ id: "bare", preamble: "" }];
+    });
+    const d = fakeDriver((spec) => result(spec, "timeout"));
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(d.calls.length, 1, "the retry after the timeout is not launched");
+    assert.equal(out.cells[0]!.outcome, "timeout");
+    assert.ok(out.cells[0]!.warnings?.some((w) => w.startsWith("budget stop: retry not launched")));
+    const all = planCells(f.plan);
+    assert.equal(spentOnDisk(f.plan.outDir!, all), 100);
+    const rf = path.join(f.plan.outDir!, "results.json");
+    const r = JSON.parse(fs.readFileSync(rf, "utf8")) as Record<string, unknown>;
+    r.review = { judges: [{ letter: "A", attempt: 1, exitStatus: "success", startedAt: 0, endedAt: 0, wallMs: 0, findings: 0, tokens: { total: 40 } }], leaks: {} };
+    fs.writeFileSync(rf, JSON.stringify(r));
+    assert.equal(spentOnDisk(f.plan.outDir!, all), 140);
   });
 });

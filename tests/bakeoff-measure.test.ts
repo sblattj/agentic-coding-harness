@@ -29,6 +29,11 @@ describe("claude", () => {
     assert.deepEqual(m.byModel["sonnet-z"], { input: 3, output: 4, cacheRead: 5, cacheWrite: 6, reasoning: 0 });
     assert.deepEqual(m.tokens, { input: 64, output: 33, cacheRead: 105, cacheWrite: 11, reasoning: 0 });
     assert.equal(m.total, 64 + 33 + 105 + 11);
+    // one advisor_message iteration (adv-y, 50 in + 7 out): split out by type
+    assert.equal(m.advisor, 57);
+    assert.equal(m.excludingAdvisor, 64 + 33 + 105 + 11 - 57);
+    assert.deepEqual(m.advisorModels, ["adv-y"]);
+    assert.equal(measureTranscripts({ ...claudeBase, sessionId: "S2" })?.advisor, 0, "no advisor iteration: 0");
     assert.equal(m.subagents, 1);
     assert.equal(m.transcripts.length, 2);
     assert.ok(m.transcripts[0]?.endsWith("S1.jsonl"));

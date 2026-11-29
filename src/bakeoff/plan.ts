@@ -62,6 +62,8 @@ export const BakeoffPlanSchema = z
     wallMinutes: z.number().positive(),
     retries: z.number().int().min(0).optional(),
     parallel: z.number().int().min(1).optional(),
+    parallelBy: z.literal("agent").optional(),
+    maxTokens: z.number().int().min(1).optional(),
     judge: z
       .object({
         agent: z.string().min(1),
@@ -71,6 +73,15 @@ export const BakeoffPlanSchema = z
       })
       .strict(),
     globalWatch: z.array(z.string().min(1)).optional(),
+    watch: z
+      .object({
+        /** Globs (`~/...` or absolute) dropped before classifying; replaces the default ["~/.claude/skills/synced/**"]. */
+        ignore: z.array(z.string().min(1)).optional(),
+        /** true: every global change is contamination (the pre-classifier behaviour). */
+        strict: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     outDir: z.string().min(1).optional(),
   })
   .strict()

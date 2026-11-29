@@ -15,10 +15,12 @@ import { isProviderLimitText, providerLimitReason } from "../core/provider-limit
 import { readRunRecord, resolveRawTranscript } from "../core/registry.ts";
 import type { RunResult, RunSpec, SandboxPolicy } from "../core/types.ts";
 import { HarnessError } from "../core/types.ts";
+import { globMatches } from "./blind.ts";
 import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
 import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
 import {
   DEFAULT_GLOBAL_WATCH,
+  DEFAULT_WATCH_IGNORE,
   type AttemptRecord,
   type BakeoffPlan,
   type BakeoffResults,
@@ -165,6 +167,7 @@ export function bakeoffExitCode(out: BakeoffRunOutput): 0 | 1 {
   const byId = new Map(out.cells.map((c) => [c.cellId, c]));
   if (!out.selected.every((id) => byId.get(id)?.outcome === "done")) return 1;
   if (out.reviewRan === true && (out.results?.reviewIncomplete?.length ?? 0) > 0) return 1;
+  if (out.results?.budgetStopped === true) return 1;
   return 0;
 }
 
@@ -361,6 +364,75 @@ export function diffGlobal(before: GlobalSnapshot, after: GlobalSnapshot): strin
   return out.sort((a, b) => a.slice(2).localeCompare(b.slice(2)) || a.localeCompare(b));
 }
 
+export interface WatchPolicy {
+  /** Watched dirs as written in the plan (`~/` allowed). */
+  watch: readonly string[];
+  methods: readonly MethodSpec[];
+  ignore: readonly string[];
+  strict: boolean;
+}
+
+export function watchPolicy(plan: BakeoffPlan): WatchPolicy {
+  return { watch: plan.globalWatch ?? DEFAULT_GLOBAL_WATCH, methods: plan.methods, ignore: plan.watch?.ignore ?? DEFAULT_WATCH_IGNORE, strict: plan.watch?.strict === true };
+}
+
+/** Segments of a changed path that are judged: below HOME, or (outside HOME) from the watched dir's own name down. */
+function judgedSegments(abs: string, watch: readonly string[]): string[] {
+  const home = os.homedir();
+  let rel: string;
+  if (abs.startsWith(home + path.sep)) rel = abs.slice(home.length + 1);
+  else {
+    const dirs = watch.map(expandHome).filter((w) => abs === w || abs.startsWith(w + path.sep)).sort((a, b) => b.length - a.length);
+    rel = dirs[0] !== undefined ? path.relative(path.dirname(dirs[0]), abs) : abs;
+  }
+  return rel.split(/[\\/]/).filter((x) => x !== "");
+}
+
+function ignoredBy(abs: string, ignore: readonly string[]): boolean {
+  const home = os.homedir();
+  // "X/**" also covers X itself: a sync writing inside X moves X's own mtime (a "~ X" line).
+  for (const g of ignore.flatMap((x) => (x.endsWith("/**") ? [x, x.slice(0, -3)] : [x]))) {
+    if (g.startsWith("~/")) {
+      if (abs.startsWith(home + path.sep) && globMatches(g.slice(2), abs.slice(home.length + 1))) return true;
+    } else if (path.isAbsolute(g)) {
+      if (globMatches(g.slice(1), abs.slice(1))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Split diffGlobal lines into METHOD-RELATED (contamination) and UNRELATED (another session, host noise)
+ * by PATH only, never file contents: a line is related when some judged segment starts with a marker of
+ * any plan method or matches any method's traceWords regex (case-insensitive). Ignored paths are dropped.
+ * policy.strict: every line counts (the ignore list is not applied either: the pre-classifier behaviour).
+ */
+export function classifyGlobal(lines: readonly string[], policy: WatchPolicy): { related: string[]; unrelated: string[] } {
+  if (policy.strict) return { related: [...lines], unrelated: [] };
+  const markers = policy.methods.flatMap((m) => m.markers ?? []).filter((m) => m !== "").map((m) => m.toLowerCase());
+  const words = policy.methods.flatMap((m) => m.traceWords ?? []).filter((w) => w !== "").map((w) => {
+    try {
+      return new RegExp(w, "i");
+    } catch {
+      return new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    }
+  });
+  const related: string[] = [];
+  const unrelated: string[] = [];
+  for (const line of lines) {
+    const abs = expandHome(line.slice(2));
+    if (ignoredBy(abs, policy.ignore)) continue;
+    const segs = judgedSegments(abs, policy.watch);
+    const hit = segs.some((seg) => markers.some((m) => seg.toLowerCase().startsWith(m)) || words.some((re) => re.test(seg)));
+    (hit ? related : unrelated).push(line);
+  }
+  return { related, unrelated };
+}
+
+function unrelatedNote(n: number): string {
+  return `${n} global changes outside the methods (see contamination)`;
+}
+
 function readJson<T>(file: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8")) as T;
@@ -449,6 +521,51 @@ interface Ctx {
   versions: Record<string, string>;
   contract: string;
   progressFile: string;
+  /** Tokens spent in outDir (disk at start + every launch since). */
+  spent: number;
+  budgetStopped: boolean;
+}
+
+const rowTotal = (r: { tokens?: { total: number }; recordTokens?: { input: number; output: number; cacheRead: number; cacheWrite: number } }): number =>
+  r.tokens !== undefined ? r.tokens.total : r.recordTokens === undefined ? 0 : r.recordTokens.input + r.recordTokens.output + r.recordTokens.cacheRead + r.recordTokens.cacheWrite;
+
+/** Append-only judge spend: results.json `review.judges` is replaced when the blind set is rebuilt, this file never is. */
+const judgeSpendFile = (outDir: string): string => path.join(outDir, "judge-spend.jsonl");
+
+/** Before the first judge write: seed judge-spend.jsonl from an older results.json (out dirs made before the file existed). */
+function seedJudgeSpend(outDir: string): void {
+  const file = judgeSpendFile(outDir);
+  if (fs.existsSync(file)) return;
+  const rows = readJson<BakeoffResultsFile>(path.join(outDir, "results.json"))?.review?.judges ?? [];
+  fs.writeFileSync(file, rows.map((j) => JSON.stringify({ letter: j.letter, attempt: j.attempt, tokens: rowTotal(j), event: "seed" }) + "\n").join(""));
+}
+
+/** Builds (every cell.json attempt) + judges (judge-spend.jsonl, else the results.json review rows) already on disk. */
+export function spentOnDisk(outDir: string, all: readonly PlannedCell[]): number {
+  let n = 0;
+  for (const c of all) for (const a of readJson<CellResult>(path.join(cellPaths(outDir, c.cellId).dir, "cell.json"))?.attempts ?? []) n += rowTotal(a);
+  const file = judgeSpendFile(outDir);
+  if (fs.existsSync(file)) {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (line === "") continue;
+      try {
+        const t = (JSON.parse(line) as { tokens?: unknown }).tokens;
+        if (typeof t === "number" && Number.isFinite(t)) n += t;
+      } catch {
+        // a torn last line is skipped
+      }
+    }
+  } else for (const j of readJson<BakeoffResultsFile>(path.join(outDir, "results.json"))?.review?.judges ?? []) n += rowTotal(j);
+  return n;
+}
+
+/** true (and logs once) when plan.maxTokens is set and already reached: launch nothing more. */
+function overBudget(ctx: Ctx): boolean {
+  const cap = ctx.plan.maxTokens;
+  if (cap === undefined || ctx.spent < cap) return false;
+  if (!ctx.budgetStopped) ctx.log(`[bakeoff] budget stop: ${ctx.spent} >= ${cap}`);
+  ctx.budgetStopped = true;
+  return true;
 }
 
 function progress(ctx: Ctx, cellId: string, event: string): void {
@@ -704,6 +821,15 @@ async function writeDiff(cell: PlannedCell, repo: string, baseSha: string, dir: 
   return { diffPath, diffStats: { files, added, removed }, warnings };
 }
 
+async function scoreCell(ctx: Ctx, cellId: CellId, p: { dir: string; repo: string }, result: CellResult): Promise<void> {
+  const timeoutMs = ctx.plan.contract.scoreTimeoutMs ?? DEFAULT_SCORE_TIMEOUT_MS;
+  result.acceptance = await runScore(ctx.plan.contract.acceptanceCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "acceptance.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+  if (ctx.plan.contract.smokeCmd !== undefined) {
+    result.smoke = await runScore(ctx.plan.contract.smokeCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "smoke.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+  } else delete result.smoke;
+  progress(ctx, cellId, `scored acc ${result.acceptance.passed}/${result.acceptance.total}${result.acceptance.status !== "ran" ? ` (${result.acceptance.status})` : ""}${result.smoke ? ` smoke ${result.smoke.passed}/${result.smoke.total}${result.smoke.status !== "ran" ? ` (${result.smoke.status})` : ""}` : ""}`);
+}
+
 function parallelNote(parallel: number): string {
   return `global diff taken with parallel=${parallel}: another cell may have written these entries`;
 }
@@ -717,8 +843,16 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   const promptFile = path.join(p.dir, "prompt.txt");
   fs.writeFileSync(promptFile, prompt);
   const retries = ctx.plan.retries ?? DEFAULT_RETRIES;
-  const watch = ctx.plan.globalWatch ?? DEFAULT_GLOBAL_WATCH;
+  const policy = watchPolicy(ctx.plan);
+  const watch = policy.watch;
   const globalNew = new Set<string>();
+  const unrelated = new Set<string>();
+  const addGlobal = (lines: string[]): void => {
+    const c = classifyGlobal(lines, policy);
+    for (const e of c.related) globalNew.add(e);
+    for (const e of c.unrelated) unrelated.add(e);
+  };
+  let launchedNow = false;
   const foreign = new Set<string>();
   const warnings: string[] = [];
   let outcome: CellOutcome = "error";
@@ -730,6 +864,14 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
 
   for (;;) {
     const n = attempts.length + 1;
+    if (launchedNow && overBudget(ctx)) {
+      // A retry is a launch: the cap stops it; the cell keeps its last attempt's verdict.
+      const last = attempts[attempts.length - 1]!;
+      outcome = outcomeFromAttempts(attempts);
+      error = last.error ?? `builder exitStatus ${last.exitStatus}`;
+      warnings.push(`budget stop: retry not launched (${ctx.spent} >= ${ctx.plan.maxTokens})`);
+      break;
+    }
     const logFile = path.join(p.dir, `attempt-${n}.log`);
     fs.writeFileSync(logFile, "");
     const before = snapshotGlobal(watch);
@@ -758,7 +900,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     }
     if (infraError !== undefined) {
       // Deterministic: no retry. A failed init may still have leaked into a global dir.
-      for (const e of diffGlobal(before, snapshotGlobal(watch))) globalNew.add(e);
+      addGlobal(diffGlobal(before, snapshotGlobal(watch)));
       if (globalNew.size > 0) ctx.log(`[bakeoff] !!! CONTAMINATED ${cell.cellId}: globalNew=[${[...globalNew].join(", ")}] (init/setup failed too)`);
       if (globalNew.size > 0 && parallel > 1) warnings.push(parallelNote(parallel));
       error = infraError;
@@ -782,13 +924,15 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       ...(shape.sandbox !== undefined ? { sandbox: shape.sandbox } : {}),
     };
     const launched = await launch(ctx, cell.builder.agent, spec, n);
+    launchedNow = true;
     rec = launched.rec;
     attempts.push(rec);
+    ctx.spent += totalOf(rec);
     progress(ctx, cell.cellId, `attempt ${n} end exitStatus=${rec.exitStatus} wall=${Math.round(rec.wallMs / 1000)}s tokens=${totalOf(rec)}`);
 
     // Contamination: global installers, then foreign markers.
     const after = snapshotGlobal(watch);
-    for (const e of diffGlobal(before, after)) globalNew.add(e);
+    addGlobal(diffGlobal(before, after));
     for (const f of foreignMarkersIn(rec.tokens?.visibleNames ?? [], cell.method, ctx.plan.methods)) foreign.add(f);
     for (const f of foreignMarkersIn(agentDirNames(p.repo), cell.method, ctx.plan.methods)) foreign.add(f);
     if (globalNew.size > 0 || foreign.size > 0) {
@@ -830,8 +974,12 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     ...(ctx.versions[cell.method.id] !== undefined ? { methodVersion: ctx.versions[cell.method.id] } : {}),
     attempts,
     outcome,
-    contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
+    contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), unrelated: [...unrelated].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
   };
+  if (unrelated.size > 0) {
+    warnings.push(unrelatedNote(unrelated.size));
+    ctx.log(`[bakeoff] ${cell.cellId}: ${unrelatedNote(unrelated.size)}: [${[...unrelated].join(", ")}]`);
+  }
 
   if (baseSha !== "" && fs.existsSync(path.join(p.repo, ".git")) && outcome !== "provider-limit") {
     try {
@@ -845,14 +993,10 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     }
   }
 
-  if ((outcome === "done" || outcome === "timeout") && result.diffPath !== undefined) {
-    const timeoutMs = ctx.plan.contract.scoreTimeoutMs ?? DEFAULT_SCORE_TIMEOUT_MS;
-    result.acceptance = await runScore(ctx.plan.contract.acceptanceCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "acceptance.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
-    if (ctx.plan.contract.smokeCmd !== undefined) {
-      result.smoke = await runScore(ctx.plan.contract.smokeCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "smoke.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
-    }
+  // Contaminated cells whose builder ran are scored too (shown per run; the page keeps them out of the grid and ranking).
+  if ((outcome === "done" || outcome === "timeout" || (outcome === "contaminated" && launchedNow)) && result.diffPath !== undefined) {
+    await scoreCell(ctx, cell.cellId, p, result);
     if (outcome === "timeout") warnings.push("scored partial work (the build timed out)");
-    progress(ctx, cell.cellId, `scored acc ${result.acceptance.passed}/${result.acceptance.total}${result.acceptance.status !== "ran" ? ` (${result.acceptance.status})` : ""}${result.smoke ? ` smoke ${result.smoke.passed}/${result.smoke.total}${result.smoke.status !== "ran" ? ` (${result.smoke.status})` : ""}` : ""}`);
   }
 
   if (error !== undefined && error !== "") result.error = error;
@@ -861,6 +1005,94 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   fs.appendFileSync(path.join(ctx.outDir, "ledger.jsonl"), JSON.stringify({ cellId: cell.cellId, outcome, attempts: attempts.length, at: new Date().toISOString() }) + "\n");
   progress(ctx, cell.cellId, `done outcome=${outcome}`);
   return result;
+}
+
+/** Outcome a fresh cell gets from its last attempt when nothing is contaminated (same rules as runCell, no retry left). */
+function outcomeFromAttempts(attempts: readonly AttemptRecord[]): CellOutcome {
+  const last = attempts[attempts.length - 1];
+  if (last === undefined) return "error"; // init / setup never reached the builder
+  const kind = classifyAttempt(last);
+  if (kind === "done") return "done";
+  if (kind === "provider-limit") return "provider-limit";
+  return last.exitStatus === "timeout" ? "timeout" : "error";
+}
+
+/**
+ * Re-run the classifier on a finished cell's stored contamination with the CURRENT plan's watch settings.
+ * contaminated -> clean: outcome from the last attempt, scored on the existing repo/ (no rebuild).
+ * clean -> contaminated: outcome becomes contaminated (scores kept). Either way: cell.json rewritten,
+ * a ledger row with event "rescored", and "re-classified on resume" in warnings. Returns true when changed.
+ */
+async function reclassifyFinished(ctx: Ctx, cell: PlannedCell): Promise<boolean> {
+  const p = cellPaths(ctx.outDir, cell.cellId);
+  const file = path.join(p.dir, "cell.json");
+  const c = readJson<CellResult>(file);
+  if (c === null || c.contamination === undefined) return false;
+  if (c.outcome !== "contaminated" && c.outcome !== "done" && c.outcome !== "timeout") return false;
+  const k = c.contamination;
+  const lines = [...new Set([...k.globalNew, ...(k.unrelated ?? [])])];
+  const cl = classifyGlobal(lines, watchPolicy(ctx.plan));
+  const nowContaminated = cl.related.length > 0 || k.foreign.length > 0;
+  const wasContaminated = c.outcome === "contaminated";
+  const sameSplit = JSON.stringify([...cl.related].sort()) === JSON.stringify([...k.globalNew].sort()) && JSON.stringify([...cl.unrelated].sort()) === JSON.stringify([...(k.unrelated ?? [])].sort());
+  // Cells contaminated before contaminated cells were scored: score them now (still not counted on the page).
+  const unscored = wasContaminated && nowContaminated && c.acceptance === undefined && c.attempts.length > 0 && fs.existsSync(path.join(p.repo, ".git"));
+  if (unscored) {
+    if (c.diffPath === undefined || !fs.existsSync(c.diffPath)) {
+      try {
+        const d = await writeDiff(cell, p.repo, c.baseSha, p.dir);
+        c.diffPath = d.diffPath;
+        c.diffStats = d.diffStats;
+      } catch (e) {
+        c.error = `${c.error ? c.error + "; " : ""}diff failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    if (c.diffPath !== undefined) {
+      await scoreCell(ctx, cell.cellId, p, c);
+      writeJson(file, c);
+      fs.appendFileSync(path.join(ctx.outDir, "ledger.jsonl"), JSON.stringify({ cellId: cell.cellId, outcome: c.outcome, attempts: c.attempts.length, event: "scored", at: new Date().toISOString() }) + "\n");
+      ctx.log(`[bakeoff] ${cell.cellId}: contaminated cell scored on resume (not counted on the page)`);
+    }
+  }
+  if (nowContaminated === wasContaminated && sameSplit) return unscored;
+  const from = c.outcome;
+  c.contamination = { ok: !nowContaminated, globalNew: [...cl.related].sort(), unrelated: [...cl.unrelated].sort(), foreign: k.foreign };
+  const warnings = (c.warnings ?? []).filter((w) => !/^\d+ global changes outside the methods/.test(w) && w !== "re-classified on resume");
+  if (cl.unrelated.length > 0) warnings.push(unrelatedNote(cl.unrelated.length));
+  if (nowContaminated === wasContaminated) {
+    // Same verdict, different split (e.g. a new ignore glob): record it without a rescore.
+    c.warnings = warnings;
+    if (c.warnings.length === 0) delete c.warnings;
+    writeJson(file, c);
+    return false;
+  }
+  if (nowContaminated) c.outcome = "contaminated";
+  else {
+    c.outcome = outcomeFromAttempts(c.attempts);
+    if ((c.outcome === "done" || c.outcome === "timeout") && fs.existsSync(path.join(p.repo, ".git"))) {
+      if (c.diffPath === undefined || !fs.existsSync(c.diffPath)) {
+        try {
+          const d = await writeDiff(cell, p.repo, c.baseSha, p.dir);
+          c.diffPath = d.diffPath;
+          c.diffStats = d.diffStats;
+          for (const w of d.warnings) if (!warnings.includes(w)) warnings.push(w);
+        } catch (e) {
+          c.error = `${c.error ? c.error + "; " : ""}diff failed: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      }
+      if (c.diffPath !== undefined) {
+        await scoreCell(ctx, cell.cellId, p, c);
+        if (c.outcome === "timeout" && !warnings.includes("scored partial work (the build timed out)")) warnings.push("scored partial work (the build timed out)");
+      }
+    }
+  }
+  warnings.push("re-classified on resume");
+  c.warnings = warnings;
+  writeJson(file, c);
+  fs.appendFileSync(path.join(ctx.outDir, "ledger.jsonl"), JSON.stringify({ cellId: cell.cellId, outcome: c.outcome, attempts: c.attempts.length, event: "rescored", from, at: new Date().toISOString() }) + "\n");
+  progress(ctx, cell.cellId, `rescored ${from} -> ${c.outcome}`);
+  ctx.log(`[bakeoff] ${cell.cellId}: re-classified on resume: ${from} -> ${c.outcome}`);
+  return true;
 }
 
 function versionSource(plan: BakeoffPlan, outDir: string, m: MethodSpec): string {
@@ -897,7 +1129,14 @@ function assembleResults(ctx: Ctx, all: readonly PlannedCell[], previous: Bakeof
     judge: ctx.plan.judge,
     cells: loadCells(ctx.outDir, all),
     findings: previous?.findings ?? [],
+    ...budgetFields(ctx),
   };
+}
+
+/** tokensSpent / maxTokens / budgetStopped for results.json; budgetStopped is this invocation's, never carried over. */
+function budgetFields(ctx: Ctx): Pick<BakeoffResultsFile, "tokensSpent" | "maxTokens" | "budgetStopped"> {
+  if (ctx.plan.maxTokens === undefined) return { tokensSpent: undefined, maxTokens: undefined, budgetStopped: undefined };
+  return { tokensSpent: ctx.spent, maxTokens: ctx.plan.maxTokens, budgetStopped: ctx.budgetStopped ? true : undefined };
 }
 
 /** Reuse blind/.key.json when it covers exactly the eligible cells and no cell diff is newer than its blind diff. */
@@ -933,6 +1172,7 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
   const eligible = results.cells.filter((c) => c.diffPath !== undefined && (c.outcome === "done" || c.outcome === "timeout") && fs.existsSync(c.diffPath) && fs.statSync(c.diffPath).size > 0);
   const blindDir = path.join(ctx.outDir, "blind");
   fs.mkdirSync(blindDir, { recursive: true });
+  seedJudgeSpend(ctx.outDir);
   const reused = reusableBlindSet(blindDir, eligible, results.review);
   let set: { key: Record<string, CellId>; files: Record<string, string>; leaks: Record<string, number> };
   if (reused !== null) {
@@ -966,6 +1206,10 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
     if (judgeOk(prev) && fs.existsSync(outFile)) {
       final = prev!;
       progress(ctx, `judge:${letter}`, "skipped (ok in the previous review)");
+    } else if (overBudget(ctx)) {
+      incomplete.push(letter);
+      progress(ctx, `judge:${letter}`, "not started (budget stop)");
+      continue;
     } else {
       let retriesUsed = 0;
       for (let attempt = earlier.length + 1; ; attempt++) {
@@ -1007,8 +1251,10 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
         };
         judges.push(row);
         final = row;
+        ctx.spent += totalOf(rec);
+        fs.appendFileSync(judgeSpendFile(ctx.outDir), JSON.stringify({ letter, attempt, tokens: totalOf(rec), at: new Date().toISOString() }) + "\n");
         progress(ctx, `judge:${letter}`, `attempt ${attempt} end exitStatus=${rec.exitStatus} tokens=${totalOf(rec)}`);
-        if (classifyAttempt(rec) === "retryable" && retriesUsed < retries) {
+        if (classifyAttempt(rec) === "retryable" && retriesUsed < retries && !overBudget(ctx)) {
           retriesUsed++;
           ctx.log(`[bakeoff] judge ${letter}: attempt ${attempt} ${rec.exitStatus}; retry ${retriesUsed}/${retries}`);
           continue;
@@ -1099,16 +1345,23 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
     versions: readJson<Record<string, string>>(path.join(outDir, "versions.json")) ?? {},
     contract,
     progressFile: path.join(outDir, "progress.log"),
+    spent: plan.maxTokens !== undefined ? spentOnDisk(outDir, all) : 0,
+    budgetStopped: false,
   };
 
   if (phases.has("build")) {
     const ledger = readLedger(path.join(outDir, "ledger.jsonl"));
-    const pending = selected.filter((c) => {
+    const pending: PlannedCell[] = [];
+    for (const c of selected) {
       const last = ledger.get(c.cellId);
       const finished = last !== undefined && FINAL_OUTCOMES.has(last.outcome) && fs.existsSync(path.join(cellPaths(outDir, c.cellId).dir, "cell.json"));
-      if (finished) opts.log(`[bakeoff] ${c.cellId}: already ${last!.outcome} (ledger), skipped`);
-      return !finished;
-    });
+      if (!finished) {
+        pending.push(c);
+        continue;
+      }
+      if (await reclassifyFinished(ctx, c)) continue;
+      opts.log(`[bakeoff] ${c.cellId}: already ${last!.outcome} (ledger), skipped`);
+    }
     if (pending.length > 0) {
       if (opts.driver === undefined) throw new HarnessError("bakeoff: runBakeoff needs a driver unless dryRun", "USAGE", 2);
       // The claude adapter reads this from process.env, not RunSpec.env (src/adapters/claude.ts useDefaultClaudeConfig).
@@ -1116,15 +1369,31 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
       ctx.versions = await resolveVersions(ctx);
       ctx.measure = ctx.deps.measure ?? (await loadMeasure());
       const mirror = await ensureMirror(ctx);
-      const parallel = Math.max(1, plan.parallel ?? 1);
-      let next = 0;
-      const worker = async (): Promise<void> => {
-        while (next < pending.length) {
-          const cell = pending[next++]!;
-          await runCell(ctx, mirror, cell, parallel);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(parallel, pending.length) }, () => worker()));
+      // One queue per lane. parallelBy "agent": a lane per builder agent, so two cells of one agent never overlap;
+      // filtering the run-major pending list keeps run-major order inside each lane.
+      const lanes: PlannedCell[][] =
+        plan.parallelBy === "agent"
+          ? [...new Set(pending.map((c) => c.builder.agent))].map((a) => pending.filter((c) => c.builder.agent === a))
+          : [pending];
+      const perLane = plan.parallelBy === "agent" ? 1 : Math.max(1, plan.parallel ?? 1);
+      const parallel = plan.parallelBy === "agent" ? lanes.length : perLane;
+      if (plan.parallelBy === "agent") opts.log(`[bakeoff] lanes: ${lanes.map((l) => `${l[0]!.builder.agent}=${l.length}`).join(", ")}`);
+      await Promise.all(
+        lanes.map(async (queue) => {
+          let next = 0;
+          const worker = async (): Promise<void> => {
+            while (next < queue.length) {
+              const cell = queue[next++]!;
+              if (overBudget(ctx)) {
+                progress(ctx, cell.cellId, "not started (budget stop)");
+                continue;
+              }
+              await runCell(ctx, mirror, cell, parallel);
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(perLane, queue.length) }, () => worker()));
+        }),
+      );
     }
   }
 
@@ -1136,7 +1405,7 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
     if (opts.driver === undefined) throw new HarnessError("bakeoff: the review phase needs a driver", "USAGE", 2);
     if (plan.judge.agent === "claude") process.env.AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG = "1";
     ctx.measure ??= ctx.deps.measure ?? (await loadMeasure());
-    results = { ...(await reviewPhase(ctx, results)), endedAt: Date.now() };
+    results = { ...(await reviewPhase(ctx, results)), endedAt: Date.now(), ...budgetFields(ctx) };
     writeJson(resultsFile, results);
   }
 
