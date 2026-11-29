@@ -10,9 +10,12 @@ on:
         type: string
 permissions:
   contents: read
-concurrency:
-  group: release-binaries-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+# No concurrency block: since 2026-11-29 any `concurrency:` in this repo's workflows
+# makes GitHub fail the run at setup with 0 jobs ("Internal server error"), even a
+# one-step workflow; the same file without it runs. Restore it once that is fixed:
+#   concurrency:
+#     group: release-binaries-${{ inputs.tag || github.ref_name }}
+#     cancel-in-progress: false
 jobs:
   build:
     strategy:
