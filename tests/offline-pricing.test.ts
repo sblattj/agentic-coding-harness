@@ -262,7 +262,7 @@ probe("after", () => { const r = get("https://example.com/"); r.on("error", () =
 `);
     // Bun never rebinds a named or namespace builtin import. Bun 1.4 still
     // refuses these because its https.get/http.get call the patched module
-    // function internally; Bun 1.3 (the release-binary pin) uses private
+    // function internally; Bun 1.3 (the release-binary pin before #275) uses private
     // bindings, so there the bundle rule in offline-dns.test.ts holds it (#273).
     const bunVer = (globalThis as { Bun?: { version: string } }).Bun?.version;
     const bun13 = bunVer !== undefined && /^1\.[0-3]\./.test(bunVer);

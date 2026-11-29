@@ -16,8 +16,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OFFLINE = fileURLToPath(new URL("../src/core/offline.ts", import.meta.url));
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
-// Build with the Bun running this file when there is one, so a Bun 1.3 CI leg
-// compiles a Bun 1.3 binary (the release pin), not whatever is on PATH.
+// Build with the Bun running this file when there is one, so the pinned-Bun CI
+// leg compiles a binary with the release pin, not whatever is on PATH.
 const BUN = isBun ? process.execPath : "bun";
 const bunOnPath = spawnSync(BUN, ["--version"], { encoding: "utf8" }).status === 0;
 const dir = mkdtempSync(join(tmpdir(), "ach-offline-dns-"));
