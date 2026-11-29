@@ -10,7 +10,7 @@
 // extraArgs too (same PATH-shim technique, one binary per adapter).
 //
 // The live check (real opencode, real model, real read tool call) runs only
-// with ACH_OPENCODE_LIVE=1, so `npm test` / prepack never touch the network.
+// with ACH_OPENCODE_LIVE=1, so the test scripts and prepack never touch the network.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

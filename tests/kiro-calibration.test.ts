@@ -37,7 +37,7 @@ const SKIP_REASON = "set KIRO_CALIBRATION=1 to run the paid calibration (spends 
  * v24.15.0: `describe(name, { skip }, …)` short-circuits the suite body, so no
  * subtest is ever registered and the runner summary reports `skipped 0` — the
  * suite lands under `suites`. Per-test skips report `skipped 4`, which is what
- * makes "this file was skipped, not silently absent" observable in `npm test`.
+ * makes "this file was skipped, not silently absent" observable in `npm run test:node`.
  */
 const SKIP: false | string = ENABLED ? false : SKIP_REASON;
 

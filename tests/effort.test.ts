@@ -37,6 +37,7 @@ import { createMcpServer } from '../src/mcp/server.ts';
 import { toSpec } from '../src/mcp/tools-jobs.ts';
 import { registerRunTools, toRunSpec } from '../src/mcp/tools-run.ts';
 import { FakeChild, type FakeSpawnCall } from './helpers/fake-child.ts';
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const ROOT = resolve(import.meta.dirname, '..');
 const CLI = join(ROOT, 'src', 'cli', 'ach.ts');
@@ -378,7 +379,7 @@ describe('criterion 4: MCP routes effort through the same table (#54)', () => {
 describe('CLI: ach run / ach trial --effort (#54)', () => {
   function ach(args: string[]): { code: number; stdout: string; stderr: string; state: string } {
     const state = mkdtempSync(join(tmpdir(), 'effort-cli-'));
-    const p = spawnSync(process.execPath, ['--import', 'tsx', CLI, ...args], {
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
       cwd: ROOT,
       env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: state },
       encoding: 'utf8',

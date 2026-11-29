@@ -12,6 +12,7 @@ import { aggregateDims, NO_PR, parseByDims, prIndex, renderDimsText, type DimRec
 import { parsePrValue, prFromBranch, resolvePr } from "../src/core/git-pr.ts";
 import { listRunRecords, RunRecordSchema, writeRunRecord } from "../src/core/registry.ts";
 import { computeCompareRows } from "../src/web/compare.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 const NODE = process.execPath;
@@ -86,7 +87,7 @@ describe("ach run --pr (CLI, scripted agent)", () => {
   /** Runs one scripted agent invocation; returns the single new run record. */
   const runOnce = (cwd: string, extra: string[], env: Record<string, string>) => {
     const stateDir = fs.mkdtempSync(path.join(tmp, "state-"));
-    const p = spawnSync(NODE, ["--import", import.meta.resolve("tsx"), CLI, "run", "--agent", "custom", "--template", `'${NODE}' '${fake}' {prompt}`, ...extra, "hello"], {
+    const p = spawnSync(NODE, [...TSX_LOADER, CLI, "run", "--agent", "custom", "--template", `'${NODE}' '${fake}' {prompt}`, ...extra, "hello"], {
       cwd,
       env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, AGENTIC_CODING_HARNESS_PR: "", ...env },
       encoding: "utf8",
@@ -151,7 +152,7 @@ describe("ach run --pr (CLI, scripted agent)", () => {
     fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho x >> '${count}'\nsleep 1\nexit 1\n`, { mode: 0o755 });
     const stateDir = fs.mkdtempSync(path.join(tmp, "state-"));
     const t0 = Date.now();
-    const p = spawnSync(NODE, ["--import", import.meta.resolve("tsx"), CLI, "run", "--agent", "custom", "--template", `'${NODE}' '${fake}' {prompt}`, "--pr", "auto", "--repeat", "3", "hello"], {
+    const p = spawnSync(NODE, [...TSX_LOADER, CLI, "run", "--agent", "custom", "--template", `'${NODE}' '${fake}' {prompt}`, "--pr", "auto", "--repeat", "3", "hello"], {
       cwd: mainRepo,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, AGENTIC_CODING_HARNESS_PR: "" },
       encoding: "utf8",
@@ -226,7 +227,7 @@ describe("stats --by pr", () => {
     after(() => fs.rmSync(blockNet, { force: true }));
 
     it("--json byPr groups spend per PR; no PR lands in none; fetch throws", () => {
-      const res = spawnSync(NODE, ["--import", import.meta.resolve("tsx"), "--import", blockNet, CLI, "stats", "--json", "--state-only", "--by", "pr"], {
+      const res = spawnSync(NODE, [...TSX_LOADER, "--import", blockNet, CLI, "stats", "--json", "--state-only", "--by", "pr"], {
         env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_PROJECT_ALIASES: "", AGENTIC_CODING_HARNESS_TZ: "UTC" },
         encoding: "utf8",
       });
@@ -237,7 +238,7 @@ describe("stats --by pr", () => {
       assert.equal(out.byPr["482"].inputTokens, 300);
       assert.equal(out.byPr.none.inputTokens, 400);
       const plain = JSON.parse(
-        spawnSync(NODE, ["--import", import.meta.resolve("tsx"), CLI, "stats", "--json", "--state-only"], {
+        spawnSync(NODE, [...TSX_LOADER, CLI, "stats", "--json", "--state-only"], {
           env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_TZ: "UTC" },
           encoding: "utf8",
         }).stdout,
@@ -246,7 +247,7 @@ describe("stats --by pr", () => {
     });
 
     it("text output prints a per-PR table", () => {
-      const p = spawnSync(NODE, ["--import", import.meta.resolve("tsx"), "--import", blockNet, CLI, "stats", "--state-only", "--by", "pr"], {
+      const p = spawnSync(NODE, [...TSX_LOADER, "--import", blockNet, CLI, "stats", "--state-only", "--by", "pr"], {
         env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_TZ: "UTC" },
         encoding: "utf8",
       });

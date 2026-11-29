@@ -18,6 +18,7 @@ import {
 } from "../src/core/hermetic.ts";
 import type { Driver } from "../src/core/driver.ts";
 import type { RunResult, RunSpec } from "../src/core/types.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 
@@ -246,7 +247,7 @@ function fakeClaude(dir: string, extra: string[] = []): string {
 }
 
 function runCli(args: string[], env: Record<string, string>, cwd: string): { code: number; stdout: string; stderr: string } {
-  const p = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), CLI, ...args], {
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
     env: { ...process.env, ...env },
     encoding: "utf8",
     cwd,

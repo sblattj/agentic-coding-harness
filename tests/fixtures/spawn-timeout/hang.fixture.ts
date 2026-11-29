@@ -1,5 +1,5 @@
 // Run by tests/spawn-timeout.test.ts under the tests/support/spawn-timeout.mjs
-// preload with a short ACH_TEST_SPAWN_TIMEOUT_MS. Not matched by the npm test glob.
+// preload with a short ACH_TEST_SPAWN_TIMEOUT_MS. Not matched by the suite glob in scripts/test-sandbox.mjs (*.test.ts).
 import { spawnSync, execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { it } from "node:test";

@@ -30,6 +30,7 @@ import { registerInspectTools } from "../src/mcp/tools-inspect.ts";
 import type { McpServer, McpToolDef } from "../src/mcp/contract.ts";
 import type { AgentEvent } from "../src/core/types.ts";
 import { MaskConfigSchema } from "../src/core/masking.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 
@@ -92,7 +93,7 @@ function cli(args: string[], env: Record<string, string | undefined> = {}, cwd?:
   delete childEnv[MASK_ENV];
   if (env[MASK_ENV] !== undefined) childEnv[MASK_ENV] = env[MASK_ENV];
   if (env.AGENTIC_CODING_HARNESS_CONFIG === undefined) delete childEnv.AGENTIC_CODING_HARNESS_CONFIG;
-  const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
     encoding: "utf8",
     env: childEnv as NodeJS.ProcessEnv,
     ...(cwd !== undefined ? { cwd } : {}),
@@ -106,7 +107,7 @@ function cliAsync(args: string[], env: Record<string, string> = {}): Promise<{ c
     const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
     delete childEnv.AGENTIC_CODING_HARNESS_CONFIG;
     if (env[MASK_ENV] === undefined) delete childEnv[MASK_ENV];
-    const c = spawn(process.execPath, ["--import", "tsx", CLI, ...args], { env: childEnv as NodeJS.ProcessEnv });
+    const c = spawn(process.execPath, [...TSX_LOADER, CLI, ...args], { env: childEnv as NodeJS.ProcessEnv });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));

@@ -26,6 +26,7 @@ import { loadReportModel } from "../src/cli/report.ts";
 import { registerInspectTools } from "../src/mcp/tools-inspect.ts";
 import type { McpServer, McpToolDef } from "../src/mcp/contract.ts";
 import type { AgentEvent } from "../src/core/types.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 
@@ -93,13 +94,13 @@ function childEnv(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
 }
 
 function cli(args: string[], env: Record<string, string | undefined> = {}) {
-  const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], { encoding: "utf8", env: childEnv(env) });
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], { encoding: "utf8", env: childEnv(env) });
   return { code: p.status ?? -1, stdout: p.stdout ?? "", stderr: p.stderr ?? "" };
 }
 
 function cliAsync(args: string[], env: Record<string, string | undefined> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, ["--import", "tsx", CLI, ...args], { env: childEnv(env) });
+    const c = spawn(process.execPath, [...TSX_LOADER, CLI, ...args], { env: childEnv(env) });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));

@@ -9,6 +9,7 @@ import { after, before, describe, it } from "node:test";
 
 import { aggregateDims, deskIndex, deskLabel, NO_DESK, parseByDims, renderDimsText, type DimRecord } from "../src/cli/stats-dims.ts";
 import { writeRunRecord } from "../src/core/registry.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 function rec(over: Partial<DimRecord>): DimRecord {
   return { ts: "2026-09-01T10:00:00.000Z", agent: "claude", inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5, ...over };
@@ -85,7 +86,7 @@ describe("ach stats --by desk (CLI)", () => {
   });
 
   const run = (args: string[]) => {
-    const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
       env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_PROJECT_ALIASES: "", AGENTIC_CODING_HARNESS_TZ: "UTC" },
       encoding: "utf8",
     });
@@ -160,7 +161,7 @@ describe("ach stats --by desk: driver NDJSON lines without a sessionId", () => {
   });
 
   const stats = (...by: string[]) => {
-    const p = spawnSync(process.execPath, ["--import", "tsx", CLI, "stats", "--json", "--state-only", "--by", by.join(",")], {
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, "stats", "--json", "--state-only", "--by", by.join(",")], {
       env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_PROJECT_ALIASES: "", AGENTIC_CODING_HARNESS_TZ: "UTC" },
       encoding: "utf8",
     });

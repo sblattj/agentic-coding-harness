@@ -11,6 +11,7 @@ const { eventsToMessages, fullSample, turnSamples } = sft;
 const withPrompt = (m: sft.SftMessage[], p: string | undefined): sft.SftMessage[] =>
   (sft as unknown as { withPrompt: (m: sft.SftMessage[], p: string | undefined) => sft.SftMessage[] }).withPrompt(m, p);
 import type { AgentEvent } from "../src/core/types.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 const EXAMPLE_DIR = new URL("../docs/examples/", import.meta.url).pathname;
@@ -170,7 +171,7 @@ describe("ach emit --format sft", () => {
   let dir: string;
 
   function run(args: string[]) {
-    const p = spawnSync(process.execPath, ["--import", "tsx", CLI, "emit", ...args], { encoding: "utf8" });
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, "emit", ...args], { encoding: "utf8" });
     return { code: p.status ?? -1, stdout: p.stdout ?? "", stderr: p.stderr ?? "" };
   }
 
@@ -263,7 +264,7 @@ describe("ach emit --format sft", () => {
   test("a real `ach run --json` result yields a user turn then the assistant turn", async () => {
     const home = path.join(dir, "home");
     await fs.mkdir(home, { recursive: true });
-    const p = spawnSync(process.execPath, ["--import", "tsx", CLI, "run", "--agent", "null", "--json", "explain foo"], {
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, "run", "--agent", "null", "--json", "explain foo"], {
       encoding: "utf8",
       env: { ...process.env, HOME: home, AGENTIC_CODING_HARNESS_STATE_DIR: path.join(dir, "state") },
     });

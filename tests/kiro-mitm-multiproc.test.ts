@@ -11,6 +11,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const FAKE_MITMDUMP = `#!/usr/bin/env node
 const net = require('node:net');
@@ -60,7 +61,7 @@ function runChild(startAt: number, tag: string): Promise<ChildResult> {
     const child = spawn(
       process.execPath,
       [
-        '--import', 'tsx',
+        ...TSX_LOADER,
         join(dirname(fileURLToPath(import.meta.url)), 'helpers/kiro-tap-child.ts'),
         String(startAt),
         join(dir, 'fake-mitmdump.js'),

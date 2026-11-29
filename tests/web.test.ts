@@ -13,8 +13,8 @@ import type { AgentEvent } from '../src/core/types.ts';
 // web dashboard (src/web/*): asciicast synthesis + run event hub test
 // in-process (pure node:fs code), and the HTTP/WS server via a bun
 // subprocess — startWebServer builds on Bun.serve, which is undefined under
-// the tsx/node runner `npm test` uses (verified: typeof Bun === 'undefined'
-// under tsx). Convention follows tests/http.test.ts.
+// the tsx/node runner of `npm run test:node` (verified: typeof Bun ===
+// 'undefined' under tsx). Convention follows tests/http.test.ts.
 // ---------------------------------------------------------------------------
 
 const RUNNER = new URL('./helpers/web-server-runner.ts', import.meta.url).pathname;

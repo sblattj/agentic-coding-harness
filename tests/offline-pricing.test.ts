@@ -36,7 +36,7 @@ const DATA = JSON.parse(readFileSync(new URL("../src/core/pricing-data.json", im
 
 function runCli(args: string[], env: Record<string, string> = {}) {
   const state = mkdtempSync(join(tmpdir(), "ach-offline-"));
-  const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
     env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: state, HOME: state, AGENTIC_CODING_HARNESS_TZ: "utc", ...env },
     encoding: "utf8",
   });
@@ -241,9 +241,10 @@ import * as httpNs from "node:http";
 import { connect as netConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { lookup } from "node:dns";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 const probe = (label, fn) => { try { fn(); console.log(label + "=allowed"); } catch (e) { console.log(label + "=" + e.name); } };
 ${body}`;
-    const p = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", src], { env, encoding: "utf8" });
+    const p = spawnSync(process.execPath, [...TSX_LOADER, ...(TSX_LOADER.length > 0 ? ["--input-type=module"] : []), "-e", src], { env, encoding: "utf8" });
     assert.equal(p.status, 0, p.stderr);
     return p.stdout;
   };

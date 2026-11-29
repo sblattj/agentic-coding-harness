@@ -9,11 +9,12 @@ import { AGENTS, isKnownAgent } from "../src/core/types.ts";
 import { defaultAdapters } from "../src/core/driver.ts";
 import { KiroIdeAdapter } from "../src/index.ts";
 import { RunArgsSchema, KIRO_IDE_INPUT_SCHEMA } from "../src/mcp/tools-run.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 
 function runCli(args: string[]): { code: number; stdout: string; stderr: string } {
-  const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
     env: { ...process.env, AGENTIC_CODING_HARNESS_TZ: "UTC" },
     encoding: "utf8",
   });

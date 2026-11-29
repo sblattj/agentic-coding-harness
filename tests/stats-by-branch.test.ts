@@ -10,6 +10,7 @@ import { after, before, describe, it } from "node:test";
 import { aggregateDims, branchIndex, branchLabel, NO_BRANCH, parseByDims, renderDimsText, type DimRecord } from "../src/cli/stats-dims.ts";
 import { gitBranchInfo, parseRevParse } from "../src/core/git-branch.ts";
 import { readRunRecord, RunRecordSchema, writeRunRecord } from "../src/core/registry.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 // #47: attribute spend by git branch.
 
@@ -137,7 +138,7 @@ describe("ach stats --by branch (CLI)", () => {
   });
 
   const run = (args: string[]) => {
-    const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+    const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], {
       env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: stateDir, HOME: home, AGENTIC_CODING_HARNESS_PROJECT_ALIASES: "", AGENTIC_CODING_HARNESS_TZ: "UTC" },
       encoding: "utf8",
     });

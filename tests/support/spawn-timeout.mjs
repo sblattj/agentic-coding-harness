@@ -1,4 +1,5 @@
-// Preloaded into every test file by `npm test` (--import). Gives every
+// Preloaded into every test file by `npm run test:node` (--import in
+// scripts/test-sandbox.mjs). Gives every
 // synchronous child-process call a time limit when the caller set none, so a
 // hung child (or an orphaned grandchild that keeps the stdout pipe open) fails
 // the test that spawned it instead of blocking the file until the CI job is

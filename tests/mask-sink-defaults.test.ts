@@ -28,6 +28,7 @@ import {
 import { PRIVACY_ENV } from "../src/core/privacy.ts";
 import { registerInspectTools } from "../src/mcp/tools-inspect.ts";
 import type { McpServer, McpToolDef } from "../src/mcp/contract.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL("../src/cli/ach.ts", import.meta.url).pathname;
 
@@ -116,14 +117,14 @@ function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 }
 
 function cli(args: string[], extra: Record<string, string> = {}) {
-  const p = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], { encoding: "utf8", env: childEnv(extra) });
+  const p = spawnSync(process.execPath, [...TSX_LOADER, CLI, ...args], { encoding: "utf8", env: childEnv(extra) });
   return { code: p.status ?? -1, stdout: p.stdout ?? "", stderr: p.stderr ?? "" };
 }
 
 /** Async CLI run, for the tests that serve HTTP in this process meanwhile. */
 function cliAsync(args: string[], extra: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, ["--import", "tsx", CLI, ...args], { env: childEnv(extra) });
+    const c = spawn(process.execPath, [...TSX_LOADER, CLI, ...args], { env: childEnv(extra) });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));

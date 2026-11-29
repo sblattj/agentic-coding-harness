@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { hostLevelReason } from "../src/core/smoke/index.ts";
 import { PAGES, startFakeBrowser, type FakeBrowser } from "./support/fake-login-pages.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(REPO, "src/cli/ach.ts");
@@ -34,7 +35,7 @@ interface CliRun {
 function startCli(args: string[], opts: { cwd: string; timeoutMs?: number }): { child: ReturnType<typeof spawn>; done: Promise<CliRun> } {
   const env = { ...process.env };
   delete env.CDP_BASE; // never fall back to the user's real browser
-  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), CLI, "smoke", ...args], {
+  const child = spawn(process.execPath, [...TSX_LOADER, CLI, "smoke", ...args], {
     cwd: opts.cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],

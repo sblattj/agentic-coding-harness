@@ -16,6 +16,7 @@ import { AtifWriter } from '../src/emitters/atif.ts';
 import { registerInspectTools } from '../src/mcp/tools-inspect.ts';
 import type { McpServer, McpToolDef } from '../src/mcp/contract.ts';
 import type { AgentEvent } from '../src/core/types.ts';
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const CLI = new URL('../src/cli/ach.ts', import.meta.url).pathname;
 const T0 = Date.parse('2026-09-10T12:00:00Z');
@@ -194,7 +195,7 @@ function runCliAsync(args: string[], env: Record<string, string | undefined>, cw
   const merged: Record<string, string | undefined> = { ...process.env, ...env };
   for (const [k, v] of Object.entries(merged)) if (v === undefined) delete merged[k];
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), CLI, ...args], { env: merged as NodeJS.ProcessEnv, cwd });
+    const c = spawn(process.execPath, [...TSX_LOADER, CLI, ...args], { env: merged as NodeJS.ProcessEnv, cwd });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (b: Buffer) => (stdout += b.toString()));

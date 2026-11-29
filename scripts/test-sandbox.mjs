@@ -20,8 +20,8 @@
 // Env: ACH_TEST_KEEP_HOME=1 keeps the sandbox dir and prints its path.
 // ACH_TEST_PARALLEL=N sets the bun worker count (default: CPU cores).
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,11 +31,13 @@ if (runner !== "bun" && runner !== "node") {
   process.stderr.write("usage: test-sandbox.mjs bun|node [flags] [files...]\n");
   process.exit(2);
 }
-// A bare word is a test file (run only those); a flag goes to the runner as is,
-// so give a flag's value with `=` (`--test-name-pattern=foo`).
+// A word that names a test file (a .ts/.js path, or any existing path) runs
+// only those files. Everything else goes to the runner in order, so a flag's
+// value can follow it as its own word (`-t homeDir`) or after `=`.
+const isTestPath = (a) => !a.startsWith("-") && (/\.[cm]?[jt]sx?$/.test(a) || existsSync(resolve(root, a)));
 const args0 = rest.filter((a) => a !== "--");
-const passthrough = args0.filter((a) => a.startsWith("-"));
-const explicit = args0.filter((a) => !a.startsWith("-"));
+const passthrough = args0.filter((a) => !isTestPath(a));
+const explicit = args0.filter(isTestPath);
 
 // The suite: the same file list for both runners, so their counts match.
 const glob = (dir) =>
@@ -46,7 +48,9 @@ const glob = (dir) =>
 const files = explicit.length > 0 ? explicit.map((f) => (f.startsWith(".") || f.startsWith("/") ? f : `./${f}`)) : [...glob("tests"), ...glob("src/adapters")];
 
 const box = mkdtempSync(join(tmpdir(), "ach-test-home-"));
-const env = { ...process.env, HOME: box, USERPROFILE: box, XDG_CONFIG_HOME: join(box, ".config"), XDG_DATA_HOME: join(box, ".local", "share"), XDG_STATE_HOME: join(box, ".local", "state"), XDG_CACHE_HOME: join(box, ".cache"), ACH_TEST_SANDBOX: box };
+const env = { ...process.env, HOME: box, USERPROFILE: box, XDG_CONFIG_HOME: join(box, ".config"), XDG_DATA_HOME: join(box, ".local", "share"), XDG_STATE_HOME: join(box, ".local", "state"), ACH_TEST_SANDBOX: box };
+// XDG_CACHE_HOME is left as the caller had it: ach keeps nothing there, and
+// Bun's transpiler cache lives there, so a sandboxed one starts every run cold.
 // A caller's state dir would point the tests at real state again.
 delete env.AGENTIC_CODING_HARNESS_STATE_DIR;
 
@@ -57,15 +61,20 @@ const [cmd, args] =
     : [process.versions.bun === undefined ? process.execPath : "node", [join(root, "node_modules", "tsx", "dist", "cli.mjs"), "--import", "./tests/support/sandbox-guard.mjs", "--import", "./tests/support/spawn-timeout.mjs", "--test", `--test-timeout=${timeout}`, ...passthrough, ...files]];
 
 const child = spawn(cmd, args, { cwd: root, env, stdio: "inherit" });
-const forward = (sig) => () => child.kill(sig);
-process.on("SIGINT", forward("SIGINT"));
-process.on("SIGTERM", forward("SIGTERM"));
+// The child shares the terminal's process group, so Ctrl-C already reached it;
+// forward SIGINT only if it is still running a moment later (a `kill -INT` of
+// this process alone). SIGTERM and SIGHUP go straight through.
+let exited = false;
+process.on("SIGINT", () => setTimeout(() => { if (!exited) child.kill("SIGINT"); }, 500).unref());
+for (const sig of ["SIGTERM", "SIGHUP"]) process.on(sig, () => child.kill(sig));
 child.on("error", (err) => {
   process.stderr.write(`test-sandbox: could not start ${cmd}: ${err.message}\n`);
   process.exitCode = 127;
 });
 child.on("close", (code, signal) => {
+  exited = true;
   if (process.env.ACH_TEST_KEEP_HOME === "1") process.stderr.write(`test-sandbox: kept ${box}\n`);
   else rmSync(box, { recursive: true, force: true });
-  process.exitCode = process.exitCode ?? (code ?? (signal ? 1 : 0));
+  // A child killed by a signal exits as the shell reports it: 128 + its number.
+  process.exitCode = process.exitCode ?? (code ?? (signal ? 128 + (constants.signals[signal] ?? 0) : 0));
 });

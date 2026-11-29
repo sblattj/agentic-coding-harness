@@ -1,7 +1,7 @@
 // PtyManager probe for tests/web-pty.test.ts.
 //
 // PtyManager.spawn() constructs PTYs through bun-pty, which only works under
-// Bun; the tsx/node test runner (`npm test`) therefore spawns this file as a
+// Bun; the tsx/node test runner (`npm run test:node`) therefore spawns this file as a
 // bun subprocess. The probe drives a full manager scenario and prints one
 // final `PROBE_RESULT <json>` line whose fields the parent test asserts on.
 // Any thrown error or step timeout prints `PROBE_FAIL ...` and exits 1.
