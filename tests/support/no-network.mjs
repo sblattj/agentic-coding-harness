@@ -29,10 +29,12 @@ if (!(process.env.NODE_OPTIONS ?? "").includes(here)) {
 
 // Bun ignores NODE_OPTIONS and reads BUN_OPTIONS, so a Bun child needs
 // `--preload <absolute path>` there. Both variables are set whatever the
-// parent runtime is: each child runtime reads only its own.
+// parent runtime is: each child runtime reads only its own. The `=` form
+// matters: with `--preload <file>` Bun takes the next word of the command
+// line as a script name, so `bun build x` fails "Script not found \"build\"".
 const file = fileURLToPath(here);
 if (!(process.env.BUN_OPTIONS ?? "").includes(file)) {
-  process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --preload ${file}`.trim();
+  process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --preload=${file}`.trim();
 }
 
 if (!globalThis.__achNoNetwork) {

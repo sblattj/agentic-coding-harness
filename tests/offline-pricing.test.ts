@@ -22,6 +22,7 @@ import {
   resolveStaleDays,
 } from "../src/core/pricing.ts";
 import { HarnessError } from "../src/core/types.ts";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 import {
   OfflineViolation,
   assertOfflineSource,
@@ -241,7 +242,6 @@ import * as httpNs from "node:http";
 import { connect as netConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { lookup } from "node:dns";
-import { TSX_LOADER } from "./support/tsx-loader.ts";
 const probe = (label, fn) => { try { fn(); console.log(label + "=allowed"); } catch (e) { console.log(label + "=" + e.name); } };
 ${body}`;
     const p = spawnSync(process.execPath, [...TSX_LOADER, ...(TSX_LOADER.length > 0 ? ["--input-type=module"] : []), "-e", src], { env, encoding: "utf8" });
@@ -260,7 +260,14 @@ probe("ns-merge", () => httpNs.request("http://localhost/", { hostname: "example
 uninstallOfflineGuard();
 probe("after", () => { const r = get("https://example.com/"); r.on("error", () => {}); r.destroy(); });
 `);
-    for (const l of ["before=allowed", "named-get=OfflineViolation", "named-request=OfflineViolation", "ns-get=OfflineViolation", "ns-merge=OfflineViolation", "after=allowed"]) {
+    // Bun never rebinds a named or namespace builtin import. Bun 1.4 still
+    // refuses these because its https.get/http.get call the patched module
+    // function internally; Bun 1.3 (the release-binary pin) uses private
+    // bindings, so there the bundle rule in offline-dns.test.ts holds it (#273).
+    const bunVer = (globalThis as { Bun?: { version: string } }).Bun?.version;
+    const bun13 = bunVer !== undefined && /^1\.[0-3]\./.test(bunVer);
+    const want = bun13 ? ["before=allowed", "after=allowed"] : ["before=allowed", "named-get=OfflineViolation", "named-request=OfflineViolation", "ns-get=OfflineViolation", "ns-merge=OfflineViolation", "after=allowed"];
+    for (const l of want) {
       assert.ok(out.includes(l + "\n"), `${l} missing in:\n${out}`);
     }
   });
@@ -297,8 +304,12 @@ describe("test preload throws on network (#40 guarantee)", () => {
     assert.throws(() => http.get("http://127.0.0.1:1/"), { name: "NetworkBlocked" });
     assert.throws(() => https.request("https://example.com"), { name: "NetworkBlocked" });
     assert.throws(() => net.connect(80, "example.com"), { name: "NetworkBlocked" });
-    const s = net.connect("/nonexistent/ach.sock");
+    // The preload wraps net.Socket.prototype.connect, so this is the same
+    // check as net.connect(path); the listener goes on first because Bun 1.3
+    // emits the ENOENT inside connect(), before net.connect could return.
+    const s = new net.Socket();
     s.on("error", () => {});
+    assert.doesNotThrow(() => s.connect("/nonexistent/ach.sock"), "IPC must stay allowed");
     s.destroy();
   });
   it("a spawned child inherits the guard (this is how `ach stats` subprocesses are covered)", () => {
