@@ -7,6 +7,7 @@ import { HarnessError } from "../core/types.ts";
 import { resolveWorkflowConfig, type WorkflowConfigFlags } from "../workflow/config.ts";
 import { executeRun, prepareRun, readRun, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
 import { smokeTable } from "../workflow/report.ts";
+import { PROBE_TOOL } from "../workflow/deny.ts";
 import { selfArgv } from "./queue.ts";
 
 export const WORKFLOW_HELP = `Usage: ach workflow <script> [options]
@@ -22,12 +23,17 @@ export const WORKFLOW_HELP = `Usage: ach workflow <script> [options]
   --mock                Use the offline null adapter for each member and judge.
   --fixture <path>      JSON fixture for mock mode.
   --smoke-deny          Verify the deny policy with a harmless tool probe.
+  --smoke-tool <name>   Exact tool the smoke asks for and denies (default:
+                        the MCP probe ${PROBE_TOOL}). A bare
+                        name such as Bash shows which hosts fail closed.
   --strict-deny         Treat a blocked smoke member as a failure.
   --json                Print the run.json snapshot for status.
   -h, --help            Show this help.
 
-Exit 0 on success, 1 for an unsuccessful workflow, 2 for invalid arguments,
-and 130 when a foreground run is cancelled.
+Exit codes: 0 every step has a judge answer; 1 any other failure (script
+error, bad fixture); 2 invalid arguments; 3 a step had no valid answers;
+4 a judge failed; 5 the deny smoke failed; 130 a foreground run was cancelled.
+When several kinds fail, the first of 5, 3, 4, 1 wins.
 `;
 
 export const WORKFLOW_WORKER = "__workflow-worker";
@@ -118,6 +124,7 @@ const cliOptions = {
   background: { type: "boolean" },
   "smoke-deny": { type: "boolean" },
   "strict-deny": { type: "boolean" },
+  "smoke-tool": { type: "string" },
   mock: { type: "boolean" },
   fixture: { type: "string" },
   "run-dir": { type: "string" },
@@ -150,6 +157,9 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
     else printStatus(run);
     return verb === "status" ? run.exitCode ?? 0 : 0;
   }
+  if (values["smoke-tool"] !== undefined && !values["smoke-deny"]) {
+    throw new HarnessError("--smoke-tool needs --smoke-deny", "USAGE", 2);
+  }
   if (id !== undefined || values.json || (verb === undefined && !values["smoke-deny"])) {
     throw new HarnessError("Expected ach workflow <script> or ach workflow --smoke-deny", "USAGE", 2);
   }
@@ -160,6 +170,7 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
   const run = await startWorkflow({
     script: verb,
     smokeDeny: values["smoke-deny"],
+    ...(values["smoke-tool"] !== undefined ? { smokeTool: values["smoke-tool"] } : {}),
     strictDeny: values["strict-deny"],
   }, config, flags, Boolean(values.background));
   if (values.background) console.log(`Panel: ${panelLabel(run)}`);

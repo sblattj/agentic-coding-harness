@@ -93,3 +93,60 @@ export function tallyAnswers(members: Record<string, { state: string; value?: un
     timedOut,
   };
 }
+
+type JsonSchema = Record<string, unknown>;
+
+function resolveRef(root: JsonSchema, node: unknown): JsonSchema | undefined {
+  if (node === null || typeof node !== "object") return undefined;
+  const ref = (node as JsonSchema).$ref;
+  if (typeof ref !== "string") return node as JsonSchema;
+  const match = /^#\/(\$defs|definitions)\/([^/]+)$/.exec(ref);
+  return match ? resolveRef(root, (root[match[1]!] as JsonSchema | undefined)?.[match[2]!]) : undefined;
+}
+
+const choiceSchema = (node: JsonSchema | undefined): boolean => node !== undefined &&
+  (Array.isArray(node.enum) || "const" in node || ["boolean", "integer", "number"].includes(node.type as string));
+
+/**
+ * Fields whose values are choices rather than free text: a vote, an enum or
+ * const, a boolean or a number in the step schema. Without a schema the whole
+ * answer counts when every value is one short line.
+ */
+export function choiceFields(schema: StepOptions["schema"], tally: Tally): Set<string> {
+  if (schema === undefined) {
+    const answers = tally.fields.answer ?? [];
+    const short = answers.every(({ value }) => typeof value === "string" && value.length <= 80 && !value.includes("\n"));
+    return new Set(short ? ["answer"] : []);
+  }
+  if (typeof schema === "object" && Array.isArray((schema as JsonSchema).vote)) return new Set(["vote"]);
+  const root = schema as JsonSchema;
+  const fields = new Set<string>();
+  if (choiceSchema(resolveRef(root, root))) fields.add("answer");
+  const properties = resolveRef(root, root)?.properties;
+  if (properties !== null && typeof properties === "object") {
+    for (const [key, node] of Object.entries(properties)) if (choiceSchema(resolveRef(root, node))) fields.add(key);
+  }
+  return fields;
+}
+
+/**
+ * Code-written disagreement lines for a tally: one line per choice field where
+ * members chose two or more values, naming the members behind each value,
+ * plus members with no valid answer. Free text is left to the judge.
+ */
+export function disagreementLines(tally: Tally, fields: Set<string>, label = ""): string[] {
+  const lines: string[] = [];
+  for (const [field, choices] of Object.entries(tally.fields)) {
+    if (choices.length < 2 || !fields.has(field)) continue;
+    const split = choices.map((choice) => `${JSON.stringify(choice.value)} (${choice.count}: ${choice.members.join(", ")})`);
+    lines.push(`- ${label}${field}: ${split.join(" vs ")}`);
+  }
+  for (const id of tally.invalid) lines.push(`- ${label}${id} gave no valid answer`);
+  for (const id of tally.timedOut) lines.push(`- ${label}${id} timed out`);
+  return lines;
+}
+
+export function disagreementSection(lines: string[]): string {
+  return ["", "", "## Disagreements from the code tally", "",
+    ...(lines.length ? lines : ["- None: every valid answer agreed on every choice field."]), ""].join("\n");
+}

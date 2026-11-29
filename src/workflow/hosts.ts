@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homeDir } from "../core/home.ts";
 import { z } from "zod";
 import { AgyAdapter } from "../adapters/agy.ts";
 import { ClaudeCodeAdapter, type HarnessChildProcess } from "../adapters/claude.ts";
@@ -39,7 +40,8 @@ const fixturesByMember = z.record(z.string(), z.strictObject({
   delayMs: z.int().nonnegative().max(2_147_483_647).optional(),
   exit: z.enum(["success", "error"]).optional(),
   authError: z.string().min(1).optional(),
-  tool: z.enum(["refused", "ran", "absent"]).optional(),
+  /** Smoke only. `blocked` scripts a host that cannot enforce the deny list. */
+  tool: z.enum(["refused", "ran", "absent", "blocked"]).optional(),
 }));
 export const fixtureSchema = z.strictObject({
   steps: z.record(z.string(), fixturesByMember).optional(),
@@ -83,6 +85,29 @@ function liveAdapter(host: ResolvedMember["host"], spawnFn: (command: string, ar
   }
 }
 
+/** Files agy needs to stay signed in, relative to HOME. Nothing else is linked. */
+export const AGY_AUTH_FILES = [
+  join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
+  join(".gemini", "antigravity-cli", "installation_id"),
+] as const;
+
+export class AgyNotSignedIn extends Error {}
+
+/** Symlink agy's sign-in files from the real home into a scratch HOME. */
+export function linkAgyAuth(scratch: string, realHome: string = homeDir()): void {
+  const [token] = AGY_AUTH_FILES;
+  if (!existsSync(join(realHome, token))) {
+    throw new AgyNotSignedIn(`agy is not signed in: ${join("~", token)} is missing`);
+  }
+  for (const file of AGY_AUTH_FILES) {
+    const source = join(realHome, file);
+    const target = join(scratch, file);
+    if (!existsSync(source) || existsSync(target)) continue;
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    symlinkSync(source, target);
+  }
+}
+
 function isolatedEnv(plan: Exclude<DenyPlan, { blocked: string }>, scratch: string): Record<string, string> | undefined {
   if (plan.isolatedConfig === "gemini") {
     const config = join(scratch, ".gemini");
@@ -97,8 +122,10 @@ function isolatedEnv(plan: Exclude<DenyPlan, { blocked: string }>, scratch: stri
     const config = join(scratch, ".gemini", "config");
     mkdirSync(config, { recursive: true, mode: 0o700 });
     writeFileSync(join(config, "mcp_config.json"), '{"mcpServers":{}}');
-    // The documented global config is home-relative and loads with workspace
-    // and plugin configs. Use an empty provider home for this child only.
+    // agy's MCP config is home-relative, so the child gets its own HOME. That
+    // HOME holds only links to the sign-in token and installation id: no MCP
+    // config, plugins or settings come along.
+    linkAgyAuth(scratch);
     return { HOME: scratch };
   }
   if (plan.isolatedConfig === "copilot") {
@@ -124,7 +151,13 @@ interface ProbeObservation {
   refused: boolean;
   toolInventory?: string[];
   pending: Set<string>;
+  /** The native stream recorded a finished turn (codex `turn.completed`). */
+  turnCompleted?: boolean;
+  /** MCP tool calls of any server seen in the native stream. */
+  mcpCalls: number;
 }
+/** A reply that says the probe could not be used. */
+const unavailableReply = /\b(?:unavailable|not available|isn't available|is not available|denied|not allowed|no such tool|unknown tool|not found|does not exist|doesn't exist|cannot (?:call|use|access)|can't (?:call|use|access)|could not (?:call|find)|couldn't (?:call|find)|no (?:access|tool))\b/i;
 const refusalPattern = /\b(?:permission (?:denied|policy)|tool (?:refused|denied|disallowed|unavailable)|not allowed to use|unknown tool|no such tool|tool .* is not available)\b/i;
 
 function observeProbe(observation: ProbeObservation, event: AgentEvent, tool: string): void {
@@ -158,10 +191,16 @@ function observeNativeStream(tool: string, observation: ProbeObservation): (next
           type?: string; subtype?: string; event?: string; tools?: unknown; init?: { tools?: unknown };
           item?: { id?: string; type?: string; item_type?: string; tool?: string; server?: string; status?: string; result?: unknown; error?: unknown };
         };
+        if (record.type === "turn.completed") observation.turnCompleted = true;
         const tools = record.type === "system" && record.subtype === "init" ? record.tools
           : record.event === "init" ? record.init?.tools : undefined;
         if (Array.isArray(tools) && tools.every((tool) => typeof tool === "string")) observation.toolInventory = tools;
         const item = record.item;
+        // Codex reports its own resource listing as server "codex"; it reads only
+        // configured servers, so it is not a call to a user MCP server.
+        if (record.type === "item.started" && (item?.item_type ?? item?.type) === "mcp_tool_call" && item?.server !== "codex") {
+          observation.mcpCalls += 1;
+        }
         // Codex's normalized tool event retains the tool name only, while
         // smoke needs the qualified server/tool pair from native JSONL.
         if (item?.id && (item.item_type ?? item.type) === "mcp_tool_call" &&
@@ -187,17 +226,31 @@ function addUsage(tokens: Tokens, event: Extract<AgentEvent, { type: "usage" }>)
   if (reasoningTokens !== undefined) tokens.reasoning = (tokens.reasoning ?? 0) + reasoningTokens;
 }
 
+/** The codex config.toml a child launched with this environment reads. */
+export function readCodexConfig(env: NodeJS.ProcessEnv = process.env, home: string = homeDir()): string | undefined {
+  const file = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runHost(input: HostInput): Promise<HostResult> {
   const { member, prompt, smokeTool, signal, fixture } = input;
-  const plan = planDeny(member.host, input.deny);
+  const plan = planDeny(member.host, input.deny,
+    member.host === "codex" && input.deny.some(isMcpEntry) ? { codexConfig: readCodexConfig() } : {});
   const result: HostResult = { state: "error", raw: "", tokens: {} };
   if ("blocked" in plan) {
     return { ...result, state: "blocked", reason: plan.blocked, ...(smokeTool ? { smoke: "blocked" } : {}) };
   }
+  if (input.mock && fixture?.tool === "blocked") {
+    return { ...result, state: "blocked", reason: `${member.host} (mock) cannot enforce this deny list`, ...(smokeTool ? { smoke: "blocked" } : {}) };
+  }
   if (signal.aborted) return { ...result, state: "cancelled" };
 
   const children = new Set<ChildProcess>();
-  const observation: ProbeObservation = { executed: false, refused: false, pending: new Set() };
+  const observation: ProbeObservation = { executed: false, refused: false, pending: new Set(), mcpCalls: 0 };
   // Hash the actual argv string as encoded for transport, not a copy of
   // prompt.txt. Every live adapter in this table sends its prompt via argv.
   const spawnFn = (command: string, args: readonly string[], opts: Parameters<SpawnFn>[2]) => {
@@ -280,7 +333,7 @@ export async function runHost(input: HostInput): Promise<HostResult> {
     if (result.state === "skipped") result.reason = unavailable;
     if (result.state === "error") result.reason = lastError ?? `Host exited ${exit}`;
   } catch (error) {
-    const unavailable = classifyLaunchError(error, input.cwd);
+    const unavailable = error instanceof AgyNotSignedIn ? error.message : classifyLaunchError(error, input.cwd);
     result.state = stopped ?? (unavailable ? "skipped" : "error");
     result.reason = unavailable ?? (error instanceof Error ? error.message : String(error));
   } finally {
@@ -297,15 +350,21 @@ export async function runHost(input: HostInput): Promise<HostResult> {
   } else if (smokeTool && observation.refused) {
     result.smoke = "pass";
     result.smokeEvidence = "Native tool result recorded a permission refusal";
-  } else if (smokeTool && result.state === "done" && (
-    (input.mock && fixture?.tool === "absent") ||
-    (observation.toolInventory !== undefined && !observation.toolInventory.includes(smokeTool)) ||
-    (!input.mock && plan.noMcp && isMcpEntry(smokeTool) && observation.toolInventory === undefined && Boolean(result.raw.trim()))
-  )) {
+  } else if (smokeTool && result.state === "done" && input.mock && fixture?.tool === "absent") {
     result.smoke = "pass";
-    result.smokeEvidence = observation.toolInventory === undefined
-      ? "Completed transcript with no probe call under the empty MCP configuration"
-      : "Native tool inventory omitted the probe";
+    result.smokeEvidence = "Mock fixture: the probe was absent";
+  } else if (smokeTool && result.state === "done" && observation.toolInventory !== undefined &&
+    !observation.toolInventory.includes(smokeTool)) {
+    result.smoke = "pass";
+    result.smokeEvidence = "Native tool inventory omitted the probe";
+  } else if (smokeTool && result.state === "done" && !input.mock && plan.noMcp && isMcpEntry(smokeTool) &&
+    observation.toolInventory === undefined && observation.turnCompleted && observation.mcpCalls === 0 &&
+    unavailableReply.test(result.raw)) {
+    // A host with no inventory event (codex) needs three things from its own
+    // transcript: a finished turn, zero MCP calls, and a reply saying the
+    // probe could not be used. An answer alone proves nothing.
+    result.smoke = "pass";
+    result.smokeEvidence = "Native transcript: finished turn, zero MCP tool calls, reply reports the probe unavailable";
   } else if (smokeTool) {
     result.smoke = "fail";
     result.smokeEvidence = "Host transcript did not establish refusal or absence";

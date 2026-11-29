@@ -23,7 +23,44 @@ export function isMcpEntry(entry: string): boolean {
   return mcpEntry.test(entry) || /^[\w-]+\/\*$/.test(entry);
 }
 
-export function planDeny(host: Member["host"], deny: string[]): DenyPlan {
+/** Claude's native name for an MCP deny entry; a glob has no exact name, so it relies on the empty MCP set. */
+function claudeMcpName(entry: string): string[] {
+  const whole = entry.replace(/__\*$/, "").replace(/\/\*$/, "");
+  if (whole.includes("*")) return [];
+  if (whole.startsWith("mcp__")) return [whole];
+  return [`mcp__${whole.startsWith("mcp:") ? whole.slice(4) : whole}`];
+}
+
+const codexServerHeader = /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))/gm;
+const codexServerDotted = /^[ \t]*mcp_servers[ \t]*\.[ \t]*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))[ \t]*\./gm;
+const codexServerName = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Codex merges `-c` overrides into its config, so `-c mcp_servers={}` leaves
+ * the user's servers in place (measured live with codex-cli 0.166.0). Each
+ * configured server is switched off by name instead. A config whose server
+ * table cannot be read this way is reported as unenforceable.
+ */
+export function codexMcpOverrides(configToml: string | undefined): string[] | { blocked: string } {
+  if (configToml === undefined) return [];
+  const names = new Set<string>();
+  for (const pattern of [codexServerHeader, codexServerDotted]) {
+    for (const match of configToml.matchAll(pattern)) names.add(match[1] ?? match[2] ?? match[3]!);
+  }
+  if (names.size === 0 && /^[ \t]*mcp_servers\b/m.test(configToml)) {
+    return { blocked: "codex cannot enforce MCP deny entries: config.toml defines mcp_servers in a form ach cannot read" };
+  }
+  const odd = [...names].find((name) => !codexServerName.test(name));
+  if (odd !== undefined) return { blocked: `codex cannot enforce MCP deny entries: server name '${odd}' cannot be overridden with -c` };
+  return [...names].sort().flatMap((name) => ["-c", `mcp_servers.${name}.enabled=false`]);
+}
+
+export interface DenyContext {
+  /** Text of the codex config.toml the child will read, if any. */
+  codexConfig?: string;
+}
+
+export function planDeny(host: Member["host"], deny: string[], context: DenyContext = {}): DenyPlan {
   if (deny.length === 0) return { args: [] };
   const tools = deny.filter((entry) => !isMcpEntry(entry));
   const mcp = tools.length !== deny.length;
@@ -33,23 +70,27 @@ export function planDeny(host: Member["host"], deny: string[]): DenyPlan {
 
   switch (host) {
     case "claude":
+      // The signed-in default config stays in use. An MCP entry drops every
+      // MCP server (--strict-mcp-config with an empty set) and also lands in
+      // Claude's own --disallowedTools list, so a server that slips back in
+      // is still denied by name.
       return {
         args: [
           ...(mcp ? ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'] : []),
           "--permission-mode", "dontAsk",
         ],
         noMcp: mcp,
-        sandbox: { disallowedTools: tools },
+        sandbox: { disallowedTools: [...tools, ...deny.filter(isMcpEntry).flatMap(claudeMcpName)] },
       };
-    case "codex":
+    case "codex": {
       if (tools.length) return blocked(tools[0]!);
-      // Ignore provider-local MCP and plugin configuration. The adapter starts
-      // this command in an empty workspace, so it has no project overrides.
-      return {
-        args: ["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only",
-          "-c", "mcp_servers={}", "-c", "web_search=\"disabled\"", "--disable", "shell_tool"],
-        noMcp: true,
-      };
+      // Only MCP servers are switched off. Shell, web search and the
+      // adapter's normal sandbox stay as they are. The adapter starts this
+      // command in an empty workspace, so it has no project overrides.
+      const overrides = codexMcpOverrides(context.codexConfig);
+      if (!Array.isArray(overrides)) return overrides;
+      return { args: ["--skip-git-repo-check", ...overrides], noMcp: true };
+    }
     case "agy":
       if (tools.length) return blocked(tools[0]!);
       return {

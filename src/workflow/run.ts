@@ -5,7 +5,7 @@ import * as nodeModule from "node:module";
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HarnessError } from "../core/types.ts";
-import { answerParser, tallyAnswers, type Tally } from "./answers.ts";
+import { answerParser, choiceFields, disagreementLines, disagreementSection, tallyAnswers, type Tally } from "./answers.ts";
 import {
   answerFile, memberId, resolveMembers, stepOptionsSchema,
   type ResolvedConfig, type ResolvedMember, type StepOptions,
@@ -18,6 +18,8 @@ import { reportHtml, smokeTable } from "./report.ts";
 export interface StartOptions {
   script?: string;
   smokeDeny?: boolean;
+  /** Exact tool name the --smoke-deny probe asks for (default: the built-in MCP probe). */
+  smokeTool?: string;
   strictDeny?: boolean;
 }
 export interface MemberResult extends Omit<HostResult, "raw"> {
@@ -71,7 +73,20 @@ export interface WorkflowApi {
   smokeDeny(options?: { tool?: string; deny?: string[]; panel?: StepOptions["panel"]; strict?: boolean }): Promise<StepResult>;
 }
 
+/** Exit codes: any other failure (a script error, a bad fixture, a report error). */
 export const WORKFLOW_FAILURE = 1;
+/** A step had no valid panel answers. */
+export const WORKFLOW_NO_ANSWERS = 3;
+/** A judge failed or gave no answer. */
+export const WORKFLOW_JUDGE_FAILED = 4;
+/** The deny smoke failed (a denied tool ran, or a blocked member under --strict-deny). */
+export const WORKFLOW_SMOKE_FAILED = 5;
+type FailureKind = "smoke" | "no-answers" | "judge" | "other";
+const failureCode: Record<FailureKind, number> = {
+  smoke: WORKFLOW_SMOKE_FAILED, "no-answers": WORKFLOW_NO_ANSWERS, judge: WORKFLOW_JUDGE_FAILED, other: WORKFLOW_FAILURE,
+};
+/** When several kinds fail in one run, the earliest kind in this list sets the exit code. */
+const failureOrder: FailureKind[] = ["smoke", "no-answers", "judge", "other"];
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function errorText(error: unknown): string {
@@ -93,7 +108,7 @@ function checkScript(path: string): void {
       new Bun.Transpiler({ loader: extension.endsWith("ts") ? "ts" : "js" }).transformSync(source);
     } else {
       const javascript = extension.endsWith("ts") ? nodeModule.stripTypeScriptTypes(source, { mode: "strip" }) : source;
-      const check = spawnSync(process.execPath, ["--input-type=module", "--check"], {
+      const check = spawnSync(process.execPath, ["--input-type=module", "-c"], {
         input: javascript, encoding: "utf8", timeout: 10_000,
       });
       if (check.error) throw check.error;
@@ -172,6 +187,8 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
   process.on("SIGTERM", abort);
   const steps = new Set<Promise<StepResult>>();
   const failures: string[] = [];
+  const kinds = new Set<FailureKind>();
+  const tallies = new Map<number, { tally: Tally; fields: Set<string> }>();
   const save = () => writeJson(join(run.runDir, "run.json"), run);
   const log = (event: string, details: Record<string, unknown> = {}) => {
     appendFileSync(join(run.runDir, "events.jsonl"), JSON.stringify({ event, timestamp: Date.now(), ...details }) + "\n", { mode: 0o600 });
@@ -249,6 +266,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
         ? { fields: {}, invalid: [], timedOut: Object.entries(members).filter(([, member]) => member.state === "timeout").map(([id]) => id) }
         : tallyAnswers(members);
       writeJson(join(path, "tally.json"), tally);
+      if (!probe && !judgeOnly) tallies.set(number, { tally, fields: choiceFields(options.schema, tally) });
       if (probe) {
         const failed = Object.values(members).some((member) =>
           member.smoke === "fail" || (probe.strict && member.smoke === "blocked"));
@@ -256,17 +274,31 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
         progress?.(table);
         writeFileSync(join(path, "smoke.txt"), table + "\n", { mode: 0o600 });
         writeFileSync(join(path, "judge.md"), "", { mode: 0o600 });
-        if (failed) step.error = "Deny smoke failed";
+        if (failed) {
+          step.error = "Deny smoke failed";
+          kinds.add("smoke");
+        }
       } else if (!controller.signal.aborted && (judgeOnly || Object.values(members).some((m) => m.state === "done"))) {
         const input = judgePrompt(prompt, members, tally);
         writeFileSync(join(path, "judge-prompt.txt"), input, { mode: 0o600 });
         const raw = await ask(step.judge!, input, true);
-        if (step.judge!.state === "done") final = raw;
-        else step.error = `Judge ${step.judge!.state}: ${step.judge!.reason ?? "no answer"}`;
+        if (step.judge!.state === "done") {
+          final = raw;
+          // The judge's text is its own; the list below is written by code from
+          // the tally (this step's, or every earlier agent step's for judge()).
+          const lines = judgeOnly
+            ? [...tallies].flatMap(([n, t]) => disagreementLines(t.tally, t.fields, `step ${n} `))
+            : disagreementLines(tally, choiceFields(options.schema, tally));
+          appendFileSync(join(path, "judge.md"), disagreementSection(lines), { mode: 0o600 });
+        } else {
+          step.error = `Judge ${step.judge!.state}: ${step.judge!.reason ?? "no answer"}`;
+          kinds.add("judge");
+        }
       } else {
         step.judge!.state = controller.signal.aborted ? "cancelled" : "skipped";
         step.judge!.reason = controller.signal.aborted ? "Workflow cancelled" : "No valid panel answers";
         step.error = step.judge!.reason;
+        if (!controller.signal.aborted) kinds.add("no-answers");
         writeJson(join(path, "judge.json"), step.judge);
         writeFileSync(join(path, "judge.md"), "", { mode: 0o600 });
       }
@@ -324,7 +356,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
 
   try {
     if (run.config.fixture !== undefined) fixture = fixtureSchema.parse(JSON.parse(readFileSync(run.config.fixture, "utf8")));
-    if (run.options.smokeDeny) await api.smokeDeny();
+    if (run.options.smokeDeny) await api.smokeDeny(run.options.smokeTool ? { tool: run.options.smokeTool } : {});
     if (run.script !== undefined && !controller.signal.aborted) {
       const loading = import(pathToFileURL(run.script).href) as Promise<{ default?: (api: WorkflowApi) => unknown }>;
       const imported = await abortable(loading, controller.signal);
@@ -343,7 +375,8 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
   if (completed === 0 && failures.length === 0) failures.push("Workflow produced no steps");
   run.finishedAt = Date.now();
   run.state = controller.signal.aborted ? "cancelled" : failures.length ? "error" : "done";
-  run.exitCode = run.state === "done" ? 0 : run.state === "cancelled" ? 130 : WORKFLOW_FAILURE;
+  const kind = failureOrder.find((k) => kinds.has(k)) ?? "other";
+  run.exitCode = run.state === "done" ? 0 : run.state === "cancelled" ? 130 : failureCode[kind];
   if (failures.length) run.error = [...new Set(failures)].join("\n");
   try {
     writeFileSync(join(run.runDir, "report.html"), reportHtml(run), { mode: 0o600 });

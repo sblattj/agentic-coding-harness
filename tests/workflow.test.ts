@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +11,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { it, type TestContext } from "node:test";
 import type { Tally } from "../src/workflow/answers.ts";
-import { planDeny, PROBE_TOOL } from "../src/workflow/deny.ts";
+import { codexMcpOverrides, planDeny, PROBE_TOOL } from "../src/workflow/deny.ts";
 import { answerFile, memberId, type Member } from "../src/workflow/config.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
+import { AGY_AUTH_FILES, AgyNotSignedIn, linkAgyAuth } from "../src/workflow/hosts.ts";
 import { claudeSandboxArgs } from "../src/adapters/claude.ts";
 import { copilotSandboxArgs } from "../src/adapters/copilot.ts";
 
@@ -78,9 +79,12 @@ it("workflow CLI documents flags and rejects missing or syntactically invalid sc
   const f = await setup(t);
   const help = await f.runCli("workflow", "--help");
   assert.equal(help.code, 0);
-  for (const flag of ["config", "background", "run-dir", "effort", "wall-minutes", "mock", "fixture", "smoke-deny", "strict-deny", "json", "help"]) {
+  for (const flag of ["config", "background", "run-dir", "effort", "wall-minutes", "mock", "fixture", "smoke-deny", "smoke-tool", "strict-deny", "json", "help"]) {
     assert.match(help.stdout, new RegExp("--" + flag + "\\b"));
   }
+  for (const code of ["0", "1", "2", "3", "4", "5", "130"]) assert.match(help.stdout, new RegExp("\\b" + code + " "));
+  const orphanTool = await f.runCli("workflow", "--smoke-tool", "Bash", "--mock", "--run-dir", f.runRoot);
+  assert.equal(orphanTool.code, 2);
   const missing = await f.runCli("workflow", f.script, "--mock", "--run-dir", f.runRoot);
   assert.notEqual(missing.code, 0);
   assert.ok(missing.stderr.includes(f.script));
@@ -228,7 +232,12 @@ it("workflow JSON Schema rejects missing and invalid answers, tallies fields and
   assert.match(judgePrompt, /Other/);
   assert.ok(judgePrompt.includes(JSON.stringify(tally, null, 2)));
   assert.doesNotMatch(judgePrompt, /Unique invalid marker/);
-  assert.match(await readFile(join(dir, "judge.md"), "utf8"), /Disagreements\nFable said no/);
+  const judged = await readFile(join(dir, "judge.md"), "utf8");
+  assert.match(judged, /Disagreements\nFable said no/);
+  // The code-written list follows the judge's text and names who disagreed.
+  assert.ok(judged.includes(`## Disagreements from the code tally\n\n- recommendation: "yes" (3: ${opus}, ${neon}, ${carbon}) vs "no" (1: ${fable})`), judged);
+  assert.ok(judged.includes(`- ${astra} gave no valid answer`) && judged.includes(`- ${sol} gave no valid answer`));
+  assert.doesNotMatch(judged, /- reason:/);
 });
 
 it("workflow deny translation covers native host flags, isolated MCP config, and unsupported entries", () => {
@@ -239,10 +248,33 @@ it("workflow deny translation covers native host flags, isolated MCP config, and
   }
   const claude = planDeny("claude", ["Bash", "mcp__example__*"]);
   assert.ok(!("blocked" in claude));
-  assert.deepEqual(claudeSandboxArgs(claude.sandbox!), ["--disallowedTools", "Bash"]);
+  assert.deepEqual(claudeSandboxArgs(claude.sandbox!), ["--disallowedTools", "Bash,mcp__example"]);
   assert.ok(claude.args.includes("--strict-mcp-config"));
-  const codex = planDeny("codex", [PROBE_TOOL]);
-  assert.ok(!("blocked" in codex) && codex.args.includes("mcp_servers={}") && codex.args.includes("--ignore-user-config"));
+  const probe = planDeny("claude", [PROBE_TOOL]);
+  assert.ok(!("blocked" in probe));
+  assert.deepEqual(probe.sandbox?.disallowedTools, [PROBE_TOOL]);
+  const glob = planDeny("claude", ["mcp:example-*"]);
+  const server = planDeny("claude", ["mcp:example"]);
+  assert.ok(!("blocked" in glob) && !("blocked" in server));
+  assert.deepEqual(glob.sandbox, { disallowedTools: [] });
+  assert.deepEqual(server.sandbox, { disallowedTools: ["mcp__example"] });
+  assert.ok(!claude.args.some((arg) => /setting|config-dir|bare/.test(arg) && arg !== "--strict-mcp-config" && arg !== "--mcp-config"));
+  // Codex merges -c into its config, so each configured server is switched off
+  // by name: no user-config, rules, sandbox, web or shell flags.
+  const codexConfig = [
+    'model = "gpt-6.2-sol"',
+    "[mcp_servers.cbm]", 'url = "http://127.0.0.1:1/mcp"',
+    '[mcp_servers."oss-search"]', "enabled = true",
+    "[mcp_servers.cbm.env]", 'KEY = "x"',
+    'mcp_servers.dotted.command = "x"',
+  ].join("\n");
+  const codex = planDeny("codex", [PROBE_TOOL], { codexConfig });
+  assert.deepEqual(codex, { args: ["--skip-git-repo-check",
+    "-c", "mcp_servers.cbm.enabled=false", "-c", "mcp_servers.dotted.enabled=false", "-c", "mcp_servers.oss-search.enabled=false"], noMcp: true });
+  assert.deepEqual(planDeny("codex", [PROBE_TOOL]), { args: ["--skip-git-repo-check"], noMcp: true });
+  assert.deepEqual(codexMcpOverrides('mcp_servers = { cbm = { url = "x" } }'),
+    { blocked: "codex cannot enforce MCP deny entries: config.toml defines mcp_servers in a form ach cannot read" });
+  assert.ok("blocked" in planDeny("codex", ["mcp:x"], { codexConfig: '[mcp_servers."a.b"]' }));
   assert.deepEqual(planDeny("codex", ["Bash"]), { blocked: "codex cannot enforce deny entry 'Bash'" });
   const agy = planDeny("agy", [PROBE_TOOL]);
   assert.ok(!("blocked" in agy) && agy.isolatedConfig === "agy" && agy.args.includes("--settings"));
@@ -263,7 +295,7 @@ it("workflow deny smoke distinguishes refused, ran and fail-closed members, incl
   const smoke = { [opus]: { tool: "refused" }, [fable]: { tool: "ran" } };
   await f.setFixture({ smoke });
   const result = await f.start();
-  assert.equal(result.code, 1);
+  assert.equal(result.code, 5);
   assert.match(result.stdout, new RegExp(opus + "\\tpass\\t"));
   assert.match(result.stdout, new RegExp(fable + "\\tfail\\t"));
   assert.match(result.stdout, new RegExp(astra + "\\tblocked\\t"));
@@ -271,11 +303,39 @@ it("workflow deny smoke distinguishes refused, ran and fail-closed members, incl
   assert.equal(existsSync(join(result.dir, "step-1", answerFile(models[0]!) + ".transcript.jsonl")), false);
   await f.setFixture({ smoke: { ...smoke, [fable]: { tool: "absent" } } });
   assert.equal((await f.start()).code, 0);
-  assert.equal((await f.start(["--strict-deny"])).code, 1);
+  assert.equal((await f.start(["--strict-deny"])).code, 5);
   await f.setFixture({ smoke: { "*": { tool: "absent" } } });
   const standalone = await f.runCli("workflow", "--smoke-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
   assert.equal(standalone.code, 0, standalone.stderr);
   assert.equal(standalone.stdout.match(/\tpass\t/g)?.length, 6);
+  // A fixture can say a host cannot enforce the list; the CLI probe tool is selectable.
+  await f.setFixture({ smoke: { "*": { tool: "absent" }, [neon]: { tool: "blocked" } } });
+  const blocked = await f.runCli("workflow", "--smoke-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
+  assert.equal(blocked.code, 0, blocked.stderr);
+  assert.match(blocked.stdout, new RegExp(neon + "\\tblocked\\t.*cannot enforce"));
+  assert.equal(blocked.stdout.match(/\tpass\t/g)?.length, 5);
+  const bare = await f.runCli("workflow", "--smoke-deny", "--smoke-tool", "Read", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
+  assert.equal(bare.code, 0, bare.stderr);
+  assert.match(bare.stdout, new RegExp(astra + "\\tblocked\\t.*'Read'"));
+  assert.match(bare.stdout, new RegExp(opus + "\\tpass\\t"));
+  const strictBlocked = await f.runCli("workflow", "--smoke-deny", "--strict-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
+  assert.equal(strictBlocked.code, 5, strictBlocked.stdout);
+});
+
+it("workflow agy isolation links only the sign-in files and skips when the token is missing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ach-agy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const real = join(root, "real");
+  const scratch = join(root, "scratch");
+  await mkdir(join(real, ".gemini", "antigravity-cli"), { recursive: true });
+  await mkdir(join(real, ".gemini", "config"), { recursive: true });
+  await writeFile(join(real, ".gemini", "config", "mcp_config.json"), '{"mcpServers":{"toolbox":{}}}');
+  assert.throws(() => linkAgyAuth(scratch, real), AgyNotSignedIn);
+  for (const file of AGY_AUTH_FILES) await writeFile(join(real, file), "x");
+  linkAgyAuth(scratch, real);
+  for (const file of AGY_AUTH_FILES) assert.equal(readlinkSync(join(scratch, file)), join(real, file));
+  assert.equal(existsSync(join(scratch, ".gemini", "config", "mcp_config.json")), false);
+  assert.deepEqual((await readdir(join(scratch, ".gemini"))).sort(), ["antigravity-cli"]);
 });
 
 it("workflow smoke skips a provider auth failure without recording a probe verdict as pass", async (t) => {
@@ -337,12 +397,12 @@ it("workflow exits nonzero for no valid answers and for a failed judge, preservi
   await writeFile(f.script, simpleScript);
   await f.setFixture({ steps: { 1: { ...good, "*": { answer: "maybe" } } } });
   const noVotes = await f.start();
-  assert.equal(noVotes.code, 1);
+  assert.equal(noVotes.code, 3);
   assert.match(noVotes.stderr, /No valid panel answers/);
   assert.equal(noVotes.snap.steps[0]?.judge?.state, "skipped");
   await f.setFixture({ steps: { 1: { ...good, judge: { answer: "a partial answer", exit: "error" } } } });
   const judgeError = await f.start();
-  assert.equal(judgeError.code, 1);
+  assert.equal(judgeError.code, 4);
   assert.match(judgeError.stderr, /Judge error/);
   assert.equal(await readFile(join(judgeError.dir, "step-1", "judge.md"), "utf8"), "a partial answer");
 });
@@ -394,7 +454,7 @@ it("workflow docs, README link and generated config schema expose the workflow i
   assert.equal(out.code, 0, out.stderr);
   for (const key of ["panel", "judge", "wallMinutes", "effort", "runDir", "mock", "fixture"]) {
     assert.ok(JSON.parse(out.stdout).properties.workflow.properties[key]);
-    assert.ok(config.includes("\x60" + key + "\x60"), key);
+    assert.ok(config.includes("\x60workflow." + key + "\x60"), key);
   }
 });
 
@@ -415,5 +475,8 @@ it("workflow propose-attack-judge sends the code winner and every objection to t
     assert.ok(judgePrompt.includes(value), value);
   }
   assert.deepEqual(Object.keys(result.snap.steps[2]!.members), []);
-  assert.match(await readFile(join(finalStep, "judge.md"), "utf8"), /Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable and Neon proposed weekly/);
+  const final = await readFile(join(finalStep, "judge.md"), "utf8");
+  assert.match(final, /Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable and Neon proposed weekly/);
+  // The judge-only step lists the code tally of every earlier agent step.
+  assert.ok(final.includes(`- step 1 recommendation: "weekly" (5: ${astra}, ${sol}, ${opus}, ${fable}, ${neon}) vs "monthly" (1: ${carbon})`), final);
 });

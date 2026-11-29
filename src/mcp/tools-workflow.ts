@@ -9,6 +9,7 @@ const runInput = workflowConfigSchema.pick({ runDir: true, mock: true, fixture: 
   config: z.string().min(1).optional(),
   smokeDeny: z.boolean().optional(),
   strictDeny: z.boolean().optional(),
+  smokeTool: z.string().min(1).optional(),
 });
 const lookupInput = z.strictObject({
   id: z.string(),
@@ -22,8 +23,8 @@ export function registerWorkflowTools(server: McpServer, explicitConfig?: string
     description: "Start a trusted local JS or TS workflow in the background and return its ID and artifact directory.",
     inputSchema: z.toJSONSchema(runInput),
     async handler(args) {
-      const { script, config, smokeDeny, strictDeny, ...flags } = runInput.parse(args);
-      const run = await startWorkflow({ script, smokeDeny, strictDeny }, config ?? explicitConfig, flags, true, entrypoint);
+      const { script, config, smokeDeny, strictDeny, smokeTool, ...flags } = runInput.parse(args);
+      const run = await startWorkflow({ script, smokeDeny, strictDeny, ...(smokeTool ? { smokeTool } : {}) }, config ?? explicitConfig, flags, true, entrypoint);
       return { id: run.id, runDir: run.runDir };
     },
   });
