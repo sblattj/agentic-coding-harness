@@ -4,6 +4,13 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-11-29
+
+### Fixed
+
+- `ach workflow`: a JSON Schema answer with a sentence before or after its Markdown code fence is no longer marked invalid (Fixes #286). The parser tries the whole reply, then each fenced block in order, and takes the first one that parses and validates.
+- `ach workflow`: a standalone `judge()` step now sends the judge every earlier `agent()` step's valid answers and code tally, instead of its own empty panel (Fixes #287).
+
 ## [0.42.0] - 2026-11-29
 
 ### Added
