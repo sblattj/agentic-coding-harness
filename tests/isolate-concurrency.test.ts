@@ -11,9 +11,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { TSX_LOADER } from "./support/tsx-loader.ts";
 
 const ISOLATE = new URL("../src/core/isolate.ts", import.meta.url).href;
-const LOADER = import.meta.resolve("tsx");
 
 /** prepareIsolation (+ finishIsolation when cleanup) once all processes reach `startAt`. Prints OK or FAIL <reason>. */
 const WORKER = `
@@ -52,7 +52,7 @@ function freshRepo(): { repo: string; state: string } {
 
 function runOne(repo: string, state: string, runId: string, startAt: number, cleanup: boolean): Promise<string> {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, ["--import", LOADER, "--input-type=module", "-e", WORKER, repo, state, runId, String(startAt), cleanup ? "1" : "0"], {
+    const p = spawn(process.execPath, [...TSX_LOADER, ...(TSX_LOADER.length > 0 ? ["--input-type=module"] : []), "-e", WORKER, repo, state, runId, String(startAt), cleanup ? "1" : "0"], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
