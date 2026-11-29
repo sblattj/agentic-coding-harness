@@ -111,8 +111,13 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # macOS: `bun test --parallel` sometimes never delivers a child's exit or
+      # output (oven-sh/bun#49704, also #46326 and #41024), so a test that spawns
+      # a child can hang. Fixed in 1.4.6-canary.1; until a release has it, let a
+      # test retry twice there. A real failure still fails all three attempts.
+      # TODO: drop the retry once the pinned Bun is >= 1.4.6.
       - name: Test (Bun)
-        run: bun run test
+        run: bun run test ${{ runner.os == 'macOS' && '--retry=2' || '' }}
 
       - name: Build
         run: bun run build
