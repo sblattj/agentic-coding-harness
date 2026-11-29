@@ -352,7 +352,17 @@ describe("close", () => {
         /ECONNREFUSED/,
       );
     }
-    assert.ok(held.destroyed || held.readyState !== "open");
+    // close() destroyed the server side; the client sees it once its close
+    // event arrives, which on Linux under Bun can be a tick after the probes
+    // above, so wait for it (bounded) instead of checking the state at once.
+    const heldClosed = held.destroyed || held.closed
+      ? true
+      : await Promise.race([
+          new Promise<boolean>((r) => held.once("close", () => r(true))),
+          new Promise<boolean>((r) => setTimeout(() => r(false), 2_000).unref()),
+        ]);
+    held.destroy();
+    assert.ok(heldClosed, "the held keep-alive connection was closed by close()");
   });
 });
 

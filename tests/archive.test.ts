@@ -143,8 +143,10 @@ describe("ach archive: warehouse snapshot (#79)", () => {
       assert.equal(line!.sha256, sha256(src));
       const copy = path.join(wh, line!.archivePath);
       assert.equal(sha256(copy), line!.sha256, "archived bytes equal the source");
-      // utimes carries microseconds at best, so compare at ms resolution.
-      assert.equal(Math.floor(fs.statSync(copy).mtimeMs), Math.floor(fs.statSync(src).mtimeMs), "mtime preserved");
+      // utimes takes float seconds, so the copy can land just under the source's
+      // ms boundary (CI macOS, Node 22: ...358 vs ...359); allow 1 ms.
+      const drift = Math.abs(fs.statSync(copy).mtimeMs - fs.statSync(src).mtimeMs);
+      assert.ok(drift <= 1, `mtime preserved (drift ${drift} ms)`);
     }
     // runId links: the raw transcript + record belong to run-1; the native
     // claude session shares sessionId sess-live, so it is linked too.
