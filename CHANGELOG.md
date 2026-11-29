@@ -4,6 +4,25 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-11-28
+
+### Added
+
+- LLM judge (#50): `ach judge <run-id> --rubric rubric.md` and `ach run --judge rubric.md` grade a run against a markdown rubric. Each criterion is scored in [0,1] with partial credit, and the record gets a weighted `judge.score`. A malformed reply is retried up to `--judge-retries`, then recorded as status `error`, never a guessed number. The judge is its own metered run (`judgeRunId`). `outcome` blends the judge and checker scores with `--weight`, and `--threshold` sets pass/fail. **A failed checker always fails the run**: when `--verify` fails, `outcome.pass` is false with `failedBy: "verify"`, whatever the judge or blended score says, and the exit code is 1. The blend and threshold decide only among runs whose checker passed or that have none. See docs/JUDGE.md.
+- New mask sink `judge`, built-in default `all`: the transcript sent to the judge leaves the machine, like otel, langfuse and webhook. Opt out with `ach config --set mask.judge none` or `ach judge --mask none`.
+
+### Changed
+
+- Bun is the primary dev and test runtime (#272). `npm test` / `bun run test` run `bun test --parallel`, and `npm run test:node` runs the same file list under node:test. Node stays fully supported: the npm package's bin is still `#!/usr/bin/env node`, and npx and MCP configs that start `ach` with Node work without Bun installed.
+- Release binaries are compiled with Bun 1.4.3 (was 1.3.14, #275). CI runs the full suite on Bun 1.4.3 and on the latest Bun (ubuntu and macOS), next to the unchanged Node 22/24/26 matrix (ubuntu and macOS). The Bun legs run in parallel with the Node ones, each well under the 40-minute job timeout (the whole CI run took 24 minutes: under 10 per Bun job, up to 23 per Node job). On macOS the Bun legs retry a test twice, because `bun test --parallel` there sometimes never delivers a child process's exit (oven-sh/bun#49704, fixed in Bun 1.4.6-canary). A real failure still fails all three attempts, and the retry goes once a Bun release has the fix.
+- The test suites run in a throwaway HOME (`scripts/test-sandbox.mjs`, #274). A guard refuses any run outside that sandbox, so tests no longer write the real `~/.config/agentic-coding-harness` or leave empty `claude-runs` dirs in the real state dir.
+
+### Fixed
+
+- `--offline` now refuses DNS queries in every import form under Bun and in the standalone binary (#273): named, namespace and `dns/promises` imports, `Resolver` instances, and `Bun.dns`. Wrapped calls keep their receiver, so loopback Resolver queries still work. A test also checks that the shipped bundle reaches `node:net`/`tls`/`http(s)` only through each module's default export, since that is the only form the guard can see under Bun.
+- `ach report` shows trial-dir stamps as written (local wall time) instead of labelling them UTC.
+- Under Bun, a `$HOME` change at runtime is honored for the default state and config dirs (#272).
+
 ## [0.39.0] - 2026-11-27
 
 ### Added
