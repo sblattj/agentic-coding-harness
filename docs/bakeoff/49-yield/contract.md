@@ -89,7 +89,7 @@ Definitions, for a repo with default branch `D`:
 5.2 Reverted. A commit `C` in `A` is reverted when, for some `Y` in `L(C)` (or `Y = C` when `C` did not land), some `R` in `Q` with `R != Y` satisfies either:
   1. message: `R`'s full message (`%B`) contains `This reverts commit <full sha of Y>` (40 hex; short shas do not count), or
   2. inverse patch id: `pid(R) == inv(Y)`.
-  Also, when an attributed commit `R` of the run reverts (by 1 or 2) another attributed commit `C` of the same run, both `C` and `R` are reverted. A revert of a revert does not reinstate anything: once a commit has a revert, it stays reverted.
+  Also (in-run self-revert): when an attributed commit `R` of the run reverts another attributed commit `C` of the same run, by test 1 or 2 above applied to `C` itself, both `C` and `R` are reverted. Here `R` is drawn from `A`, reflog-only commits included; it does NOT have to be in `Q`. The first rule's "`R` in `Q`" limit does not apply to this clause. See Example B.5. A revert of a revert does not reinstate anything: once a commit has a revert, it stays reverted.
 
 5.3 Commit status, in precedence order: `reverted` (5.2) beats `landed` (5.1) beats `unlanded`. A commit that was merged and later reverted is `reverted`.
 
@@ -205,6 +205,7 @@ Repo `r` on `main` with a base commit at `S - 1 day`.
 2. Run 6 commits `h1` and `h2` on `main`; after the window only `h1` is reverted: `productive`, `landed = [h2]`, `reverted = [h1]`.
 3. Run 7's commits `k1`, `k2` are squash-merged as `q7`, and later `git revert q7` lands on `main`. The trailer names `q7`, not `k1`/`k2`, but `q7` is in `L(k1)` and `L(k2)`: `reverted`.
 4. Run 8 commits `m1` on `main`; later someone runs `git revert --no-commit m1 && git commit -m "undo"` (no trailer). `pid(undo) == inv(m1)`: `reverted`.
+5. In-run self-revert, reflog only. In run 9's window, on branch `feat`: commit `s1`, then `git revert --no-edit s1` makes `rs1`; then `git checkout main && git branch -D feat`. Neither commit is reachable from a ref, so neither is in `Q`, but both are attributed (found through the `HEAD` reflog). `rs1` reverts `s1` by test 1, so the self-revert clause applies: `reverted`, `reverted = [s1, rs1]`, `landed = []`.
 
 ### Example C: unknowns, edges, spend
 
