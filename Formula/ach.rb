@@ -6,8 +6,8 @@ class Ach < Formula
   # Bump both together at release time — see docs/PACKAGING.md ("Homebrew
   # formula: sha256 update procedure"). The version segment in the URL
   # does NOT track package.json automatically; update it by hand.
-  url "https://registry.npmjs.org/agentic-coding-harness/-/agentic-coding-harness-0.42.0.tgz"
-  sha256 "e00e62558b78aa8c442dab46a5239271c7153e8853de60956e026c883ce15714"
+  url "https://registry.npmjs.org/agentic-coding-harness/-/agentic-coding-harness-0.42.1.tgz"
+  sha256 "10e6cb4d36382c552b0d0138d1c6d86556aad7ec41326c5fa8188d02640368a2"
   license "MIT"
 
   depends_on "node"
