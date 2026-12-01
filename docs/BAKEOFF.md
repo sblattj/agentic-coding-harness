@@ -95,6 +95,7 @@ its exit code follows the cells only. Also listed in
 | `globalWatch` | Global dirs diffed around every cell, default `DEFAULT_GLOBAL_WATCH` (src/bakeoff/types.ts). |
 | `watch.ignore` | Globs (`~/...` or absolute) of global paths dropped before classifying, default `["~/.claude/skills/synced/**"]` (`DEFAULT_WATCH_IGNORE`). Matched with the blind-set glob rules (`globMatches`); `X/**` also covers `X` itself. Setting it replaces the default. |
 | `watch.strict` | `true`: every global change counts as contamination and `ignore` is not applied (the rule before classification). Default `false`. |
+| `sandbox` | Cell confinement (Cell sandbox, below): `"auto"` (default: `seatbelt` on macOS, `home` elsewhere), `"seatbelt"` (macOS only; anywhere else is a usage error), `"home"` (a per-cell HOME/XDG and nothing more) or `"off"` (the pre-0.43 behavior: builders get the real HOME; logged as a warning). |
 | `outDir` | Output dir (relative to the plan file). |
 
 Cell ids are `<method>:<builder>:run<N>` and run **run-major**: run 1 of every
@@ -107,7 +108,8 @@ combination once.
 <outDir>/
   mirror.git/            bakeoff-owned `git clone --mirror` of base.repo (later runs: fetch)
   versions.json          method id -> resolved version
-  version-home/          isolated HOME for versionCmd
+  version-home/          isolated HOME for versionCmd (confined like a cell, version-home.sb)
+  cache/                 uv / npm / bun download caches shared by every cell (the only writable dir outside a cell)
   ledger.jsonl           one row per finished cell (written after cell.json)
   progress.log           one line per event: ISO time, cell id, event (tail -f it)
   results.json           BakeoffResults (incl. reviewIncomplete) + a `review` record
@@ -118,8 +120,10 @@ combination once.
     repo/                the cell checkout (branch bakeoff/<cell dir>, no remote; branches and
                          tags past the base are deleted and the reflog expired, so no ref or
                          reflog entry names a later commit; refs at or before the base stay)
-    home/                isolated HOME for setup + init
+    home/                the cell HOME for setup, init AND the builder (home.attempt-<n>: an earlier attempt's)
+    tmp/                 the cell TMPDIR
     bin/                 first on the builder's PATH (shims)
+    sandbox/             profile.sb, launches.log, bin/ (agent CLI shims); never writable from inside
     prompt.txt           preamble + contract + the fixed footer
     attempt-<n>.log      clone / setup / init output of attempt n
     diff.patch           `git diff --cached --binary <base>` after `git add -A`
@@ -136,11 +140,14 @@ combination once.
    builder runs with bypassed permissions and real `gh` auth, so there is no
    push target), local `user.name bakeoff` / `user.email bakeoff@localhost`.
    `git rev-parse HEAD` must equal `base.sha` (recorded as `baseSha`).
-3. `base.setup`, then `method.init`, both via `/bin/sh -c` in the checkout with:
-   - `HOME=<cell>/home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`
-     under it (global installers land in the cell, not your home);
+3. `base.setup`, then `method.init`, both via `/bin/sh -c` in the checkout, inside
+   the cell sandbox, with:
+   - `HOME=<cell>/home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+     `XDG_STATE_HOME` under it, `TMPDIR=<cell>/tmp` (global installers land in
+     the cell, not your home);
    - `UV_CACHE_DIR`, `npm_config_cache` and `BUN_INSTALL_CACHE_DIR` pointing
-     at the REAL caches (no re-download per cell);
+     at `<outDir>/cache` (one download per run, shared by the cells; with
+     `sandbox: "off"`, the real caches);
    - `BAKEOFF_CELL_DIR` (the checkout), `BAKEOFF_CELL_HOME`, `BAKEOFF_CELL_BIN`,
      `BAKEOFF_BUILDER_AGENT` (claude, codex, ...), `BAKEOFF_PLAN_DIR` (the plan
      file's absolute dir: copy vendored files from there);
@@ -152,14 +159,81 @@ combination once.
    every cell.
 5. The builder launches through the ach Driver with `cwd` = the checkout,
    `timeoutMs` = `wallMinutes * 60000`, a 5000-turn cap (claude's default 250
-   would end long builds as `turn_limit`), the REAL HOME (logins), PATH with
-   `<cell>/bin` first, the `BAKEOFF_*` vars, and no permission prompts:
+   would end long builds as `turn_limit`), the cell HOME (logins are seeded
+   read-only, see Cell sandbox), PATH with the agent shims then `<cell>/bin`
+   first, the `BAKEOFF_*` vars, and no permission prompts:
    - claude: `--permission-mode bypassPermissions`,
      `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (subagents are awaited), and the
      default Claude config (`AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG=1`,
      since a per-run config dir cannot see a keychain login);
    - codex: `--dangerously-bypass-approvals-and-sandbox`.
 6. Contamination checks (below), the diff, tokens, then scoring.
+
+## Cell sandbox
+
+A method installer is third-party code, and so is whatever a builder runs. A
+per-cell `HOME` alone does not stop a write to an absolute path, a symlink out
+of the checkout or the passwd-database home (`getpwuid`, which Python's
+`Path.home()` falls back to and Node's `os.userInfo()` reads). Before 0.43 the
+builder also got the REAL HOME, so a method CLI the builder called could
+install itself into your `~/.claude`, `~/.codex`, `~/.agents` and `~/.kittify`.
+That happened (#296).
+
+With `sandbox: "seatbelt"` (the macOS default) every process a cell starts
+runs under `sandbox-exec` with a deny-by-default WRITE policy
+(`renderProfile`, src/bakeoff/sandbox.ts):
+
+- writes are allowed only under the cell dir, `<outDir>/cache` and a few
+  `/dev` nodes; `<cell>/sandbox` and `repo/.git/hooks` stay denied inside the
+  cell (no rewriting the policy or the shims, no hook that runs later outside);
+- reads are open (the builder still needs its toolchain and your logins);
+- unix sockets under your home, `/private/tmp/cc-socks`, tmux and the Docker
+  socket are denied (no driving another session or the container daemon);
+- the policy covers setup, init, the builder, the versionCmd, the harness's
+  own `git add` / diff and the acceptance and smoke commands.
+
+**How the builder gets in.** Adapters start an agent by its bare name. The
+cell puts shims for every agent CLI found on PATH (`claude`, `codex`, `agy`,
+`gemini`, `opencode`, `kiro-cli`, `prime-agent`, `copilot`, `cursor-agent`)
+first on the builder's PATH. A shim logs one line to `sandbox/launches.log`,
+drops the parent session's variables (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`,
+`TMUX`, `SSH_AUTH_SOCK`, `DOCKER_HOST`, `ANTHROPIC_API_KEY`, ...) and execs
+the real CLI under `sandbox-exec`. **Fail closed:** a builder whose launch did
+not go through its shim (for example an absolute `*_BIN` override) fails the
+cell with `sandbox: the builder did not start through the cell sandbox`, and
+a builder agent with no CLI on PATH is an infrastructure error.
+
+**Logins, read-only.**
+
+- claude: the OAuth access token is read from the keychain item
+  `Claude Code-credentials` (or `~/.claude/.credentials.json`) and passed as
+  `CLAUDE_CODE_OAUTH_TOKEN`; it is never written to disk. A token that expires
+  before the wall is noted in `sandbox.notes`.
+- codex: `auth.json` is copied into `<cell>/home/.codex` (mode 600) with the
+  refresh token blanked, so a refresh inside the cell can never rotate your
+  real login; the copy is deleted when the builder returns. A very long build
+  may outlive its access token.
+- agy: `<cell>/home/Library/Keychains` links to your keychains; the policy
+  keeps them read-only.
+
+**What the record shows.** `cell.json` carries `sandbox`: `mode`, `tag`,
+`profile`, `shims`, `launches` (shim starts), `violations` (denials reported by
+the kernel: process, operation, target, count) and `caught` (global agent dirs,
+such as `~/.claude/commands`, that an installer created inside the cell HOME,
+which is where they would have gone in your home). A cell with violations
+gets a warning and a `sandbox blocked N operation(s)` log line. Denials are BLOCKED every time
+but LOGGED only best effort: the kernel reports through the unified log, and
+some writers (seen: Homebrew Python and fnm Node) are blocked without a
+report. `caught` is the deterministic part.
+
+**Not covered.** Reads are open, so a builder can read anything you can.
+Network is open. AppleEvents (`osascript`) and the data-protection keychain
+(reached through `secd`) are other processes and are not confined. The
+judge runs unconfined (it gets a diff, not a checkout). Builders no longer
+see your global skills, commands and `CLAUDE.md`, which is the point: every
+cell starts equal. With `sandbox: "home"` (Linux and Windows) only the HOME,
+XDG and TMPDIR redirection applies; absolute paths and the passwd home are
+not confined there.
 
 ## Retry and resume
 
@@ -251,6 +325,9 @@ status is `timeout`. Background processes still alive when the shell exits are
 killed too. `passed` / `total` count the checks.
 
 ## Contamination
+
+The cell sandbox blocks writes outside the cell; these checks remain as the
+second line (and the only one with `sandbox: "home"` or `"off"`).
 
 - **Global installers.** Each `globalWatch` dir (with `~/` expanded) is
   snapshotted before the cell (before setup and init) and after the builder:

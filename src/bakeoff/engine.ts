@@ -19,6 +19,7 @@ import { globMatches } from "./blind.ts";
 import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
 import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
 import {
+  agentCommand,
   cellHomeEnv,
   confinedEnv,
   homeCatches,
@@ -27,7 +28,9 @@ import {
   renderProfile,
   resolveSandboxMode,
   SANDBOX_EXEC,
+  newSandboxTag,
   seedAuth,
+  unseedAuth,
   watchViolations,
   wrap,
   type CellSandbox,
@@ -977,6 +980,8 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   const catchWatch = [...new Set([...DEFAULT_GLOBAL_WATCH, ...(ctx.plan.globalWatch ?? [])])];
   let violationWatch: ViolationWatch | undefined;
   let sb: CellSandbox | undefined;
+  // One tag per cell (every attempt), so the one log watch sees every attempt's denials.
+  const sbTag = newSandboxTag();
 
   for (;;) {
     const n = attempts.length + 1;
@@ -1003,7 +1008,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       fs.mkdirSync(p.bin, { recursive: true });
       if (ctx.sandbox !== "off") {
         fs.mkdirSync(p.tmp, { recursive: true });
-        sb = prepareCellSandbox(ctx.sandbox, p, ctx.cacheDir);
+        sb = prepareCellSandbox(ctx.sandbox, p, ctx.cacheDir, { tag: sbTag });
         sbx.tag = sb.tag;
         if (sb.profile !== undefined) sbx.profile = sb.profile;
         sbx.shims = sb.shims;
@@ -1026,12 +1031,13 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
           break;
         }
       }
-      if (infraError === undefined && sb !== undefined && sb.shims[cell.builder.agent] === undefined) {
-        infraError = `sandbox: no '${cell.builder.agent}' on PATH to confine; the builder was not launched`;
+      if (infraError === undefined && sb !== undefined && sb.shims[agentCommand(cell.builder.agent)] === undefined) {
+        infraError = `sandbox: no '${agentCommand(cell.builder.agent)}' on PATH to confine (builder agent '${cell.builder.agent}'); the builder was not launched`;
       }
     } catch (e) {
       infraError = `checkout failed: ${e instanceof Error ? e.message : String(e)}`;
     }
+    if (infraError !== undefined && ctx.sandbox !== "off") unseedAuth(p.home);
     for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
     if (infraError !== undefined) {
       // Deterministic: no retry. A failed init may still have leaked into a global dir.
@@ -1063,13 +1069,14 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     launchedNow = true;
     rec = launched.rec;
     attempts.push(rec);
+    if (ctx.sandbox !== "off") unseedAuth(p.home);
     for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
     if (sb !== undefined) {
       const shimmed = launchCount(sb) - shimmed0;
       sbx.launches += shimmed;
       if (shimmed === 0 && rec.exitStatus !== "launch-error") {
         // Fail closed: a builder that did not start through the cell shim ran unconfined.
-        error = "sandbox: the builder did not start through the cell sandbox (no shim launch); its work is not trusted";
+        error = `sandbox: the builder did not start through the cell sandbox (no launch through the '${agentCommand(cell.builder.agent)}' shim; an absolute *_BIN override bypasses it); its work is not trusted`;
         outcome = "error";
         ctx.log(`[bakeoff] ${cell.cellId}: ${error}`);
         break;

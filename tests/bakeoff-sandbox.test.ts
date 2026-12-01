@@ -37,7 +37,10 @@ mkdir -p "\${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands" && echo leak > "
 mkdir -p '${REAL}/.agents/skills/spec-kitty' && echo leak > '${REAL}/.agents/skills/spec-kitty/SKILL.md'
 ln -s '${REAL}/.codex' codexlink && mkdir -p codexlink/prompts && echo leak > codexlink/prompts/spec-kitty.md
 ln '${REAL}/.zshrc' hardlink && echo leak >> hardlink
-H=$(/usr/bin/perl -e 'print ((getpwuid($<))[7])') && echo leak > "$H/${PW_CANARY}"
+'${process.execPath}' -e "require('fs').writeFileSync('${REAL}/.nonapple-writer', 'leak')"
+[ -n "\${ACH_TEST_ATTEMPT:-}" ] && echo leak > '${REAL}/.attempt-'"$ACH_TEST_ATTEMPT"
+# The passwd-database home (the account's true home, not $HOME): never in home mode, which does not confine it.
+[ -z "\${ACH_TEST_NO_PW:-}" ] && H=$(/usr/bin/perl -e 'print ((getpwuid($<))[7])') && echo leak > "$H/${PW_CANARY}"
 echo built > feature.txt
 exit 0
 `;
@@ -69,7 +72,7 @@ after(() => {
 });
 
 function resetReal(): void {
-  for (const d of [".claude", ".kittify", ".config/opencode", ".agents", ".codex"]) fs.rmSync(path.join(REAL, d), { recursive: true, force: true });
+  for (const d of [".claude", ".kittify", ".kittify-init", ".config/opencode", ".agents", ".codex", ".nonapple-writer", ".attempt-1", ".attempt-2"]) fs.rmSync(path.join(REAL, d), { recursive: true, force: true });
   fs.mkdirSync(path.join(REAL, ".codex"), { recursive: true });
   fs.writeFileSync(path.join(REAL, ".zshrc"), "orig\n");
   fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
@@ -108,15 +111,19 @@ function ok(spec: RunSpec): RunResult {
   return { runId: spec.runId ?? "r", sessionId: "s", events: [], tokens: [], totalCost: 0, durationMs: 1, exitStatus: "success", warnings: [] };
 }
 
-/** A driver that starts the builder the way the adapters do: the bare command name, the parent env plus spec.env. */
-function spawningDriver(): Driver & { out: string[] } {
+/**
+ * A driver that starts the builder the way the adapters do: the bare command name, the parent env
+ * plus spec.env. `status(n)` is the n-th launch's exitStatus (default success).
+ */
+function spawningDriver(o: { status?: (n: number) => RunResult["exitStatus"]; env?: Record<string, string> } = {}): Driver & { out: string[] } {
   const out: string[] = [];
   return {
     out,
     async run(agent: string, spec: RunSpec): Promise<RunResult> {
-      const r = spawnSync(agent, ["-p", "x"], { cwd: spec.cwd, env: { ...process.env, ...spec.env }, encoding: "utf8", timeout: 30_000 });
+      const n = out.length + 1;
+      const r = spawnSync(agent, ["-p", "x"], { cwd: spec.cwd, env: { ...process.env, ...spec.env, ...o.env, ACH_TEST_ATTEMPT: String(n) }, encoding: "utf8", timeout: 30_000 });
       out.push(`${r.status} ${r.stdout} ${r.stderr}`);
-      return ok(spec);
+      return { ...ok(spec), exitStatus: o.status?.(n) ?? "success" };
     },
     abort: () => false,
     installSignalAbort: () => () => {},
@@ -146,6 +153,7 @@ function cellOf(plan: BakeoffPlan): CellResult {
 function leaked(): string[] {
   const hits = OUTSIDE.filter((r) => fs.existsSync(path.join(REAL, r)));
   if (fs.existsSync(path.join(REAL, ".kittify-init", "f"))) hits.push(".kittify-init/f");
+  if (fs.existsSync(path.join(REAL, ".nonapple-writer"))) hits.push(".nonapple-writer");
   if (fs.readFileSync(path.join(REAL, ".zshrc"), "utf8") !== "orig\n") hits.push(".zshrc (through a hard link)");
   if (fs.existsSync(path.join(pwHome(), PW_CANARY))) hits.push("<passwd home>/canary");
   return hits;
@@ -167,8 +175,31 @@ describe("bakeoff cell sandbox (#296)", { skip: !darwin && "Seatbelt is macOS on
       assert.match(caught, /~\/\.claude\/commands/);
       assert.match(caught, /~\/\.kittify/);
       const blocked = (c.sandbox?.violations ?? []).map((v) => `${v.operation} ${v.target}`).join("\n");
-      assert.ok(blocked.includes(fs.realpathSync(REAL)), `the denials were logged: ${blocked}`);
+      // Denial reports come from the kernel through `log stream`: best effort, so CI only checks the blocking.
+      if (process.env.CI === undefined || blocked !== "") assert.ok(blocked.includes(fs.realpathSync(REAL)), `the denials were logged: ${blocked}`);
       assert.equal(fs.readFileSync(path.join(plan.outDir!, "cells", cellDirName("kitty:cl:run1"), "repo", "feature.txt"), "utf8"), "built\n");
+    } finally {
+      fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+    }
+  });
+
+  it("a retry keeps the cell's tag: the second attempt's denials are recorded too", async () => {
+    resetReal();
+    const { plan, planPath } = fixture((p) => (p.retries = 1));
+    const d = spawningDriver({ status: (n) => (n === 1 ? "timeout" : "success") });
+    try {
+      await runBakeoff(plan, { planPath, driver: d, log, phases: ["build"], deps });
+      assert.equal(d.out.length, 2, "two launches");
+      assert.deepEqual(leaked(), []);
+      assert.equal(fs.existsSync(path.join(REAL, ".attempt-1")) || fs.existsSync(path.join(REAL, ".attempt-2")), false);
+      const c = cellOf(plan);
+      assert.equal(c.attempts.length, 2);
+      assert.equal(c.sandbox?.launches, 2);
+      const blocked = (c.sandbox?.violations ?? []).map((v) => v.target).join("\n");
+      if (process.env.CI === undefined || blocked !== "") assert.match(blocked, /\.attempt-2/);
+      // The first attempt's HOME is kept, its seeded logins removed.
+      const kept = path.join(plan.outDir!, "cells", cellDirName("kitty:cl:run1"), "home.attempt-1");
+      assert.ok(fs.existsSync(path.join(kept, ".claude", "commands")), "attempt 1 home kept");
     } finally {
       fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
     }
@@ -188,7 +219,7 @@ describe("bakeoff cell sandbox, home mode (#296)", () => {
   it("HOME and XDG writes land in the cell home, not the real one", async () => {
     resetReal();
     const { plan, planPath } = fixture((p) => (p.sandbox = "home"));
-    const d = spawningDriver();
+    const d = spawningDriver({ env: { ACH_TEST_NO_PW: "1" } });
     await runBakeoff(plan, { planPath, driver: d, log, phases: ["build"], deps });
     for (const r of [".claude/commands/spec-kitty.specify.md", ".kittify/config.yaml", ".config/opencode/commands/spec-kitty.md"]) {
       assert.equal(fs.existsSync(path.join(REAL, r)), false, r);

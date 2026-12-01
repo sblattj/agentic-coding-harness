@@ -40,8 +40,31 @@ export type SandboxMode = "seatbelt" | "home" | "off";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
+/** ach agent id -> the CLI its adapter starts (src/core/driver.ts defaultAdapters, each adapter's `command ??` default). */
+export const AGENT_COMMANDS: Readonly<Record<string, string>> = {
+  claude: "claude",
+  codex: "codex",
+  agy: "agy",
+  gemini: "gemini",
+  opencode: "opencode",
+  kiro: "kiro-cli",
+  prime: "prime-agent",
+  copilot: "copilot",
+  cursor: "cursor-agent",
+};
+
+/** The CLI a builder agent starts. */
+export function agentCommand(agent: string): string {
+  return AGENT_COMMANDS[agent] ?? agent;
+}
+
 /** Agent CLIs a cell shims (when found on PATH): the builder must start through one. */
-export const SHIMMED_COMMANDS = ["claude", "codex", "agy", "gemini", "opencode", "kiro-cli", "cursor-agent", "qwen", "goose", "aider", "amp", "crush"];
+export const SHIMMED_COMMANDS = [...new Set(Object.values(AGENT_COMMANDS))];
+
+/** A fresh per-cell tag: every deny message of the cell's policy ends with it. */
+export function newSandboxTag(): string {
+  return `ACHBK_${randomBytes(6).toString("hex")}`;
+}
 
 /** Host env that must not reach a cell: parent agent-session handles, tmux, agent sockets. */
 const SCRUB_EXACT = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "TMUX", "TMUX_PANE", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST", "ANTHROPIC_API_KEY"];
@@ -171,14 +194,14 @@ function shimText(name: string, realBin: string, sb: { tag: string; launchLog: s
  * Create <cell>/sandbox (profile, shims, launch log). Called once per attempt,
  * after the cell's home and bin are recreated. Returns the sandbox handle.
  */
-export function prepareCellSandbox(mode: SandboxMode, p: { dir: string; bin: string }, cacheDir: string, opts: { pathVar?: string; realHome?: string; env?: NodeJS.ProcessEnv } = {}): CellSandbox {
+export function prepareCellSandbox(mode: SandboxMode, p: { dir: string; bin: string }, cacheDir: string, opts: { tag?: string; pathVar?: string; realHome?: string; env?: NodeJS.ProcessEnv } = {}): CellSandbox {
   const dir = path.join(p.dir, "sandbox");
   fs.rmSync(dir, { recursive: true, force: true });
   const binDir = path.join(dir, "bin");
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
   for (const c of ["uv", "npm", "bun"]) fs.mkdirSync(path.join(cacheDir, c), { recursive: true });
-  const tag = `ACHBK_${randomBytes(6).toString("hex")}`;
+  const tag = opts.tag ?? newSandboxTag();
   const launchLog = path.join(dir, "launches.log");
   fs.writeFileSync(launchLog, "");
   let profile: string | undefined;
@@ -320,6 +343,11 @@ export function seedAuth(agent: string, mode: SandboxMode, home: string, o: { re
     }
   }
   return out;
+}
+
+/** Remove the seeded login copies from a cell HOME once the builder is done (the claude token never touched disk). */
+export function unseedAuth(home: string): void {
+  fs.rmSync(path.join(home, ".codex", "auth.json"), { force: true });
 }
 
 // ------------------------------------------------------------------ violations
