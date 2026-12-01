@@ -976,7 +976,14 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   // Cell sandbox (#296): the denials this cell's policy reports, launches through its shims, what its HOME caught.
   const sbx: CellSandboxRecord = { mode: ctx.sandbox, launches: prior?.sandbox?.launches ?? 0, violations: [...(prior?.sandbox?.violations ?? [])], caught: [...(prior?.sandbox?.caught ?? [])] };
   const sbxNotes = new Set<string>(prior?.sandbox?.notes ?? []);
-  const caughtSet = new Set<string>(sbx.caught);
+  // dir -> the largest entry count seen (after init, after each attempt)
+  const caughtMax = new Map<string, number>();
+  const addCaught = (entry: string): void => {
+    const m = /^(.*) \((\d+)\)$/.exec(entry);
+    const [k, n] = m === null ? [entry, 0] : [m[1]!, Number(m[2])];
+    caughtMax.set(k, Math.max(caughtMax.get(k) ?? 0, n));
+  };
+  for (const c of sbx.caught) addCaught(c);
   const catchWatch = [...new Set([...DEFAULT_GLOBAL_WATCH, ...(ctx.plan.globalWatch ?? [])])];
   let violationWatch: ViolationWatch | undefined;
   let sb: CellSandbox | undefined;
@@ -1038,7 +1045,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       infraError = `checkout failed: ${e instanceof Error ? e.message : String(e)}`;
     }
     if (infraError !== undefined && ctx.sandbox !== "off") unseedAuth(p.home);
-    for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
+    for (const c of homeCatches(p.home, catchWatch)) addCaught(c);
     if (infraError !== undefined) {
       // Deterministic: no retry. A failed init may still have leaked into a global dir.
       addGlobal(diffGlobal(before, snapshotGlobal(watch)));
@@ -1070,7 +1077,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     rec = launched.rec;
     attempts.push(rec);
     if (ctx.sandbox !== "off") unseedAuth(p.home);
-    for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
+    for (const c of homeCatches(p.home, catchWatch)) addCaught(c);
     if (sb !== undefined) {
       const shimmed = launchCount(sb) - shimmed0;
       sbx.launches += shimmed;
@@ -1132,7 +1139,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), unrelated: [...unrelated].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
   };
   if (violationWatch !== undefined) mergeViolations(sbx.violations, await violationWatch.stop());
-  sbx.caught = [...caughtSet].sort();
+  sbx.caught = [...caughtMax].sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} (${n})`);
   if (sbxNotes.size > 0) sbx.notes = [...sbxNotes];
   result.sandbox = sbx;
   if (sbx.violations.length > 0) {

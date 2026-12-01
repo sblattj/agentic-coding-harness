@@ -227,6 +227,8 @@ describe("bakeoff cell sandbox, home mode (#296)", () => {
     const c = cellOf(plan);
     assert.equal(c.sandbox?.mode, "home");
     assert.match((c.sandbox?.caught ?? []).join(" "), /~\/\.claude\/commands/);
+    const keys = (c.sandbox?.caught ?? []).map((e) => e.replace(/ \(\d+\)$/, ""));
+    assert.equal(new Set(keys).size, keys.length, `one caught entry per dir: ${keys.join(", ")}`);
     // home mode does not stop absolute paths: clean what the fake installer wrote.
     resetReal();
   });
