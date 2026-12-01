@@ -159,6 +159,8 @@ export interface JudgeAttempt {
   error?: string;
   tokens?: TokenMeasure;
   recordTokens?: AttemptRecord["recordTokens"];
+  /** The judge's sandbox (#298): its own HOME beside work-<letter>, its shim launches, the denials and what its HOME caught. */
+  sandbox?: CellSandboxRecord;
 }
 
 /** results.json: BakeoffResults (frozen) plus the review phase's own record. */
@@ -1338,6 +1340,74 @@ function judgeOk(j: JudgeAttempt | undefined): boolean {
   return j !== undefined && j.exitStatus === "success" && j.providerLimit !== true;
 }
 
+interface JudgeSandbox {
+  sb: CellSandbox;
+  home: string;
+  /** Spec env: the judge HOME / XDG / TMPDIR / CODEX_HOME, its seeded login, its shim first on PATH. */
+  env: Record<string, string>;
+  /** Set when the judge cannot be confined: it is not launched. */
+  error?: string;
+  homeBefore: string[];
+  watch?: ViolationWatch;
+  notes: string[];
+}
+
+/**
+ * The judge's cell (#298), the same confinement as a builder's: `<blind>/judge-<letter>/` holds its throwaway
+ * HOME, TMPDIR, cache and sandbox dir (beside the work dir, so the judge's cwd holds only what it reviews).
+ * The policy allows writes below that dir and the work dir only; the seeded login copy stays write-denied.
+ * undefined when the plan turned the sandbox off (the judge gets the real HOME, as before 0.44).
+ */
+async function prepareJudgeSandbox(ctx: Ctx, judge: JudgeSpec, dir: string, work: string, wallMs: number): Promise<JudgeSandbox | undefined> {
+  if (ctx.sandbox === "off") return undefined;
+  fs.rmSync(dir, { recursive: true, force: true });
+  const p = { dir, home: path.join(dir, "home"), bin: path.join(dir, "bin"), tmp: path.join(dir, "tmp"), cache: path.join(dir, "cache") };
+  for (const d of [p.home, p.bin, p.tmp, p.cache]) fs.mkdirSync(d, { recursive: true });
+  const loginCopy = path.join(p.home, ".codex", "auth.json");
+  const sb = prepareCellSandbox(ctx.sandbox, p, p.cache, { writeDirs: [work], readOnly: [loginCopy] });
+  const watch = sb.mode === "seatbelt" ? await watchViolations(sb.tag, path.join(dir, "sandbox-violations.ndjson")) : undefined;
+  const seeded = seedAuth(judge.agent, ctx.sandbox, p.home, { wallMs });
+  const out: JudgeSandbox = {
+    sb,
+    home: p.home,
+    env: { ...cellHomeEnv(p.home, p.tmp, p.cache), ...seeded.env, PATH: `${sb.binDir}${path.delimiter}${process.env.PATH ?? ""}` },
+    homeBefore: fs.readdirSync(p.home),
+    ...(watch !== undefined ? { watch } : {}),
+    notes: seeded.notes,
+  };
+  if (sb.shims[agentCommand(judge.agent)] === undefined) out.error = `sandbox: no '${agentCommand(judge.agent)}' on PATH to confine (judge agent '${judge.agent}'); the judge was not launched`;
+  return out;
+}
+
+/** After a judge attempt: drop the login copy, collect the denials and the HOME catches, fail closed on an unshimmed launch. */
+async function finishJudgeSandbox(ctx: Ctx, js: JudgeSandbox, rec: AttemptRecord, letter: string): Promise<{ record: CellSandboxRecord; failClosed?: string }> {
+  unseedAuth(js.home);
+  const launches = launchCount(js.sb);
+  const violations: Violation[] = [];
+  if (js.watch !== undefined) mergeViolations(violations, await js.watch.stop());
+  const watch = [...new Set([...DEFAULT_GLOBAL_WATCH, ...(ctx.plan.globalWatch ?? [])])];
+  const record: CellSandboxRecord = {
+    mode: js.sb.mode,
+    tag: js.sb.tag,
+    ...(js.sb.profile !== undefined ? { profile: js.sb.profile } : {}),
+    shims: js.sb.shims,
+    launches,
+    violations,
+    caught: homeCatches(js.home, watch, { before: js.homeBefore }),
+    ...(js.notes.length > 0 ? { notes: js.notes } : {}),
+  };
+  if (violations.length > 0) {
+    const n = violations.reduce((a, v) => a + v.count, 0);
+    ctx.log(`[bakeoff] judge ${letter}: sandbox blocked ${n} operation(s): ${violations.slice(0, 5).map((v) => `${v.process} ${v.operation} ${v.target}`).join("; ")}`);
+  }
+  if (js.error === undefined && launches === 0 && rec.exitStatus !== "launch-error") {
+    const failClosed = `sandbox: the judge did not start through the judge sandbox (no launch through the '${Object.keys(js.sb.shims).join("/")}' shim); its findings are not trusted`;
+    ctx.log(`[bakeoff] judge ${letter}: ${failClosed}`);
+    return { record, failClosed };
+  }
+  return { record };
+}
+
 async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<BakeoffResultsFile> {
   const blind = ctx.deps.blind ?? (await loadBlind());
   const eligible = results.cells.filter((c) => c.diffPath !== undefined && (c.outcome === "done" || c.outcome === "timeout") && fs.existsSync(c.diffPath) && fs.statSync(c.diffPath).size > 0);
@@ -1352,7 +1422,7 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
   } else {
     // Cell set changed (or first review): new letters, so no old judge result applies.
     for (const name of fs.readdirSync(blindDir)) {
-      if (name.startsWith("work-") || name.endsWith(".diff")) fs.rmSync(path.join(blindDir, name), { recursive: true, force: true });
+      if (name.startsWith("work-") || name.startsWith("judge-") || name.endsWith(".diff")) fs.rmSync(path.join(blindDir, name), { recursive: true, force: true });
     }
     set = blind.buildBlindSet({ cells: eligible, methods: ctx.plan.methods, dir: blindDir });
   }
@@ -1374,7 +1444,8 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
     const prev = earlier[earlier.length - 1];
     judges.push(...earlier);
     let final: JudgeAttempt;
-    if (judgeOk(prev) && fs.existsSync(outFile)) {
+    // A row judged without the sandbox (an out dir from before 0.44) is not reused while the sandbox is on (#298).
+    if (judgeOk(prev) && fs.existsSync(outFile) && (ctx.sandbox === "off" || prev!.sandbox !== undefined)) {
       final = prev!;
       progress(ctx, `judge:${letter}`, "skipped (ok in the previous review)");
     } else if (overBudget(ctx)) {
@@ -1384,13 +1455,15 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
     } else {
       let retriesUsed = 0;
       for (let attempt = earlier.length + 1; ; attempt++) {
-        // Fresh dir per attempt: the judge appends, so a partial file from a failed try would double-count.
+        // Fresh dirs per attempt: the judge appends, so a partial file from a failed try would double-count.
         fs.rmSync(work, { recursive: true, force: true });
+        fs.rmSync(path.join(blindDir, `judge-${letter}`), { recursive: true, force: true });
         fs.mkdirSync(work, { recursive: true });
         const diffFile = path.join(work, path.basename(set.files[letter]!));
         fs.copyFileSync(set.files[letter]!, diffFile);
         const contractFile = path.join(work, `contract${path.extname(ctx.plan.contract.promptFile) || ".md"}`);
         fs.copyFileSync(ctx.plan.contract.promptFile, contractFile);
+        const js = await prepareJudgeSandbox(ctx, judge, path.join(blindDir, `judge-${letter}`), work, wallMs);
         const spec: RunSpec = {
           prompt: blind.judgePrompt({ letter, diffFile, contractFile, outFile }),
           cwd: work,
@@ -1398,13 +1471,23 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
           ...(judge.model !== undefined ? { model: judge.model } : {}),
           ...(judge.effort !== undefined ? { effort: judge.effort } : {}),
           extraArgs: shape.extraArgs,
-          env: shape.env,
+          env: { ...shape.env, ...(js?.env ?? {}) },
           timeoutMs: wallMs,
           budget: { wallMs, maxTurns: BUILD_MAX_TURNS },
           ...(shape.sandbox !== undefined ? { sandbox: shape.sandbox } : {}),
         };
         progress(ctx, `judge:${letter}`, `attempt ${attempt} start`);
-        const { rec } = await launch(ctx, judge.agent, spec, attempt);
+        const { rec } =
+          js?.error !== undefined
+            ? { rec: { attempt, exitStatus: "error", startedAt: Date.now(), endedAt: Date.now(), wallMs: 0, timedOut: false, providerLimit: false, error: js.error } satisfies AttemptRecord }
+            : await launch(ctx, judge.agent, spec, attempt, js?.home);
+        const sbxRec = js !== undefined ? await finishJudgeSandbox(ctx, js, rec, letter) : undefined;
+        if (sbxRec?.failClosed !== undefined) {
+          // Its findings came from an unconfined process: not trusted, not kept.
+          rec.error = sbxRec.failClosed;
+          rec.exitStatus = "error";
+          fs.rmSync(outFile, { force: true });
+        }
         const row: JudgeAttempt = {
           letter,
           attempt,
@@ -1419,6 +1502,7 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
           ...(rec.error !== undefined ? { error: rec.error } : {}),
           ...(rec.tokens !== undefined ? { tokens: rec.tokens } : {}),
           ...(rec.recordTokens !== undefined ? { recordTokens: rec.recordTokens } : {}),
+          ...(sbxRec !== undefined ? { sandbox: sbxRec.record } : {}),
         };
         judges.push(row);
         final = row;
@@ -1471,7 +1555,7 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
   if (ctx0Sandbox === "seatbelt" && (process.platform !== "darwin" || !fs.existsSync(SANDBOX_EXEC))) {
     throw new HarnessError(`bakeoff: sandbox "seatbelt" needs macOS ${SANDBOX_EXEC}; use "home" (cell HOME only) on this platform`, "USAGE", 2);
   }
-  opts.log(`[bakeoff] cell sandbox: ${ctx0Sandbox}${ctx0Sandbox === "off" ? " (builders get the real HOME: method installers can write your global agent dirs)" : ""}`);
+  opts.log(`[bakeoff] cell sandbox: ${ctx0Sandbox}${ctx0Sandbox === "off" ? " (builders and judges get the real HOME: method installers can write your global agent dirs, judges see your global skills)" : ""}`);
 
   if (opts.dryRun === true) {
     const entries: DryRunEntry[] = selected.map((c) => {

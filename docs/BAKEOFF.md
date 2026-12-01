@@ -114,7 +114,8 @@ combination once.
   progress.log           one line per event: ISO time, cell id, event (tail -f it)
   results.json           BakeoffResults (incl. reviewIncomplete) + a `review` record
   blind/                 blind diffs (A.diff, ...), .key.json (letter -> cell id, mode 0600),
-                         work-<letter>/ judge dirs (diff, contract, findings.jsonl)
+                         work-<letter>/ judge dirs (diff, contract, findings.jsonl), and
+                         judge-<letter>/ the judge's sandbox (home, tmp, cache, sandbox/; see Cell sandbox)
   page.html              the self-contained page
   cells/<method>_<builder>_run<N>/
     repo/                the cell checkout (branch bakeoff/<cell dir>, no remote; branches and
@@ -228,12 +229,37 @@ report. `caught` is the deterministic part.
 
 **Not covered.** Reads are open, so a builder can read anything you can.
 Network is open. AppleEvents (`osascript`) and the data-protection keychain
-(reached through `secd`) are other processes and are not confined. The
-judge runs unconfined (it gets a diff, not a checkout). Builders no longer
-see your global skills, commands and `CLAUDE.md`, which is the point: every
-cell starts equal. With `sandbox: "home"` (Linux and Windows) only the HOME,
+(reached through `secd`) are other processes and are not confined. Builders
+and judges no longer see your global skills, commands and `CLAUDE.md`, which
+is the point: every cell starts equal and every review is graded the same. With `sandbox: "home"` (Linux and Windows) only the HOME,
 XDG and TMPDIR redirection applies; absolute paths and the passwd home are
 not confined there.
+
+**Judges get the same sandbox (#298).** Before 0.44 the blind-review judges
+ran under your real HOME: they saw your global skills (a review confound) and
+nothing stopped or logged their writes. Now each judge attempt gets its own
+cell at `blind/judge-<letter>/`, beside its work dir so the judge's cwd still
+holds only the diff and the contract:
+
+- a throwaway HOME / XDG / TMPDIR / CODEX_HOME / package cache there, holding
+  only the login its agent needs, seeded by read as for a builder; the codex
+  `auth.json` copy is also write-denied by the policy and deleted afterwards;
+  `CLAUDE_CONFIG_DIR` is dropped (it would point claude at your real config);
+- the judge CLI starts through the cell shim, under a policy that allows
+  writes only below `judge-<letter>/` and `work-<letter>/`; a judge that did
+  not start through its shim fails closed (`sandbox: the judge did not start
+  through the judge sandbox`), its findings are deleted and its letter goes in
+  `reviewIncomplete`; a judge agent with no CLI on PATH is not launched;
+- `results.json` `review.judges[].sandbox` records it like a cell:
+  `violations` (absolute-path writes the kernel denied; best effort) and
+  `caught` (the watched agent dirs and every new top-level entry the judge
+  wrote in its HOME, such as `~/.claude.json`, which is where those writes
+  would have gone in your home). Denials also get a `judge <letter>: sandbox
+  blocked N operation(s)` log line.
+
+`sandbox: "off"` keeps the old behavior for judges too. On resume, a letter
+whose last `success` row has no `sandbox` record (judged unconfined, before
+0.44) is judged again.
 
 ## Retry and resume
 

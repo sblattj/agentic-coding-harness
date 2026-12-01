@@ -67,7 +67,7 @@ export function newSandboxTag(): string {
 }
 
 /** Host env that must not reach a cell: parent agent-session handles, tmux, agent sockets. */
-const SCRUB_EXACT = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "TMUX", "TMUX_PANE", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST", "ANTHROPIC_API_KEY"];
+const SCRUB_EXACT = ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_PID", "CLAUDE_EFFORT", "TMUX", "TMUX_PANE", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST", "ANTHROPIC_API_KEY"];
 const SCRUB_PATTERN = /^(CLAUDE_CODE_(SESSION_ID|SESSION_ATTENDED|MESSAGING_\w+|CHILD_\w+|ENTRYPOINT|EXECPATH|SSE_PORT)|FLEET_\w+|ACH_BAKEOFF_SANDBOX)$/;
 
 export function scrubNames(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -104,6 +104,18 @@ export interface ProfileInput {
   realHome: string;
   /** Unique per cell; ends every deny message so `log stream` can match it. */
   tag: string;
+  /** More dirs (outside the cell) whose subtree is writable: a judge's work dir (#298). */
+  writeDirs?: readonly string[];
+  /** Paths inside the cell that stay write-denied: a judge's seeded login copy (#298). */
+  readOnly?: readonly string[];
+}
+
+/** realpath of an existing path, else of its nearest existing parent plus the rest. */
+function realish(p: string): string {
+  const abs = path.resolve(p);
+  if (fs.existsSync(abs)) return real(abs);
+  const parent = path.dirname(abs);
+  return parent === abs ? abs : path.join(realish(parent), path.basename(abs));
 }
 
 /**
@@ -123,11 +135,13 @@ export function renderProfile(i: ProfileInput): string {
     "(allow file-write*",
     `  (subpath ${q(cell)})`,
     `  (subpath ${q(cache)})`,
+    ...(i.writeDirs ?? []).map((d) => `  (subpath ${q(real(d))})`),
     '  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (literal "/dev/tty") (literal "/dev/ptmx")',
     '  (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))',
     "(deny file-write*",
     `  (subpath ${q(path.join(cell, "sandbox"))})`,
     `  (subpath ${q(path.join(cell, "repo", ".git", "hooks"))})`,
+    ...(i.readOnly ?? []).map((f) => `  (literal ${q(realish(f))})`),
     `  ${msg})`,
     "(deny network-outbound",
     `  (remote unix-socket (subpath ${q(home)}))`,
@@ -194,7 +208,12 @@ function shimText(name: string, realBin: string, sb: { tag: string; launchLog: s
  * Create <cell>/sandbox (profile, shims, launch log). Called once per attempt,
  * after the cell's home and bin are recreated. Returns the sandbox handle.
  */
-export function prepareCellSandbox(mode: SandboxMode, p: { dir: string; bin: string }, cacheDir: string, opts: { tag?: string; pathVar?: string; realHome?: string; env?: NodeJS.ProcessEnv } = {}): CellSandbox {
+export function prepareCellSandbox(
+  mode: SandboxMode,
+  p: { dir: string; bin: string },
+  cacheDir: string,
+  opts: { tag?: string; pathVar?: string; realHome?: string; env?: NodeJS.ProcessEnv; writeDirs?: readonly string[]; readOnly?: readonly string[] } = {},
+): CellSandbox {
   const dir = path.join(p.dir, "sandbox");
   fs.rmSync(dir, { recursive: true, force: true });
   const binDir = path.join(dir, "bin");
@@ -207,7 +226,17 @@ export function prepareCellSandbox(mode: SandboxMode, p: { dir: string; bin: str
   let profile: string | undefined;
   if (mode === "seatbelt") {
     profile = path.join(real(dir), "profile.sb");
-    fs.writeFileSync(profile, renderProfile({ cellDir: p.dir, cacheDir, realHome: opts.realHome ?? os.homedir(), tag }));
+    fs.writeFileSync(
+      profile,
+      renderProfile({
+        cellDir: p.dir,
+        cacheDir,
+        realHome: opts.realHome ?? os.homedir(),
+        tag,
+        ...(opts.writeDirs !== undefined ? { writeDirs: opts.writeDirs } : {}),
+        ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}),
+      }),
+    );
   }
   const shims: Record<string, string> = {};
   if (mode !== "off") {
@@ -433,7 +462,7 @@ export async function watchViolations(tag: string, file: string, o: { readyMs?: 
  * installer filled inside the cell. Each one is a write that, without the cell
  * HOME, would have landed in the real HOME.
  */
-export function homeCatches(home: string, watch: readonly string[]): string[] {
+export function homeCatches(home: string, watch: readonly string[], top?: { before: readonly string[] }): string[] {
   const out: string[] = [];
   for (const w of watch) {
     if (!w.startsWith("~/")) continue;
@@ -445,6 +474,17 @@ export function homeCatches(home: string, watch: readonly string[]): string[] {
       continue;
     }
     if (n > 0) out.push(`${w} (${n})`);
+  }
+  if (top !== undefined) {
+    // A write to ~ itself (a dotfile, a new dir) is in no watch dir: list each new top-level entry.
+    const had = new Set(top.before);
+    let now: string[] = [];
+    try {
+      now = fs.readdirSync(home);
+    } catch {
+      /* no home */
+    }
+    for (const name of now.sort()) if (!had.has(name)) out.push(`~/${name}`);
   }
   return out;
 }

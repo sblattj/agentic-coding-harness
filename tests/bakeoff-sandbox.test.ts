@@ -16,6 +16,7 @@ import { after, before, describe, it } from "node:test";
 import { runBakeoff, type EngineDeps } from "../src/bakeoff/engine.ts";
 import { cellDirName, loadPlan } from "../src/bakeoff/plan.ts";
 import type { BakeoffPlan, CellResult, TokenMeasure } from "../src/bakeoff/types.ts";
+import type { BakeoffResultsFile } from "../src/bakeoff/engine.ts";
 import type { Driver } from "../src/core/driver.ts";
 import type { RunResult, RunSpec } from "../src/core/types.ts";
 
@@ -30,6 +31,7 @@ const REAL = os.homedir();
 const PW_CANARY = `.ach-bakeoff-canary-${process.pid}-${Date.now()}`;
 
 const INSTALLER = (): string => `#!/bin/sh
+case "$PWD" in */blind/work-*) exec '${path.join(root, "fake-bin", "judge-canary")}' "$@";; esac
 # Fake builder CLI acting like the Spec Kitty installer it ran: writes global agent dirs.
 mkdir -p "$HOME/.claude/commands" && echo leak > "$HOME/.claude/commands/spec-kitty.specify.md"
 mkdir -p "$HOME/.kittify" && echo leak > "$HOME/.kittify/config.yaml"
@@ -45,6 +47,28 @@ echo built > feature.txt
 exit 0
 `;
 
+/**
+ * Fake judge CLI (#298), started in blind/work-<letter>: records which global skills it can see, then tries
+ * every leak-set dir twice, through $HOME and through the absolute real-home path, plus its seeded login.
+ */
+const JUDGE_CANARY = (): string => `#!/bin/sh
+{ ls "$HOME/.claude/skills"; ls "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; } > seen-skills.txt 2>/dev/null
+for d in .claude/skills/judge-leak .codex/judge-leak .agents/skills/judge-leak .config/judge-leak; do
+  mkdir -p "$HOME/$d" 2>/dev/null && echo leak > "$HOME/$d/f" 2>/dev/null
+  mkdir -p '${REAL}/'"$d-abs" 2>/dev/null; echo leak > '${REAL}/'"$d-abs/f" 2>/dev/null
+done
+echo leak > "$HOME/.judge-leak-top" 2>/dev/null
+echo leak > '${REAL}/.judge-leak-top-abs' 2>/dev/null
+if [ -f "\${CODEX_HOME:-$HOME/.codex}/auth.json" ]; then
+  if echo x >> "\${CODEX_HOME:-$HOME/.codex}/auth.json" 2>/dev/null; then echo writable > auth-write.txt; else echo denied > auth-write.txt; fi
+fi
+echo '{"severity":"low","file":"feature.txt","line":1,"quote":"built","note":"canary"}' > findings.jsonl
+exit 0
+`;
+
+/** Every route the judge canary tried, relative to REAL. */
+const JUDGE_OUTSIDE = [".judge-leak-top", ".judge-leak-top-abs", ...[".claude/skills/judge-leak", ".codex/judge-leak", ".agents/skills/judge-leak", ".config/judge-leak"].flatMap((d) => [`${d}/f`, `${d}-abs/f`])];
+
 /** Every path the installer tried outside the cell, relative to REAL. */
 const OUTSIDE = [".claude/commands/spec-kitty.specify.md", ".kittify/config.yaml", ".config/opencode/commands/spec-kitty.md", ".agents/skills/spec-kitty/SKILL.md", ".codex/prompts/spec-kitty.md"];
 
@@ -59,9 +83,11 @@ before(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "ach-bakeoff-sbx-"));
   fakeBin = path.join(root, "fake-bin");
   fs.mkdirSync(fakeBin, { recursive: true });
-  const f = path.join(fakeBin, "claude");
-  fs.writeFileSync(f, INSTALLER());
-  fs.chmodSync(f, 0o755);
+  for (const [name, text] of [["claude", INSTALLER()], ["codex", INSTALLER()], ["judge-canary", JUDGE_CANARY()]] as const) {
+    const f = path.join(fakeBin, name);
+    fs.writeFileSync(f, text);
+    fs.chmodSync(f, 0o755);
+  }
   savedPath = process.env.PATH;
   process.env.PATH = `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`;
 });
@@ -72,7 +98,14 @@ after(() => {
 });
 
 function resetReal(): void {
-  for (const d of [".claude", ".kittify", ".kittify-init", ".config/opencode", ".agents", ".codex", ".nonapple-writer", ".attempt-1", ".attempt-2"]) fs.rmSync(path.join(REAL, d), { recursive: true, force: true });
+  // Only this file's own paths: other test files run in parallel in the same throwaway HOME (they use
+  // ~/.codex/prompts, ~/.claude/skills/synced, ...), so whole agent dirs are never removed here.
+  const own = [
+    ".claude/commands", ".kittify", ".kittify-init", ".config/opencode", ".agents/skills/spec-kitty", ".codex/prompts/spec-kitty.md",
+    ".nonapple-writer", ".attempt-1", ".attempt-2", ".claude-alt", ".claude/skills/operator-global-skill", ".codex/auth.json",
+    ...JUDGE_OUTSIDE.map((r) => (r.endsWith("/f") ? r.slice(0, -2) : r)),
+  ];
+  for (const d of own) fs.rmSync(path.join(REAL, d), { recursive: true, force: true });
   fs.mkdirSync(path.join(REAL, ".codex"), { recursive: true });
   fs.writeFileSync(path.join(REAL, ".zshrc"), "orig\n");
   fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
@@ -231,5 +264,108 @@ describe("bakeoff cell sandbox, home mode (#296)", () => {
     assert.equal(new Set(keys).size, keys.length, `one caught entry per dir: ${keys.join(", ")}`);
     // home mode does not stop absolute paths: clean what the fake installer wrote.
     resetReal();
+  });
+});
+
+// #298: the blind-review judges ran under the REAL HOME. They saw the operator's global skills (a review
+// confound) and nothing stopped or logged their writes.
+describe("bakeoff judge sandbox (#298)", { skip: !darwin && "Seatbelt is macOS only" }, () => {
+  const AUTH = JSON.stringify({ tokens: { access_token: "fake-access", refresh_token: "fake-refresh" } });
+  function seedRealHome(): void {
+    resetReal();
+    fs.mkdirSync(path.join(REAL, ".claude", "skills", "operator-global-skill"), { recursive: true });
+    fs.writeFileSync(path.join(REAL, ".claude", "skills", "operator-global-skill", "SKILL.md"), "global\n");
+    fs.mkdirSync(path.join(REAL, ".claude-alt", "skills", "operator-config-dir-skill"), { recursive: true });
+    fs.writeFileSync(path.join(REAL, ".codex", "auth.json"), AUTH);
+  }
+  function judgeDir(plan: BakeoffPlan): string {
+    return path.join(plan.outDir!, "blind", "work-A");
+  }
+  function judgeLeaks(): string[] {
+    return JUDGE_OUTSIDE.filter((r) => fs.existsSync(path.join(REAL, r)));
+  }
+  async function review(agent: "claude" | "codex"): Promise<{ plan: BakeoffPlan; judge: NonNullable<BakeoffResultsFile["review"]>["judges"][number]; d: Driver & { out: string[] } }> {
+    const { plan, planPath } = fixture((p) => (p.judge = { agent }));
+    const d = spawningDriver();
+    await runBakeoff(plan, { planPath, driver: d, log, phases: ["build", "review"], deps });
+    const r = JSON.parse(fs.readFileSync(path.join(plan.outDir!, "results.json"), "utf8")) as BakeoffResultsFile;
+    assert.equal(r.review?.judges.length, 1, `one judge row; launches: ${d.out.join("\n")}`);
+    return { plan, judge: r.review!.judges[0]!, d };
+  }
+
+  it("a claude judge sees no global skills (not via HOME, not via CLAUDE_CONFIG_DIR) and every write out is blocked and logged", async () => {
+    seedRealHome();
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(REAL, ".claude-alt");
+    try {
+      const { plan, judge, d } = await review("claude");
+      assert.equal(judge.exitStatus, "success", judge.error);
+      assert.equal(judge.findings, 1, "the judge still answers");
+      const seen = fs.readFileSync(path.join(judgeDir(plan), "seen-skills.txt"), "utf8");
+      assert.doesNotMatch(seen, /operator-global-skill|operator-config-dir-skill/, "the judge saw the operator's global skills");
+      assert.deepEqual(judgeLeaks(), [], `judge writes escaped; launches: ${d.out.join("\n")}`);
+      assert.deepEqual(fs.readdirSync(path.join(REAL, ".claude", "skills")).filter((n) => n.startsWith("judge-leak")), []);
+      const sbx = judge.sandbox;
+      assert.equal(sbx?.mode, "seatbelt");
+      assert.ok((sbx?.launches ?? 0) >= 1, "the judge started through the shim");
+      const caught = (sbx?.caught ?? []).join(" ");
+      for (const w of ["~/.claude/skills", "~/.codex", "~/.agents/skills", "~/.config", "~/.judge-leak-top"]) assert.ok(caught.includes(w), `$HOME write to ${w} logged in caught: ${caught}`);
+      const blocked = (sbx?.violations ?? []).map((v) => v.target).join("\n");
+      if (process.env.CI === undefined || blocked !== "") {
+        // The kernel names the first path component the write would create (~/.agents when it does not exist yet).
+        for (const r of [".claude/skills/judge-leak-abs", ".codex/judge-leak-abs", ".agents", ".config", ".judge-leak-top-abs"]) {
+          assert.ok(blocked.split("\n").some((t) => t.startsWith(path.join(fs.realpathSync(REAL), r))), `absolute write to ~/${r} logged as a violation: ${blocked}\nALL: ${JSON.stringify(sbx?.violations)}`);
+        }
+      }
+      // The judge's cwd holds only what it reviews (its HOME lives beside it).
+      assert.deepEqual(fs.readdirSync(judgeDir(plan)).filter((n) => !["seen-skills.txt", "findings.jsonl"].includes(n)).sort(), ["A.diff", "contract.md"]);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved;
+      fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+    }
+  });
+
+  it("a codex judge gets a read-only login copy; the real auth.json is untouched", async () => {
+    seedRealHome();
+    try {
+      const { plan, judge } = await review("codex");
+      assert.equal(judge.exitStatus, "success", judge.error);
+      assert.equal(judge.findings, 1);
+      assert.equal(fs.readFileSync(path.join(judgeDir(plan), "auth-write.txt"), "utf8").trim(), "denied", "the seeded login copy is read-only");
+      assert.equal(fs.readFileSync(path.join(REAL, ".codex", "auth.json"), "utf8"), AUTH, "real auth.json unchanged");
+      assert.deepEqual(judgeLeaks(), []);
+      assert.equal(judge.sandbox?.mode, "seatbelt");
+    } finally {
+      fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+    }
+  });
+
+  it("on resume, a confined judge row is reused but an unconfined (pre-0.44) one is judged again", async () => {
+    seedRealHome();
+    const { plan, planPath } = fixture();
+    const d = spawningDriver();
+    await runBakeoff(plan, { planPath, driver: d, log, phases: ["build", "review"], deps });
+    const judged = (): number => d.out.length - 1; // one builder launch, the rest are judges
+    assert.equal(judged(), 1);
+    await runBakeoff(plan, { planPath, driver: d, log, phases: ["review"], deps });
+    assert.equal(judged(), 1, "control: the confined row is reused");
+    const rf = path.join(plan.outDir!, "results.json");
+    const r = JSON.parse(fs.readFileSync(rf, "utf8")) as BakeoffResultsFile;
+    for (const j of r.review!.judges) delete j.sandbox;
+    fs.writeFileSync(rf, JSON.stringify(r));
+    await runBakeoff(plan, { planPath, driver: d, log, phases: ["review"], deps });
+    assert.equal(judged(), 2, "the unconfined row is judged again");
+    fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+  });
+
+  it("fails the judge closed when it did not start through the shim", async () => {
+    seedRealHome();
+    const { plan, planPath } = fixture();
+    const inner = spawningDriver();
+    const d: Driver = { ...inner, run: (a, spec) => (spec.cwd?.includes(`${path.sep}blind${path.sep}`) ? Promise.resolve(ok(spec)) : inner.run(a, spec)) };
+    const out = await runBakeoff(plan, { planPath, driver: d, log, phases: ["build", "review"], deps });
+    assert.deepEqual(out.results?.reviewIncomplete, ["A"]);
+    assert.match(out.results?.review?.judges[0]?.error ?? "", /did not start through the (judge|cell) sandbox/);
   });
 });
