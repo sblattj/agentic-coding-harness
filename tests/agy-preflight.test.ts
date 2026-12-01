@@ -104,11 +104,13 @@ describe("ach preflight --agent agy (#301 acceptance)", () => {
     noPromptSent();
   });
 
-  it("a model agy does not list fails the model check", () => {
-    const r = runCli(["preflight", "--agent", "agy", "--home", signedInHome(), "--model", "gemini-nope", "--json"]);
-    assert.equal(r.code, 1);
-    const out = JSON.parse(r.stdout) as { checks: { name: string; status: string }[] };
-    assert.equal(out.checks.find((c) => c.name === "model")?.status, "failed");
+  it("a model agy does not list is unproven, not failed (agy accepts unlisted aliases)", () => {
+    const r = runCli(["preflight", "--agent", "agy", "--home", signedInHome(), "--model", "gemini-4-neon", "--json"]);
+    assert.equal(r.code, 0, r.stdout);
+    const out = JSON.parse(r.stdout) as { checks: { name: string; status: string; detail: string }[] };
+    const m = out.checks.find((c) => c.name === "model")!;
+    assert.equal(m.status, "unproven");
+    assert.match(m.detail, /not listed/);
   });
 
   it("an unknown agent is still a usage error that names agy", () => {
