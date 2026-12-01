@@ -56,6 +56,7 @@ import {
   outcomeStats,
   gateFails,
   repeatGroupRollup,
+  abortOnSignal,
   runOnce,
   runRepeatGroup,
   type RunLabels,
@@ -1175,7 +1176,11 @@ async function cmdRun(rest: string[]): Promise<number> {
     if (leaks.length > 0) process.stderr.write(formatAncestorWarning(agent, runCwd, leaks) + "\n");
   }
   const trialOpts = {
-    driver,
+    // #292: a TERMed/INTed `ach run` aborts the run (and the agent's whole
+    // process group) and still writes its result; under --repeat the signal is
+    // re-raised once the in-flight children settle, so ach stops there. An
+    // interactive run keeps the terminal's own signal handling.
+    driver: interactive === null ? abortOnSignal(driver, { reraise: trialFlags.repeat !== undefined }) : driver,
     agent,
     spec,
     stateDir: stateDir(),

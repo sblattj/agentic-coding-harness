@@ -27,6 +27,7 @@ import type {
   SandboxPolicy,
 } from '../core/types.js';
 import { EventQueue } from '../core/event-retention.ts';
+import { ABORT_DRAIN_MS, SPAWN_IN_OWN_GROUP, signalChildTree } from './shared.ts';
 import { isProviderLimitText } from '../core/provider-limit.ts';
 import {
   launchDriverHandle,
@@ -914,6 +915,9 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: task.cwd,
       env: childEnv,
+      // Own process group, so abort() reaches every process claude starts
+      // (#292; see SPAWN_IN_OWN_GROUP in ./shared.ts).
+      detached: SPAWN_IN_OWN_GROUP,
     });
     this.child = child;
 
@@ -981,11 +985,25 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
     for (const runner of this.launchedRunners) runner.abort();
     if (!this.child || this.done || this.aborted) return;
     this.aborted = true;
-    this.child.kill('SIGTERM');
+    const dying = this.child;
+    // #292: TERM the whole group, KILL the whole group after the grace (even
+    // if the direct child is already gone), then settle after a bounded drain
+    // even if a process outside the group still holds the stdio pipes.
+    signalChildTree(dying, 'SIGTERM');
     this.killTimer = setTimeout(() => {
-      if (!this.done) this.child?.kill('SIGKILL');
+      signalChildTree(dying, 'SIGKILL');
+      this.killTimer = setTimeout(() => {
+        this.killTimer = null;
+        if (this.done) return;
+        try {
+          dying.stdout?.destroy();
+          dying.stderr?.destroy();
+        } catch {
+          /* best effort */
+        }
+        this.handleClose(null, 'SIGKILL');
+      }, ABORT_DRAIN_MS);
     }, ABORT_ESCALATE_MS);
-    this.killTimer.unref?.();
   }
 
   private handleLine(line: string): void {
@@ -1134,6 +1152,8 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
     if (this.done) return;
     this.exitInfo = { code, signal };
     this.clearKillTimer();
+    // Aborted: reap whatever is left in the group (#292).
+    if (this.aborted && this.child) signalChildTree(this.child, 'SIGKILL');
     // Any close after abort() was requested is a clean abort — including the
     // SIGKILL escalation path (137) and claude's own trapped-SIGTERM exit 143.
     const cleanAbort = this.aborted;

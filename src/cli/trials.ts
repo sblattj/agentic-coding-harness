@@ -126,6 +126,72 @@ export interface RunOnceOptions {
   isolate?: Omit<IsolateOptions, "stateDir">;
 }
 
+/**
+ * #292: a driver whose runs abort cleanly on SIGTERM/SIGINT/SIGHUP. Agent CLIs
+ * now run in their own process group, so the terminal's signal no longer
+ * reaches them; ach has to end them itself. One handler per wrapper: the first
+ * signal aborts every in-flight run (the adapter kills the whole agent tree and
+ * the record is finalized as aborted; a run still launching is aborted as soon
+ * as the driver can) and no new run starts after it. Each run
+ * gets a runId up front (kept if the caller set one) so it can be aborted.
+ *
+ * - reraise false (single `ach run`): the aborted run settles normally, so ach
+ *   still prints its RunResult and exits.
+ * - reraise true (--repeat): once every in-flight run has settled, the signal
+ *   is raised again with the default action, so ach dies the way it did before
+ *   and an interrupted repeat child is never annotated into its group.
+ *
+ * After the first signal the handlers are gone, so a second one kills ach.
+ */
+export function abortOnSignal(
+  driver: Pick<Driver, "run" | "abort">,
+  opts: { reraise?: boolean; signals?: readonly NodeJS.Signals[] } = {},
+): Pick<Driver, "run"> {
+  const signals = opts.signals ?? (["SIGTERM", "SIGINT", "SIGHUP"] as const);
+  const inFlight = new Set<string>();
+  let caught: NodeJS.Signals | undefined;
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  const uninstall = (): void => {
+    for (const [sig, h] of handlers) process.removeListener(sig, h);
+    handlers.clear();
+  };
+  const install = (): void => {
+    if (handlers.size > 0 || caught !== undefined) return;
+    for (const sig of signals) {
+      const h = (): void => {
+        caught = sig;
+        uninstall();
+        // A run still inside launch (the driver registers it for abort only
+        // once launch returns) is not abortable yet: retry until it is, or
+        // until it settles on its own.
+        for (const id of inFlight) {
+          if (driver.abort(id)) continue;
+          const retry = setInterval(() => {
+            if (!inFlight.has(id) || driver.abort(id)) clearInterval(retry);
+          }, 100);
+        }
+      };
+      handlers.set(sig, h);
+      process.on(sig, h);
+    }
+  };
+  return {
+    run: async (agent, spec) => {
+      if (caught !== undefined) throw new Error(`ach: ${caught} received; not starting another run`);
+      const runId = typeof spec.runId === "string" && spec.runId !== "" ? spec.runId : randomUUID();
+      inFlight.add(runId);
+      install();
+      try {
+        return await driver.run(agent, { ...spec, runId });
+      } finally {
+        inFlight.delete(runId);
+        if (inFlight.size === 0) uninstall();
+        if (caught !== undefined && opts.reraise === true && inFlight.size === 0) process.kill(process.pid, caught);
+      }
+    },
+  };
+}
+
 /** Verify + annotate one settled run. Throws only if driver.run (or the
  *  hermetic preparation / sync-back) throws. */
 export async function runOnce(opts: RunOnceOptions): Promise<TrialOutcome> {

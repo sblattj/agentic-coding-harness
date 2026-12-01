@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+// Launcher-shaped agent CLI stub (tests/adapter-process-tree.test.ts).
+// Some agent CLIs (gemini-cli among them) relaunch themselves: the parent
+// no-ops SIGTERM/SIGINT/SIGHUP and spawns a worker that inherits its stdio.
+// Killing only the parent leaves the worker holding the harness's pipes.
+// The worker prints one stream-json init line, then writes a stderr line
+// every 50ms until it is killed (60s self-limit so a failed test can't leak it).
+// FIXTURE_PIDFILE gets one "<role> <pid>" line per process.
+// FIXTURE_WORKER_IGNORES_TERM=1: the worker no-ops SIGTERM too (only SIGKILL ends it).
+// FIXTURE_WORKER_ESCAPES=1: the worker starts in its own process group (detached)
+// but still inherits the stdio, so no group kill can reach it.
+// ESM: the package is "type": "module", so this extensionless file is too.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const self = fileURLToPath(import.meta.url);
+const log = (role) => {
+  if (process.env.FIXTURE_PIDFILE) fs.appendFileSync(process.env.FIXTURE_PIDFILE, `${role} ${process.pid}\n`);
+};
+if (process.env.FIXTURE_ROLE !== 'worker') {
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => {});
+  log('parent');
+  const c = spawn(process.execPath, [self, ...process.argv.slice(2)], {
+    stdio: 'inherit',
+    detached: process.env.FIXTURE_WORKER_ESCAPES === '1',
+    env: { ...process.env, FIXTURE_ROLE: 'worker' },
+  });
+  c.on('close', (code) => process.exit(code ?? 1));
+} else {
+  if (process.env.FIXTURE_WORKER_IGNORES_TERM === '1') process.on('SIGTERM', () => {});
+  log('worker');
+  process.stdout.write(JSON.stringify({ type: 'init', session_id: `tree-${process.pid}`, model: 'stub' }) + '\n');
+  setInterval(() => process.stderr.write(`Attempt failed. Retrying with backoff... pid=${process.pid}\n`), 50);
+  setTimeout(() => process.exit(0), 60_000);
+}

@@ -25,6 +25,8 @@ export type SpawnFn = (
 ) => ChildProcessLike;
 
 export interface ChildProcessLike {
+  /** OS pid; absent on fakes and on a failed spawn. Used for the group kill. */
+  readonly pid?: number | undefined;
   stdout: Readable | null;
   stderr: Readable | null;
   stdin: Writable | null;
@@ -35,6 +37,46 @@ export interface ChildProcessLike {
 
 export const defaultSpawnFn: SpawnFn = (command, args, opts) =>
   nodeSpawn(command, args, { ...opts, shell: false });
+
+/**
+ * Agent CLIs run in their own process group (#292) so an abort reaches every
+ * process they started: gemini-cli's launcher, for one, no-ops SIGTERM and
+ * relaunches itself as a worker that inherits the stdio. Killing only the
+ * direct child leaves that worker holding the harness's pipes, so the child's
+ * 'close' never fires and the run never settles. Not on Windows (no groups).
+ */
+export const SPAWN_IN_OWN_GROUP = process.platform !== 'win32';
+
+/**
+ * Signal the process group a child leads (spawned with `detached:
+ * SPAWN_IN_OWN_GROUP`), or the child alone when there is no group to reach:
+ * Windows, a fake child without a pid, or an injected spawnFn that ignored
+ * `detached` (ESRCH on the group). Never throws: an abort path must not.
+ */
+export function signalChildTree(child: { readonly pid?: number | undefined; kill(signal?: NodeJS.Signals): boolean }, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  // pid 0 or 1 would make -pid signal our own group or every process we own.
+  if (SPAWN_IN_OWN_GROUP && typeof pid === 'number' && Number.isInteger(pid) && pid > 1) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      /* no such group: fall back to the child itself */
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * After the group SIGKILL, how long the run waits for the child's stdio to
+ * close before it stops reading and settles anyway (#292): a descendant that
+ * left the group (its own setsid/detached) can hold the pipes forever.
+ */
+export const ABORT_DRAIN_MS = 1000;
 
 /** Accumulates stdout chunks and yields complete newline-terminated lines. */
 export class LineAssembler {
@@ -140,6 +182,8 @@ export interface JsonlRunConfig {
   spawnFn?: SpawnFn;
   /** Grace period between SIGTERM and SIGKILL on abort. */
   killGraceMs?: number;
+  /** After the SIGKILL, how long to wait for stdio to close (default ABORT_DRAIN_MS). */
+  drainMs?: number;
   /**
    * Raw stdout tap: called with each stdout chunk EXACTLY as received (chunk
    * boundaries preserved, no line assembly) BEFORE the chunk is fed to
@@ -341,10 +385,21 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
   const onOutput = config.onOutput;
   const spawnFn = config.spawnFn ?? defaultSpawnFn;
   const killGraceMs = config.killGraceMs ?? 5000;
+  const drainMs = config.drainMs ?? ABORT_DRAIN_MS;
 
   const queue = new EventQueue();
   let child: ChildProcessLike | null = null;
   let killed = false;
+  // Set once the run has settled ('close', or the forced settle after abort).
+  let closed = false;
+  let killTimer: ReturnType<typeof setTimeout> | null = null;
+  let drainTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearAbortTimers = (): void => {
+    if (killTimer !== null) clearTimeout(killTimer);
+    if (drainTimer !== null) clearTimeout(drainTimer);
+    killTimer = null;
+    drainTimer = null;
+  };
   let resolveExit: ((code: number) => void) | null = null;
   const exitPromise = new Promise<number>((resolve) => {
     resolveExit = resolve;
@@ -362,6 +417,9 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
       // and anything layered in via spec.env are both covered.
       env: scrubEnvVars({ ...process.env, ...spec.env }, spec.scrubEnv),
       stdio: ['pipe', 'pipe', 'pipe'],
+      // Own process group, so abort() can signal every process the CLI
+      // starts (#292). See SPAWN_IN_OWN_GROUP.
+      detached: SPAWN_IN_OWN_GROUP,
     };
     const proc = spawnFn(spec.command, spec.args, opts);
     child = proc;
@@ -456,6 +514,13 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
     }
 
     proc.once('close', (code, signal) => {
+      closed = true;
+      if (killed) {
+        // Aborted: reap whatever is left in the group (a member that closed
+        // its stdio can outlive the leader), then drop the pending timers.
+        signalChildTree(proc, 'SIGKILL');
+        clearAbortTimers();
+      }
       settleExit(code, signal);
       if (!killed && code !== null && code !== 0) {
         // Drain any unterminated trailing stderr so its reason is not lost
@@ -477,19 +542,41 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
   // immediately and wait() cannot double-start.
   start();
 
+  // Abort is TERM to the whole group, KILL to the whole group after the
+  // grace, then a bounded drain (#292). The KILL is sent whether or not the
+  // direct child is still alive (the launcher can be gone while its worker
+  // lives), and the run cannot settle before it: the drain timer is armed
+  // only after the KILL, and it is what settles a run whose pipes never close.
+  const forceSettle = (proc: ChildProcessLike): void => {
+    if (closed) return;
+    closed = true;
+    try {
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+    } catch {
+      /* best effort */
+    }
+    queue.push({
+      type: 'progress',
+      text: `harness: ${spec.command} stdio still open ${drainMs}ms after SIGKILL (a process outside its group holds it); stopped reading`,
+    });
+    settleExit(null, 'SIGKILL');
+    queue.close();
+  };
+
   const abort = (): void => {
     if (!child || killed) return;
     killed = true;
-    child.kill('SIGTERM');
     const dying = child;
-    const timer = setTimeout(() => {
-      try {
-        dying.kill('SIGKILL');
-      } catch {
-        /* already gone */
-      }
+    signalChildTree(dying, 'SIGTERM');
+    killTimer = setTimeout(() => {
+      killTimer = null;
+      signalChildTree(dying, 'SIGKILL');
+      drainTimer = setTimeout(() => {
+        drainTimer = null;
+        forceSettle(dying);
+      }, drainMs);
     }, killGraceMs);
-    timer.unref?.();
   };
 
   const wait = (): Promise<number> => exitPromise;
