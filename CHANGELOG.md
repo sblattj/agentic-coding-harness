@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-01
+
 ### Fixed
 
 - `ach bakeoff` confines every cell to its own dir (Fixes #296). A method installer, or a method CLI a builder called, could write the real `~/.claude`, `~/.codex`, `~/.agents` and `~/.kittify`: builders got the real HOME, and a per-cell HOME never stopped absolute paths, symlinks or the passwd-database home. On macOS every setup, init, builder, versionCmd, harness git step and scoring command now runs under `sandbox-exec` with a deny-by-default write policy (only the cell dir and `<outDir>/cache` are writable; `.git/hooks`, the policy and the shims are not). Builders start through per-cell agent CLI shims and get a cell HOME with read-only logins (claude via `CLAUDE_CODE_OAUTH_TOKEN`, codex via an `auth.json` copy with the refresh token blanked and deleted afterwards). A cell whose builder bypassed its shim fails closed. Blocked writes are recorded in `cell.json` `sandbox.violations` (best effort: the kernel does not report every writer), and global agent dirs an installer created in the cell HOME in `sandbox.caught`. New plan key `sandbox`: `auto` (default), `seatbelt`, `home` (per-cell HOME/XDG/TMPDIR only; the default off macOS) or `off`. See docs/BAKEOFF.md, Cell sandbox.
