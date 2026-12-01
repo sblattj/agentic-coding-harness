@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-12-01
+
+### Fixed
+
+- `ach bakeoff` agy cells no longer report expected blocked writes as sandbox violations (Fixes #303). The keychain library's `login.keychain-db.sb-*` shadow file, written through the cell HOME's read-only `Library/Keychains` link, is still denied but quietly (a `no-log` rule on the real keychains dir, every other write out of the cell stays logged), and every cell shim now exports `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy honours only the literal `true`), so agy never probes or rewrites its install dir (`~/.local/bin/.update_test*`) from inside a cell. The keychain link itself was already made by ach since #296.
+
 ## [0.44.1] - 2026-12-01
 
 ### Fixed
