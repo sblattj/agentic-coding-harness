@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.44.3] - 2026-12-01
+
+### Fixed
+
+- `ach bakeoff` no longer reports another session's edits to a watched global dir (such as `~/.claude/skills`) as per-cell `unrelated` noise (Fixes #304). A cell under the `seatbelt` write policy cannot write outside its cell dir and `<outDir>/cache`, so a non-marker change that lands outside them came from another process: it now goes to `contamination.outsideCell`, with a log line and one collapsed line for the whole run on the page, and no cell warning. The leak check is unchanged: a marker or traceWord path stays in `globalNew` and contaminates the cell whoever wrote it, and `home` / `off` cells keep the old `unrelated` behavior. Resume re-classification includes `outsideCell`, so a marker added later still flips those lines.
+
 ## [0.44.2] - 2026-12-01
 
 ### Fixed
