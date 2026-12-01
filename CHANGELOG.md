@@ -4,6 +4,13 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.42.2] - 2026-12-01
+
+### Fixed
+
+- A run whose agent CLI forks a worker that shares its stdio no longer outlives `--wall-ms` (Fixes #292). gemini-cli's launcher ignores SIGTERM and relaunches itself with inherited stdio, so killing only the launcher left the worker holding ach's pipes: the run never settled, printed no RunResult and left its record at "running". Every `runJsonlCli` adapter (gemini, agy, codex, kiro, ...) and the claude adapter now start the agent in its own process group and signal the group (SIGTERM, then SIGKILL after the grace); after the SIGKILL a bounded drain stops reading any stdio still held open, so the run always ends.
+- `ach run` now aborts its run on SIGTERM, SIGINT or SIGHUP (the agent's process group no longer receives the terminal's signal), still prints the RunResult and finalizes the record as aborted. Under `--repeat` the signal is re-raised once the in-flight children settle, so an interrupted repeat stops as before.
+
 ## [0.42.1] - 2026-11-29
 
 ### Fixed
