@@ -4,6 +4,13 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.42.3] - 2026-12-01
+
+### Fixed
+
+- `KiroAcpClient.close()` no longer hangs when kiro-cli leaves a process holding its stdio (Fixes #294). kiro-cli now runs in its own process group, `close()` sends SIGTERM and then SIGKILL to the whole group, and after the SIGKILL a bounded drain settles `close()` even if a process outside the group still holds the pipes.
+- Ctrl-C, a hangup or a group SIGTERM no longer orphans the agent when the host is not `ach run` (`ach workflow`, `ach bakeoff`, the MCP server, a script using the library). This was a regression in 0.42.2 (Fixes #294). The terminal signals only its foreground group, which no longer includes the agent. The host now forwards SIGINT, SIGTERM and SIGHUP to every live agent group, then dies of the signal as before unless it handles the signal itself.
+
 ## [0.42.2] - 2026-12-01
 
 ### Fixed
