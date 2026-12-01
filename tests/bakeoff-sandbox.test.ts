@@ -191,7 +191,12 @@ function inProcessDriver(): Driver {
 }
 
 const measure = (): TokenMeasure => ({ total: 1, tokens: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, byModel: {}, subagents: 0, effortSeen: {}, effortOk: false, transcripts: [], visibleNames: [] });
-const deps: EngineDeps = { measure, renderPage: () => "<html></html>" };
+// The fake agy builders here answer no --version; the agy preflight (#301) has its own tests, so it passes here.
+const deps: EngineDeps = {
+  measure,
+  renderPage: () => "<html></html>",
+  agyPreflight: async (cfg) => ({ ok: true, checks: [], unproven: [], receipt: { home: cfg.home ?? os.homedir() } }),
+};
 const log = (): void => {};
 
 function cellOf(plan: BakeoffPlan): CellResult {
