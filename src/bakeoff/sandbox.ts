@@ -17,7 +17,12 @@
 //     CLAUDE_CODE_OAUTH_TOKEN (claude never refreshes an env token, so the real
 //     login is never rotated); codex gets a copy of auth.json with the refresh
 //     token blanked; agy reads the login keychain through a link whose writes
-//     the policy denies.
+//     the policy denies. That deny is quiet (no-log, #303): the keychain
+//     library writes a login.keychain-db.sb-* shadow file whenever agy touches
+//     its stored login, and reporting each one buried real escapes;
+//   - agy's self-update is off in every cell (#303): the shim exports
+//     AGY_CLI_DISABLE_AUTO_UPDATE=true, so agy never probes or rewrites its
+//     install dir (~/.local/bin) from inside a cell.
 //
 // Each deny rule carries a per-cell tag, so `log stream` can collect the
 // kernel's denial reports into the cell record. Those reports are best effort
@@ -60,6 +65,15 @@ export function agentCommand(agent: string): string {
 
 /** Agent CLIs a cell shims (when found on PATH): the builder must start through one. */
 export const SHIMMED_COMMANDS = [...new Set(Object.values(AGENT_COMMANDS))];
+
+/** Where the login keychains live, relative to a HOME: seedAuth links it into the cell, renderProfile denies writes to it quietly. */
+export const KEYCHAINS_REL = path.join("Library", "Keychains");
+
+/**
+ * Env every cell shim exports. agy checks AGY_CLI_DISABLE_AUTO_UPDATE for the literal "true" (agy 1.5.21:
+ * "1" and "TRUE" still run the updater's ~/.local/bin/.update_test* probe), and the shim's value wins over the host's.
+ */
+export const SHIM_EXPORTS: Readonly<Record<string, string>> = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 
 /** A fresh per-cell tag: every deny message of the cell's policy ends with it. */
 export function newSandboxTag(): string {
@@ -120,7 +134,10 @@ function realish(p: string): string {
 
 /**
  * The Seatbelt profile. The last matching rule wins: allow everything, deny
- * every write, re-allow the cell, re-deny the cell's sandbox dir and git hooks.
+ * every write, re-allow the cell, re-deny the cell's sandbox dir and git hooks,
+ * then deny the real login keychains again without a report (#303): the cell
+ * HOME links them for reading, and the expected write attempts through that
+ * link are not violations worth a warning.
  */
 export function renderProfile(i: ProfileInput): string {
   const cell = real(i.cellDir);
@@ -151,6 +168,7 @@ export function renderProfile(i: ProfileInput): string {
     `  ${msg})`,
     // The cell can be below the real HOME (a plan dir under ~): its own sockets stay usable.
     `(allow network-outbound (remote unix-socket (subpath ${q(cell)})))`,
+    `(deny file-write* (with no-log) (subpath ${q(realish(path.join(home, KEYCHAINS_REL)))}))`,
     "",
   ].join("\n");
 }
@@ -199,6 +217,7 @@ function shimText(name: string, realBin: string, sb: { tag: string; launchLog: s
     `printf '%s %s\\n' "$$" ${sh(name)} >> ${sh(sb.launchLog)} || exit 126`,
     ...(unset.length > 0 ? [`unset ${unset.join(" ")}`] : []),
     `export ACH_BAKEOFF_SANDBOX=${sh(sb.tag)}`,
+    ...Object.entries(SHIM_EXPORTS).map(([k, v]) => `export ${k}=${sh(v)}`),
     run,
     "",
   ].join("\n");
@@ -339,7 +358,7 @@ export function seedAuth(agent: string, mode: SandboxMode, home: string, o: { re
     // Keychain search follows HOME: link the login keychains read-only (the policy denies writes through it).
     const lib = path.join(home, "Library");
     fs.mkdirSync(lib, { recursive: true });
-    const src = path.join(realHome, "Library", "Keychains");
+    const src = path.join(realHome, KEYCHAINS_REL);
     if (fs.existsSync(src) && !fs.existsSync(path.join(lib, "Keychains"))) fs.symlinkSync(src, path.join(lib, "Keychains"));
   }
   if (agent === "claude") {

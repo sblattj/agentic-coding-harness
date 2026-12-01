@@ -215,7 +215,14 @@ a builder agent with no CLI on PATH is an infrastructure error.
   real login; the copy is deleted when the builder returns. A very long build
   may outlive its access token.
 - agy: `<cell>/home/Library/Keychains` links to your keychains; the policy
-  keeps them read-only.
+  keeps them read-only. That deny is quiet (#303): the keychain library tries
+  to write a `login.keychain-db.sb-*` shadow file whenever agy touches its
+  stored login, and those expected denials are not listed in `violations`.
+  Every other write outside the cell is still reported.
+- agy self-update is off in every cell (#303): the shims export
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy honours only the literal `true`), so
+  agy never probes or rewrites its install dir from inside a cell. Update agy
+  outside the bakeoff (`agy update`).
 
 **What the record shows.** `cell.json` carries `sandbox`: `mode`, `tag`,
 `profile`, `shims`, `launches` (shim starts), `violations` (denials reported by

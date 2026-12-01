@@ -66,6 +66,21 @@ echo '{"severity":"low","file":"feature.txt","line":1,"quote":"built","note":"ca
 exit 0
 `;
 
+/**
+ * Fake agy builder (#303), acting like the real one: it probes its own install dir before a self-update
+ * unless AGY_CLI_DISABLE_AUTO_UPDATE is exactly "true", and its keychain library writes a
+ * login.keychain-db.sb-* shadow file through the cell HOME's Library/Keychains link. One unrelated write
+ * below the real home is the control: it must still be reported.
+ */
+const AGY_FAKE = (): string => `#!/bin/sh
+printf %s "\${AGY_CLI_DISABLE_AUTO_UPDATE:-}" > agy-update-env.txt
+[ "\${AGY_CLI_DISABLE_AUTO_UPDATE:-}" = true ] || echo x > "$(dirname "$0")/.update_test$$" 2>/dev/null
+echo x > "$HOME/Library/Keychains/login.keychain-db.sb-ach-test" 2>/dev/null
+echo leak > '${REAL}/.agy-other-leak' 2>/dev/null
+echo built > feature.txt
+exit 0
+`;
+
 /** Every route the judge canary tried, relative to REAL. */
 const JUDGE_OUTSIDE = [".judge-leak-top", ".judge-leak-top-abs", ...[".claude/skills/judge-leak", ".codex/judge-leak", ".agents/skills/judge-leak", ".config/judge-leak"].flatMap((d) => [`${d}/f`, `${d}-abs/f`])];
 
@@ -83,7 +98,7 @@ before(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "ach-bakeoff-sbx-"));
   fakeBin = path.join(root, "fake-bin");
   fs.mkdirSync(fakeBin, { recursive: true });
-  for (const [name, text] of [["claude", INSTALLER()], ["codex", INSTALLER()], ["judge-canary", JUDGE_CANARY()]] as const) {
+  for (const [name, text] of [["claude", INSTALLER()], ["codex", INSTALLER()], ["judge-canary", JUDGE_CANARY()], ["agy", AGY_FAKE()]] as const) {
     const f = path.join(fakeBin, name);
     fs.writeFileSync(f, text);
     fs.chmodSync(f, 0o755);
@@ -245,6 +260,40 @@ describe("bakeoff cell sandbox (#296)", { skip: !darwin && "Seatbelt is macOS on
     const c = out.cells[0]!;
     assert.equal(c.outcome, "error");
     assert.match(c.error ?? "", /did not start through the cell sandbox/);
+  });
+});
+
+// #303: agy cells reported their keychain-write denials and self-update probe as violations on every run.
+describe("bakeoff agy cell sandbox noise (#303)", { skip: !darwin && "Seatbelt is macOS only" }, () => {
+  it("an agy cell links the keychains, keeps them read-only without reporting it, and never probes for a self-update", async () => {
+    resetReal();
+    const kc = path.join(REAL, "Library", "Keychains");
+    fs.mkdirSync(kc, { recursive: true });
+    const shadow = path.join(kc, "login.keychain-db.sb-ach-test");
+    fs.rmSync(shadow, { force: true });
+    fs.rmSync(path.join(REAL, ".agy-other-leak"), { force: true });
+    const { plan, planPath } = fixture((p) => {
+      p.sandbox = "seatbelt";
+      p.builders = [{ id: "cl", agent: "agy" }];
+      p.methods = [{ id: "kitty", preamble: "" }];
+    });
+    const d = spawningDriver({ env: { AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
+    await runBakeoff(plan, { planPath, driver: d, log, phases: ["build"], deps });
+    const cellDir = path.join(plan.outDir!, "cells", cellDirName("kitty:cl:run1"));
+    const c = cellOf(plan);
+    assert.equal(c.sandbox?.mode, "seatbelt");
+    assert.ok((c.sandbox?.launches ?? 0) >= 1, `agy started through the shim: ${d.out.join("\n")}`);
+    assert.equal(fs.realpathSync(path.join(cellDir, "home", "Library", "Keychains")), fs.realpathSync(kc), "ach linked the cell keychains itself");
+    assert.equal(fs.existsSync(shadow), false, "the real keychain dir stays read-only");
+    assert.equal(fs.existsSync(path.join(REAL, ".agy-other-leak")), false, "the control write is blocked");
+    const blocked = (c.sandbox?.violations ?? []).map((v) => v.target).join("\n");
+    assert.doesNotMatch(blocked, /Library\/Keychains/, `keychain denials not reported: ${blocked}`);
+    assert.doesNotMatch(blocked, /\.update_test/, `no self-update probe reported: ${blocked}`);
+    // The control: other writes out of the cell are still reported (best effort in CI, as above).
+    if (process.env.CI === undefined || blocked !== "") assert.match(blocked, /\.agy-other-leak/, `the control write was reported: ${blocked}`);
+    assert.equal(fs.readFileSync(path.join(cellDir, "repo", "agy-update-env.txt"), "utf8"), "true", "self-update off in the cell, over the host's '1'");
+    assert.deepEqual(fs.readdirSync(fakeBin).filter((f) => f.startsWith(".update_test")), [], "no self-update probe");
+    fs.rmSync(path.join(REAL, "Library"), { recursive: true, force: true });
   });
 });
 
