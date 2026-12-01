@@ -33,6 +33,9 @@ export interface MeasureOptions {
   requestedEffort?: string;
   claudeProjectsDir?: string;
   codexSessionsDir?: string;
+  /** The HOME the agent ran under (a confined cell or judge HOME); default: this process's HOME. Codex's
+   *  visible skills and prompts are listed from here, never from the operator's real HOME (#298). */
+  home?: string;
 }
 
 const zero = (): ModelTokens => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
@@ -454,7 +457,7 @@ function measureCodex(o: MeasureOptions): TokenMeasure | null {
   // Children found are folded in; if fewer rollouts than spawn calls turned up, the spawn count is the floor.
   acc.subagents = Math.max(children, spawns);
 
-  const home = os.homedir();
+  const home = o.home ?? os.homedir();
   for (const dir of [path.join(o.cwd, ".agents", "skills"), path.join(home, ".agents", "skills")]) for (const n of listDir(dir, "dirs")) acc.names.add(n);
   for (const dir of [path.join(o.cwd, ".codex", "prompts"), path.join(home, ".codex", "prompts")]) for (const n of listDir(dir, "mdfiles")) acc.names.add(n);
   return finish(acc, o.requestedEffort);

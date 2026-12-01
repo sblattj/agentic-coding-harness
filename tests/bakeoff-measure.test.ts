@@ -1,6 +1,8 @@
 // `ach bakeoff` (#281): measureTranscripts reads tokens + effort from the builder's own
 // transcripts. Hand-written fixtures only (tests/fixtures/bakeoff/measure), no real transcripts.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -129,6 +131,26 @@ describe("codex", () => {
     const m = measureTranscripts({ ...base, startedAt: day - 10 * 86_400_000, endedAt: day - 9 * 86_400_000 });
     assert.ok(m);
     assert.equal(m.tokens.output, 200); // main only: the child sits in the missed window
+  });
+
+  it("lists visible skills and prompts from the HOME the run had, not this process's HOME (#298)", () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ach-measure-home-")));
+    try {
+      const real = path.join(tmp, "real");
+      const cell = path.join(tmp, "cell");
+      fs.mkdirSync(path.join(real, ".agents", "skills", "operator-global-skill"), { recursive: true });
+      fs.mkdirSync(path.join(real, ".codex", "prompts"), { recursive: true });
+      fs.writeFileSync(path.join(real, ".codex", "prompts", "operator-prompt.md"), "x");
+      fs.mkdirSync(path.join(cell, ".agents", "skills", "cell-skill"), { recursive: true });
+      const confined = measureTranscripts({ ...base, home: cell });
+      assert.ok(confined);
+      assert.ok(confined.visibleNames.includes("cell-skill"), `the cell HOME's skills are listed: ${confined.visibleNames.join(",")}`);
+      assert.ok(!confined.visibleNames.includes("operator-global-skill") && !confined.visibleNames.includes("operator-prompt"), `confined run listed another HOME: ${confined.visibleNames.join(",")}`);
+      const other = measureTranscripts({ ...base, home: real });
+      assert.ok(other?.visibleNames.includes("operator-global-skill") && other.visibleNames.includes("operator-prompt"), "control: the given HOME's skills and prompts are what is listed");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("returns null when nothing is found", () => {

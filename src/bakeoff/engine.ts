@@ -862,7 +862,7 @@ async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number, c
         endedAt,
         ...(spec.effort !== undefined ? { requestedEffort: spec.effort } : {}),
         // A confined builder writes its transcripts below the cell HOME (#296).
-        ...(cellHome !== undefined ? { claudeProjectsDir: path.join(cellHome, ".claude", "projects"), codexSessionsDir: path.join(cellHome, ".codex", "sessions") } : {}),
+        ...(cellHome !== undefined ? { home: cellHome, claudeProjectsDir: path.join(cellHome, ".claude", "projects"), codexSessionsDir: path.join(cellHome, ".codex", "sessions") } : {}),
       });
       if (m !== null) rec.tokens = m;
     } catch (e) {
