@@ -31,6 +31,7 @@ const EXPECTED_TOOLS = [
   'harness_run_events',
   'harness_run_cancel',
   'harness_kiro_preflight',
+  'harness_agy_preflight',
   'harness_report',
   'harness_emit',
   'harness_stats',

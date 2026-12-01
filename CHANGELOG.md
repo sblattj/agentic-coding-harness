@@ -4,6 +4,10 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- agy preflight (Fixes #301). `ach preflight --agent agy [--model M] [--home DIR]` and the new `harness_agy_preflight` MCP tool check, without sending a prompt: the `agy` binary, on macOS that the run HOME can reach the login keychain (`<HOME>/Library/Keychains`, where agy's Google sign-in lives), the sign-in under that HOME (`agy models` lists models), and that `--model` is listed. Each failed check carries a fix hint. `ach bakeoff` runs it once before any agy builder cell or agy judge starts, against a probe HOME seeded like a cell's, and stops with the failed checks instead of every agy cell failing late inside its run.
+
 ## [0.44.2] - 2026-12-01
 
 ### Fixed
