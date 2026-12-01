@@ -148,7 +148,9 @@ Prove an Antigravity (`agy`) run's setup **without sending a prompt** (#301):
 | `executable` | `agy --version` | the binary is missing or exits non-zero |
 | `keychain` | macOS only: `<home>/Library/Keychains` resolves to a dir with a login keychain | the run HOME cannot reach the login keychain, where agy keeps its Google sign-in (keychain search follows HOME). `unproven` off macOS |
 | `auth` | `agy models` with `HOME=<home>` lists models (a model-list call, no tokens) | agy is signed out under that HOME ("Please sign in ...") |
-| `model` | the requested id is in that list | the id is not listed (`unproven` when auth failed) |
+
+An API key in env does not replace the sign-in: with `GEMINI_API_KEY` set and a fresh HOME, agy 1.5.21 still ends a run with "authentication failed or timed out".
+| `model` | the requested id is in that list | never: an unlisted id is `unproven`, since agy also accepts some ids it does not list (`gemini-4-neon`); `unproven` too when auth failed |
 
 | name | type | required | description |
 |---|---|---|---|

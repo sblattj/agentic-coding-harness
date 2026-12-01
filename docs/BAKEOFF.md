@@ -230,7 +230,9 @@ probe HOME under `<outDir>/cache` seeded the way a cell HOME is (the real HOME
 with `sandbox: "off"`): the binary, the keychain link (macOS), the sign-in
 (`agy models`, no prompt) and the model. A failed check stops the run before
 any cell starts, with the failed checks and their fixes in the error, instead
-of every agy cell failing late inside its run.
+of every agy cell failing late inside its run. The probe runs with ach's own env, outside the
+cell's Seatbelt policy and builder env, so a cell can still fail on something
+the probe could not see; a green probe is about setup, not the cell.
 
 **What the record shows.** `cell.json` carries `sandbox`: `mode`, `tag`,
 `profile`, `shims`, `launches` (shim starts), `violations` (denials reported by

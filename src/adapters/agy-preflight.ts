@@ -14,7 +14,15 @@
  *               (observed on agy 1.5.21 with a fresh HOME; the same call
  *               lists models once <HOME>/Library/Keychains links the real
  *               login keychains).
- *   model       a requested --model is one of the listed ids
+ *   model       a requested --model is one of the listed ids. A miss is
+ *               `unproven`, not `failed`: agy also accepts ids it does not
+ *               list (observed: `--model gemini-4-neon` runs, though only
+ *               gemini-4-neon-<effort> ids are listed). A bogus id fails at
+ *               the run's start with 0 tokens anyway.
+ *
+ * An API key in env does not replace the sign-in: with GEMINI_API_KEY set and
+ * a fresh HOME, agy 1.5.21 ends `-p` with "authentication failed or timed
+ * out", so `auth` does not pass on a key alone.
  *
  * HONESTY. Every check is verified / failed / unproven, and the receipt lists
  * what a preflight cannot prove. A green preflight is about setup, never
@@ -207,7 +215,7 @@ export async function agyPreflight(cfg: AgyPreflightConfig = {}): Promise<AgyPre
   const m = await capture(spawnFn, command, ['models'], cwd, env, timeoutMs);
   const models = m.code === 0 ? parseAgyModels(m.stdout) : [];
   const keyNames = ['GEMINI_API_KEY', 'GOOGLE_API_KEY'].filter((k) => (baseEnv[k] ?? '') !== '');
-  const keyNote = keyNames.length > 0 ? ` (${keyNames.join(', ')} set in env)` : '';
+  const keyNote = keyNames.length > 0 ? ` (${keyNames.join(', ')} set in env; agy does not sign in with a key alone)` : '';
   if (m.code === 0 && models.length > 0) {
     receipt.models = models;
     add('auth', 'verified', `agy models under HOME=${home} listed ${models.length} model(s)${keyNote}`, Date.now() - t0);
@@ -218,7 +226,7 @@ export async function agyPreflight(cfg: AgyPreflightConfig = {}): Promise<AgyPre
       'failed',
       `agy models under HOME=${home} ${m.code === null ? 'did not finish' : m.code === 0 ? 'listed no models' : `exited ${m.code}`}: ${why}${keyNote}`,
       Date.now() - t0,
-      AGY_SIGN_IN_HINT,
+      /sign in/i.test(m.stdout + m.stderr) ? AGY_SIGN_IN_HINT : 'check the network and run `agy models` by hand under that HOME',
     );
   }
 
@@ -227,7 +235,7 @@ export async function agyPreflight(cfg: AgyPreflightConfig = {}): Promise<AgyPre
     if (receipt.models === undefined) add('model', 'unproven', `cannot check '${cfg.model}': no model list (auth failed)`, 0);
     else if (receipt.models.includes(cfg.model)) add('model', 'verified', `'${cfg.model}' is listed by agy models`, 0);
     else {
-      add('model', 'failed', `'${cfg.model}' is not listed by agy models (listed: ${receipt.models.join(', ')})`, 0, 'pick an id from `agy models`');
+      add('model', 'unproven', `'${cfg.model}' is not listed by agy models (listed: ${receipt.models.join(', ')}); agy also accepts some unlisted ids, so only the run can tell`, 0);
     }
   }
 
