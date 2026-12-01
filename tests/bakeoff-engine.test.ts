@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { bakeoffExitCode, buildPrompt, diffGlobal, spentOnDisk, foreignMarkersIn, launchShape, runBakeoff, snapshotGlobal, type BlindDeps, type EngineDeps, type MeasureFn } from "../src/bakeoff/engine.ts";
+import { attributeUnrelated, bakeoffExitCode, buildPrompt, diffGlobal, spentOnDisk, foreignMarkersIn, launchShape, runBakeoff, snapshotGlobal, type BlindDeps, type EngineDeps, type MeasureFn } from "../src/bakeoff/engine.ts";
 import { cellDirName, loadPlan, planCells } from "../src/bakeoff/plan.ts";
 import { runScore } from "../src/bakeoff/score.ts";
 import type { BakeoffPlan, BlindFinding, CellResult, TokenMeasure } from "../src/bakeoff/types.ts";
@@ -682,6 +682,24 @@ describe("bakeoff engine", () => {
 
   // ------------------------------------------------ global classifier (paths only)
 
+  it("#304 attributeUnrelated: only a write-policy cell sends a path outside its write roots to outsideCell", () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ach-attr-")));
+    const cellDir = path.join(tmp, "cell");
+    fs.mkdirSync(path.join(cellDir, "home"), { recursive: true });
+    fs.symlinkSync(path.join(cellDir, "home"), path.join(tmp, "linked"));
+    try {
+      const lines = [`+ ${path.join(tmp, "elsewhere", "skill")}`, `+ ${path.join(cellDir, "home", "x")}`, `- ${path.join(tmp, "linked", "gone")}`];
+      assert.deepEqual(attributeUnrelated(lines, undefined), { cell: lines, outside: [] }, "no sandbox: no proof, all with the cell");
+      assert.deepEqual(attributeUnrelated(lines, {}), { cell: lines, outside: [] }, "home mode (no write roots): all with the cell");
+      const a = attributeUnrelated(lines, { writeRoots: [cellDir] });
+      assert.deepEqual(a.outside, [lines[0]], "outside every write root");
+      assert.deepEqual(a.cell, [lines[1], lines[2]], "below a root, directly or through a symlink, even when removed");
+      assert.deepEqual(attributeUnrelated([`+ ${cellDir}-sibling/x`], { writeRoots: [cellDir] }).outside, [`+ ${cellDir}-sibling/x`], "a prefix that is not a path boundary is outside");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("an UNRELATED global change (no marker, no traceWord) is done plus a warning, listed in contamination.unrelated", async () => {
     const f = fixture("global-unrelated", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
     const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
@@ -807,6 +825,34 @@ describe("bakeoff engine", () => {
     const again = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
     assert.equal(again.cells[0]!.outcome, "contaminated");
     assert.equal(ledgerRows(f).filter((r) => r.event === "rescored").length, 1);
+  });
+
+  it("#304 resume: a line attributed outside the cell stays there, and a marker added later still flips it to contaminated", async () => {
+    const f = fixture("reclass-outside", (p, c) => (p.methods = [{ id: "bare", preamble: "", init: `mkdir -p '${c.watch}/skills' && touch '${c.watch}/skills/leak'` }]));
+    const first = await runBakeoff(f.plan, { planPath: f.planPath, driver: fakeDriver(builds), log, phases: BUILD, deps: deps() });
+    assert.equal(first.cells[0]!.outcome, "done");
+    // Stand in for a seatbelt attempt's attribution: move the line from unrelated to outsideCell.
+    const cj = path.join(f.plan.outDir!, "cells", cellDirName("bare:cl:run1"), "cell.json");
+    const stored = JSON.parse(fs.readFileSync(cj, "utf8")) as CellResult;
+    const leak = stored.contamination!.unrelated!.filter((g) => g.endsWith("/skills/leak"));
+    assert.equal(leak.length, 1);
+    stored.contamination!.unrelated = stored.contamination!.unrelated!.filter((g) => !leak.includes(g));
+    stored.contamination!.outsideCell = leak;
+    stored.warnings = (stored.warnings ?? []).filter((w) => !/global changes outside the methods/.test(w));
+    fs.writeFileSync(cj, JSON.stringify(stored));
+    const d = fakeDriver(builds);
+    // Same plan: nothing changes, the line stays outside the cell with no warning.
+    const same = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(same.cells[0]!.outcome, "done");
+    assert.deepEqual(same.cells[0]!.contamination?.outsideCell, leak);
+    assert.ok(!(same.cells[0]!.warnings ?? []).some((w) => /global changes outside the methods/.test(w)), JSON.stringify(same.cells[0]!.warnings));
+    // A marker that matches it: the leak check sees the outside line too.
+    const plan2 = replan(f, (p) => ((p.methods as Array<Record<string, unknown>>)[0]!.markers = ["leak"]));
+    const out = await runBakeoff(plan2, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps() });
+    assert.equal(d.calls.length, 0, "no rebuild");
+    assert.equal(out.cells[0]!.outcome, "contaminated");
+    assert.deepEqual(out.cells[0]!.contamination?.globalNew, leak);
+    assert.equal(out.cells[0]!.contamination?.outsideCell, undefined);
   });
 
   it("resume scores a cell that stays contaminated but was never scored (0 launches, ledger 'scored')", async () => {

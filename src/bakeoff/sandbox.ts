@@ -169,6 +169,11 @@ export interface CellSandbox {
   cacheDir: string;
   /** Command prefix for a confined exec (empty when mode is not seatbelt). */
   prefix: string[];
+  /**
+   * seatbelt only: the realpaths the profile lets the cell write below (cell dir, cache, writeDirs).
+   * A write anywhere else is denied, so a change landing elsewhere came from another process (#304).
+   */
+  writeRoots?: string[];
 }
 
 function which(cmd: string, pathVar: string, skip: string[]): string | undefined {
@@ -252,7 +257,20 @@ export function prepareCellSandbox(
       fs.chmodSync(f, 0o755);
     }
   }
-  return { mode, tag, dir, ...(profile !== undefined ? { profile } : {}), binDir, launchLog, shims, cacheDir, prefix: profile !== undefined ? [SANDBOX_EXEC, "-f", profile] : [] };
+  const writeRoots = profile !== undefined ? [real(p.dir), real(cacheDir), ...(opts.writeDirs ?? []).map(real)] : undefined;
+  return { mode, tag, dir, ...(profile !== undefined ? { profile } : {}), binDir, launchLog, shims, cacheDir, prefix: profile !== undefined ? [SANDBOX_EXEC, "-f", profile] : [], ...(writeRoots !== undefined ? { writeRoots } : {}) };
+}
+
+/**
+ * Could a process confined by `sb` have written `abs`? true when the cell is not confined by a write
+ * policy (home / off mode: no proof either way) or the path's realpath (deepest existing ancestor, so a
+ * removed entry or a symlinked watch dir resolves too) is below one of the profile's write roots (#304).
+ */
+export function cellCanWrite(sb: Pick<CellSandbox, "writeRoots"> | undefined, abs: string): boolean {
+  const roots = sb?.writeRoots;
+  if (roots === undefined) return true;
+  const r = realish(abs);
+  return roots.some((root) => r === root || r.startsWith(root + path.sep));
 }
 
 /** [cmd, args] for a confined exec. */

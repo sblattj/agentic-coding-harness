@@ -153,6 +153,17 @@ describe("bakeoff page", () => {
     assert.ok(!html.includes("outside the methods (not counted)"), "no subhead when nothing is unrelated");
   });
 
+  it("#304: changes by other processes get one collapsed run-level line, not a per-cell row", () => {
+    const r = structuredClone(results);
+    const c = r.cells.find((x) => x.cellId === "bare:claude:run1")!;
+    c.contamination = { ok: true, globalNew: [], foreign: [], unrelated: [], outsideCell: ["+ ~/.claude/skills/other-session-skill"] };
+    const page = renderPage(r);
+    assert.ok(!page.includes("outside the methods (not counted)"), "no per-cell subhead for lines the cell could not have written");
+    assert.match(page, /<details class="grey"><summary>1 global change by other processes during the run \(outside every cell; not counted\)<\/summary>/);
+    assert.ok(page.split("by other processes during the run")[1]!.split("</details>")[0]!.includes("~/.claude/skills/other-session-skill"));
+    assert.ok(!html.includes("by other processes during the run"), "no line when nothing is outside the cells");
+  });
+
   it("side-branch work: the per-run row and the grid defects line say 'work on side branch X not on HEAD'", () => {
     const r = structuredClone(results);
     r.cells.find((x) => x.cellId === "bare:codex:run2")!.warnings = ["work left on branch feat-x"];
