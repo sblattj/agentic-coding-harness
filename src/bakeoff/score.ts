@@ -21,6 +21,10 @@ export interface ScoreOptions {
   outFile: string;
   timeoutMs?: number;
   env?: Record<string, string>;
+  /** Base env instead of process.env (the cell sandbox's confined env, #296). */
+  baseEnv?: NodeJS.ProcessEnv;
+  /** Command prefix that confines the run (sandbox-exec -f <profile>, #296). */
+  prefix?: string[];
 }
 
 /** Parse a BAKEOFF_OUT document; null when it is not `{checks:[{id,ok}]}`. */
@@ -56,9 +60,10 @@ export function runScore(cmd: string, o: ScoreOptions): Promise<ScoreResult> {
     let timedOut = false;
     let child;
     try {
-      child = spawn("/bin/sh", ["-c", cmd], {
+      const pre = o.prefix ?? [];
+      child = spawn(pre.length > 0 ? pre[0]! : "/bin/sh", [...pre.slice(1), ...(pre.length > 0 ? ["/bin/sh"] : []), "-c", cmd], {
         cwd: o.planDir,
-        env: { ...process.env, ...o.env, BAKEOFF_CELL_DIR: o.cellRepo, BAKEOFF_OUT: o.outFile, BAKEOFF_PLAN_DIR: o.planDir },
+        env: { ...(o.baseEnv ?? process.env), ...o.env, BAKEOFF_CELL_DIR: o.cellRepo, BAKEOFF_OUT: o.outFile, BAKEOFF_PLAN_DIR: o.planDir },
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });

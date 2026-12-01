@@ -19,6 +19,23 @@ import { globMatches } from "./blind.ts";
 import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
 import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
 import {
+  cellHomeEnv,
+  confinedEnv,
+  homeCatches,
+  launchCount,
+  prepareCellSandbox,
+  renderProfile,
+  resolveSandboxMode,
+  SANDBOX_EXEC,
+  seedAuth,
+  watchViolations,
+  wrap,
+  type CellSandbox,
+  type SandboxMode,
+  type Violation,
+  type ViolationWatch,
+} from "./sandbox.ts";
+import {
   DEFAULT_GLOBAL_WATCH,
   DEFAULT_WATCH_IGNORE,
   type AttemptRecord,
@@ -29,6 +46,7 @@ import {
   type CellId,
   type CellOutcome,
   type CellResult,
+  type CellSandboxRecord,
   type ContaminationResult,
   type JudgeSpec,
   type MethodSpec,
@@ -272,6 +290,12 @@ function exec(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.Proce
 
 async function git(args: string[], cwd?: string, logFile?: string): Promise<ExecResult> {
   return exec("git", args, { ...(cwd !== undefined ? { cwd } : {}), ...(logFile !== undefined ? { logFile } : {}), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+}
+
+/** git under a command prefix (sandbox-exec -f <profile>), or plain git when the prefix is empty. */
+async function gitIn(prefix: string[], args: string[], cwd?: string): Promise<ExecResult> {
+  if (prefix.length === 0) return git(args, cwd);
+  return exec(prefix[0]!, [...prefix.slice(1), "/usr/bin/env", "git", ...args], { ...(cwd !== undefined ? { cwd } : {}), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 }
 
 async function gitOk(args: string[], cwd?: string, logFile?: string): Promise<string> {
@@ -524,6 +548,10 @@ interface Ctx {
   /** Tokens spent in outDir (disk at start + every launch since). */
   spent: number;
   budgetStopped: boolean;
+  /** How cells are confined (#296). */
+  sandbox: SandboxMode;
+  /** Shared package caches for confined cells: <outDir>/cache/{uv,npm,bun}. */
+  cacheDir: string;
 }
 
 const rowTotal = (r: { tokens?: { total: number }; recordTokens?: { input: number; output: number; cacheRead: number; cacheWrite: number } }): number =>
@@ -578,9 +606,32 @@ function resolveOutDir(plan: BakeoffPlan, planDir: string): string {
   return path.resolve(planDir, plan.outDir ?? `${plan.experiment.replace(/[^A-Za-z0-9._-]/g, "-")}-out`);
 }
 
-function cellPaths(outDir: string, cellId: CellId): { dir: string; repo: string; home: string; bin: string } {
+interface CellPaths {
+  dir: string;
+  repo: string;
+  home: string;
+  bin: string;
+  /** TMPDIR of a confined cell. */
+  tmp: string;
+}
+
+function cellPaths(outDir: string, cellId: CellId): CellPaths {
   const dir = path.join(outDir, "cells", cellDirName(cellId));
-  return { dir, repo: path.join(dir, "repo"), home: path.join(dir, "home"), bin: path.join(dir, "bin") };
+  return { dir, repo: path.join(dir, "repo"), home: path.join(dir, "home"), bin: path.join(dir, "bin"), tmp: path.join(dir, "tmp") };
+}
+
+/** sandbox-exec prefix for harness-run commands in a cell (git after the builder, scoring); [] unless seatbelt. */
+function cellPrefix(ctx: Ctx, p: CellPaths): string[] {
+  if (ctx.sandbox !== "seatbelt") return [];
+  const prof = path.join(p.dir, "sandbox", "profile.sb");
+  return fs.existsSync(prof) ? [SANDBOX_EXEC, "-f", fs.realpathSync(prof)] : [];
+}
+
+/** The confined env for commands the harness runs in a cell (scoring): cell HOME, caches, scrubbed host handles. */
+function cellCmdEnv(ctx: Ctx, p: CellPaths): NodeJS.ProcessEnv | undefined {
+  if (ctx.sandbox === "off") return undefined;
+  fs.mkdirSync(p.tmp, { recursive: true });
+  return confinedEnv(cellHomeEnv(p.home, p.tmp, ctx.cacheDir));
 }
 
 /** Last ledger row per cellId. */
@@ -614,15 +665,24 @@ function realCacheEnv(): Record<string, string> {
   };
 }
 
-/** Env for base.setup and method.init: isolated HOME + XDG dirs, real package caches. */
-function initEnv(p: { dir: string; repo: string; home: string; bin: string }, builder: BuilderSpec, planDir: string): NodeJS.ProcessEnv {
+/**
+ * Env for base.setup and method.init: isolated HOME + XDG dirs. sandbox off: the real package
+ * caches (pre-#296); otherwise the cell's TMPDIR, the shared <outDir>/cache and no host handles.
+ */
+function initEnv(p: CellPaths, builder: BuilderSpec, planDir: string, mode: SandboxMode = "off", cacheDir?: string): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv =
+    mode === "off"
+      ? {
+          ...process.env,
+          ...realCacheEnv(),
+          HOME: p.home,
+          XDG_CONFIG_HOME: path.join(p.home, ".config"),
+          XDG_DATA_HOME: path.join(p.home, ".local", "share"),
+          XDG_CACHE_HOME: path.join(p.home, ".cache"),
+        }
+      : confinedEnv(cellHomeEnv(p.home, p.tmp, cacheDir));
   return {
-    ...process.env,
-    ...realCacheEnv(),
-    HOME: p.home,
-    XDG_CONFIG_HOME: path.join(p.home, ".config"),
-    XDG_DATA_HOME: path.join(p.home, ".local", "share"),
-    XDG_CACHE_HOME: path.join(p.home, ".cache"),
+    ...base,
     BAKEOFF_CELL_DIR: p.repo,
     BAKEOFF_CELL_HOME: p.home,
     BAKEOFF_CELL_BIN: p.bin,
@@ -632,16 +692,23 @@ function initEnv(p: { dir: string; repo: string; home: string; bin: string }, bu
   };
 }
 
-/** Builder env: the REAL home (logins), the cell bin first on PATH, claude flags. */
-function builderEnv(p: { dir: string; repo: string; home: string; bin: string }, builder: BuilderSpec): Record<string, string> {
+/**
+ * Builder env. sandbox off (pre-#296): the REAL home (logins), the cell bin first on PATH. Otherwise
+ * the cell HOME / XDG / TMPDIR / caches, the seeded logins, and the cell shims first on PATH (the
+ * shim runs the agent CLI under the cell policy).
+ */
+function builderEnv(p: CellPaths, builder: BuilderSpec, mode: SandboxMode = "off", o: { sb?: CellSandbox; auth?: Record<string, string>; cacheDir?: string } = {}): Record<string, string> {
+  const front = o.sb !== undefined && mode !== "off" ? `${o.sb.binDir}${path.delimiter}` : "";
   return {
     ...launchShape(builder.agent).env,
+    ...(mode !== "off" ? cellHomeEnv(p.home, p.tmp, o.cacheDir) : {}),
+    ...(o.auth ?? {}),
     ...(builder.env ?? {}),
     BAKEOFF_CELL_DIR: p.repo,
     BAKEOFF_CELL_HOME: p.home,
     BAKEOFF_CELL_BIN: p.bin,
     BAKEOFF_BUILDER_AGENT: builder.agent,
-    PATH: `${p.bin}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${front}${p.bin}${path.delimiter}${process.env.PATH ?? ""}`,
   };
 }
 
@@ -673,11 +740,20 @@ async function resolveVersions(ctx: Ctx): Promise<Record<string, string>> {
       continue;
     }
     fs.mkdirSync(vhome, { recursive: true });
-    const r = await exec("/bin/sh", ["-c", m.versionCmd], {
-      cwd: ctx.planDir,
-      env: { ...process.env, ...realCacheEnv(), HOME: vhome, XDG_CONFIG_HOME: path.join(vhome, ".config"), XDG_DATA_HOME: path.join(vhome, ".local", "share"), XDG_CACHE_HOME: path.join(vhome, ".cache") },
-      timeoutMs: 300_000,
-    });
+    let cmd: [string, string[]] = ["/bin/sh", ["-c", m.versionCmd]];
+    let env: NodeJS.ProcessEnv = { ...process.env, ...realCacheEnv(), HOME: vhome, XDG_CONFIG_HOME: path.join(vhome, ".config"), XDG_DATA_HOME: path.join(vhome, ".local", "share"), XDG_CACHE_HOME: path.join(vhome, ".cache") };
+    if (ctx.sandbox !== "off") {
+      const vtmp = path.join(vhome, ".tmp");
+      fs.mkdirSync(vtmp, { recursive: true });
+      fs.mkdirSync(ctx.cacheDir, { recursive: true });
+      env = confinedEnv(cellHomeEnv(vhome, vtmp, ctx.cacheDir));
+      if (ctx.sandbox === "seatbelt") {
+        const prof = path.join(ctx.outDir, "version-home.sb");
+        fs.writeFileSync(prof, renderProfile({ cellDir: vhome, cacheDir: ctx.cacheDir, realHome: os.homedir(), tag: "ACHBK_version" }));
+        cmd = [SANDBOX_EXEC, ["-f", prof, "/bin/sh", "-c", m.versionCmd]];
+      }
+    }
+    const r = await exec(cmd[0], cmd[1], { cwd: ctx.planDir, env, timeoutMs: 300_000 });
     const first = r.stdout.split("\n").map((l) => l.trim()).find((l) => l !== "");
     if (r.code === 0 && first !== undefined) existing[m.id] = first;
     else {
@@ -715,7 +791,7 @@ function classifyAttempt(a: AttemptRecord): "done" | "retryable" | "provider-lim
   return "fatal";
 }
 
-async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number): Promise<{ rec: AttemptRecord; result?: RunResult }> {
+async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number, cellHome?: string): Promise<{ rec: AttemptRecord; result?: RunResult }> {
   const startedAt = Date.now();
   let result: RunResult | undefined;
   let thrown: unknown;
@@ -780,6 +856,8 @@ async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number): 
         startedAt,
         endedAt,
         ...(spec.effort !== undefined ? { requestedEffort: spec.effort } : {}),
+        // A confined builder writes its transcripts below the cell HOME (#296).
+        ...(cellHome !== undefined ? { claudeProjectsDir: path.join(cellHome, ".claude", "projects"), codexSessionsDir: path.join(cellHome, ".codex", "sessions") } : {}),
       });
       if (m !== null) rec.tokens = m;
     } catch (e) {
@@ -795,7 +873,14 @@ function totalOf(a: AttemptRecord): number {
   return t === undefined ? 0 : t.input + t.output + t.cacheRead + t.cacheWrite;
 }
 
-async function writeDiff(cell: PlannedCell, repo: string, baseSha: string, dir: string): Promise<{ diffPath: string; diffStats: CellResult["diffStats"]; warnings: string[] }> {
+async function writeDiff(cell: PlannedCell, repo: string, baseSha: string, dir: string, prefix: string[] = []): Promise<{ diffPath: string; diffStats: CellResult["diffStats"]; warnings: string[] }> {
+  // The builder controlled this repo (.git/config filters, fsmonitor, hooks): a confined cell's git runs under its policy.
+  const git = (args: string[], cwd?: string): Promise<ExecResult> => gitIn(prefix, args, cwd);
+  const gitOk = async (args: string[], cwd?: string): Promise<string> => {
+    const r = await git(args, cwd);
+    if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed (${r.code ?? r.error}): ${r.stderr.trim().slice(-500)}`);
+    return r.stdout;
+  };
   await gitOk(["add", "-A"], repo);
   const diffPath = path.join(dir, "diff.patch");
   // --output: git writes the bytes itself (no utf8 decode of stdout chunks).
@@ -821,13 +906,37 @@ async function writeDiff(cell: PlannedCell, repo: string, baseSha: string, dir: 
   return { diffPath, diffStats: { files, added, removed }, warnings };
 }
 
-async function scoreCell(ctx: Ctx, cellId: CellId, p: { dir: string; repo: string }, result: CellResult): Promise<void> {
+async function scoreCell(ctx: Ctx, cellId: CellId, p: CellPaths, result: CellResult): Promise<void> {
   const timeoutMs = ctx.plan.contract.scoreTimeoutMs ?? DEFAULT_SCORE_TIMEOUT_MS;
-  result.acceptance = await runScore(ctx.plan.contract.acceptanceCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "acceptance.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+  // The scorer runs the built code: confined like the builder (#296).
+  const prefix = cellPrefix(ctx, p);
+  const baseEnv = cellCmdEnv(ctx, p);
+  const conf = { ...(prefix.length > 0 ? { prefix } : {}), ...(baseEnv !== undefined ? { baseEnv } : {}) };
+  result.acceptance = await runScore(ctx.plan.contract.acceptanceCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "acceptance.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir }, ...conf });
   if (ctx.plan.contract.smokeCmd !== undefined) {
-    result.smoke = await runScore(ctx.plan.contract.smokeCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "smoke.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir } });
+    result.smoke = await runScore(ctx.plan.contract.smokeCmd, { cellRepo: p.repo, planDir: ctx.planDir, outFile: path.join(p.dir, "smoke.json"), timeoutMs, env: { BAKEOFF_PLAN_DIR: ctx.planDir }, ...conf });
   } else delete result.smoke;
   progress(ctx, cellId, `scored acc ${result.acceptance.passed}/${result.acceptance.total}${result.acceptance.status !== "ran" ? ` (${result.acceptance.status})` : ""}${result.smoke ? ` smoke ${result.smoke.passed}/${result.smoke.total}${result.smoke.status !== "ran" ? ` (${result.smoke.status})` : ""}` : ""}`);
+}
+
+/** On a retry: keep the previous attempt's HOME (its transcripts) as home.attempt-N and repoint that attempt's paths. */
+function keepAttemptHome(p: CellPaths, attempts: AttemptRecord[]): void {
+  const last = attempts[attempts.length - 1];
+  if (last === undefined || !fs.existsSync(p.home)) return;
+  const kept = `${p.home}.attempt-${last.attempt}`;
+  fs.rmSync(kept, { recursive: true, force: true });
+  fs.renameSync(p.home, kept);
+  const move = (s: string): string => (s === p.home || s.startsWith(p.home + path.sep) ? kept + s.slice(p.home.length) : s);
+  if (last.transcript !== undefined) last.transcript = move(last.transcript);
+  if (last.tokens !== undefined) last.tokens = { ...last.tokens, transcripts: last.tokens.transcripts.map(move) };
+}
+
+function mergeViolations(into: Violation[], add: readonly Violation[]): void {
+  for (const v of add) {
+    const same = into.find((x) => x.process === v.process && x.operation === v.operation && x.target === v.target);
+    if (same !== undefined) same.count += v.count;
+    else into.push({ ...v });
+  }
 }
 
 function parallelNote(parallel: number): string {
@@ -861,6 +970,13 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   let error: string | undefined;
   const shape = launchShape(cell.builder.agent, cell.builder.extraArgs);
   progress(ctx, cell.cellId, "start");
+  // Cell sandbox (#296): the denials this cell's policy reports, launches through its shims, what its HOME caught.
+  const sbx: CellSandboxRecord = { mode: ctx.sandbox, launches: prior?.sandbox?.launches ?? 0, violations: [...(prior?.sandbox?.violations ?? [])], caught: [...(prior?.sandbox?.caught ?? [])] };
+  const sbxNotes = new Set<string>(prior?.sandbox?.notes ?? []);
+  const caughtSet = new Set<string>(sbx.caught);
+  const catchWatch = [...new Set([...DEFAULT_GLOBAL_WATCH, ...(ctx.plan.globalWatch ?? [])])];
+  let violationWatch: ViolationWatch | undefined;
+  let sb: CellSandbox | undefined;
 
   for (;;) {
     const n = attempts.length + 1;
@@ -877,27 +993,46 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     const before = snapshotGlobal(watch);
     let rec: AttemptRecord | undefined;
     let infraError: string | undefined;
+    let auth: Record<string, string> = {};
     try {
+      keepAttemptHome(p, attempts);
       fs.rmSync(p.home, { recursive: true, force: true });
       fs.rmSync(p.bin, { recursive: true, force: true });
+      fs.rmSync(p.tmp, { recursive: true, force: true });
       fs.mkdirSync(p.home, { recursive: true });
       fs.mkdirSync(p.bin, { recursive: true });
+      if (ctx.sandbox !== "off") {
+        fs.mkdirSync(p.tmp, { recursive: true });
+        sb = prepareCellSandbox(ctx.sandbox, p, ctx.cacheDir);
+        sbx.tag = sb.tag;
+        if (sb.profile !== undefined) sbx.profile = sb.profile;
+        sbx.shims = sb.shims;
+        if (violationWatch === undefined && sb.mode === "seatbelt") violationWatch = await watchViolations(sb.tag, path.join(p.dir, "sandbox-violations.ndjson"));
+        const seeded = seedAuth(cell.builder.agent, ctx.sandbox, p.home, { wallMs: ctx.plan.wallMinutes * 60_000 });
+        auth = seeded.env;
+        for (const note of seeded.notes) sbxNotes.add(note);
+      }
       const head = await freshCheckout(ctx, mirror, cell, p.repo, logFile);
       if (head !== ctx.plan.base.sha) throw new Error(`checkout HEAD ${head} != base.sha ${ctx.plan.base.sha}`);
       baseSha = head;
-      const env = initEnv(p, cell.builder, ctx.planDir);
+      const env = initEnv(p, cell.builder, ctx.planDir, ctx.sandbox, ctx.cacheDir);
       for (const [label, cmd] of [["setup", ctx.plan.base.setup], ["init", cell.method.init]] as const) {
         if (cmd === undefined) continue;
         fs.appendFileSync(logFile, `\n[bakeoff] ${label}: ${cmd}\n`);
-        const r = await exec("/bin/sh", ["-c", cmd], { cwd: p.repo, env, logFile });
+        const [c0, a0] = wrap(sb, "/bin/sh", ["-c", cmd]);
+        const r = await exec(c0, a0, { cwd: p.repo, env, logFile });
         if (r.code !== 0) {
           infraError = `${label} failed (${r.code === null ? r.error ?? "signal" : `exit ${r.code}`}): ${(r.stderr || r.stdout).trim().slice(-500)}`;
           break;
         }
       }
+      if (infraError === undefined && sb !== undefined && sb.shims[cell.builder.agent] === undefined) {
+        infraError = `sandbox: no '${cell.builder.agent}' on PATH to confine; the builder was not launched`;
+      }
     } catch (e) {
       infraError = `checkout failed: ${e instanceof Error ? e.message : String(e)}`;
     }
+    for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
     if (infraError !== undefined) {
       // Deterministic: no retry. A failed init may still have leaked into a global dir.
       addGlobal(diffGlobal(before, snapshotGlobal(watch)));
@@ -918,15 +1053,28 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       ...(cell.builder.model !== undefined ? { model: cell.builder.model } : {}),
       ...(cell.builder.effort !== undefined ? { effort: cell.builder.effort } : {}),
       extraArgs: shape.extraArgs,
-      env: builderEnv(p, cell.builder),
+      env: builderEnv(p, cell.builder, ctx.sandbox, { ...(sb !== undefined ? { sb } : {}), auth, cacheDir: ctx.cacheDir }),
       timeoutMs: ctx.plan.wallMinutes * 60_000,
       budget: { wallMs: ctx.plan.wallMinutes * 60_000, maxTurns: BUILD_MAX_TURNS },
       ...(shape.sandbox !== undefined ? { sandbox: shape.sandbox } : {}),
     };
-    const launched = await launch(ctx, cell.builder.agent, spec, n);
+    const shimmed0 = sb !== undefined ? launchCount(sb) : 0;
+    const launched = await launch(ctx, cell.builder.agent, spec, n, ctx.sandbox !== "off" ? p.home : undefined);
     launchedNow = true;
     rec = launched.rec;
     attempts.push(rec);
+    for (const c of homeCatches(p.home, catchWatch)) caughtSet.add(c);
+    if (sb !== undefined) {
+      const shimmed = launchCount(sb) - shimmed0;
+      sbx.launches += shimmed;
+      if (shimmed === 0 && rec.exitStatus !== "launch-error") {
+        // Fail closed: a builder that did not start through the cell shim ran unconfined.
+        error = "sandbox: the builder did not start through the cell sandbox (no shim launch); its work is not trusted";
+        outcome = "error";
+        ctx.log(`[bakeoff] ${cell.cellId}: ${error}`);
+        break;
+      }
+    }
     ctx.spent += totalOf(rec);
     progress(ctx, cell.cellId, `attempt ${n} end exitStatus=${rec.exitStatus} wall=${Math.round(rec.wallMs / 1000)}s tokens=${totalOf(rec)}`);
 
@@ -976,6 +1124,15 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     outcome,
     contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), unrelated: [...unrelated].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
   };
+  if (violationWatch !== undefined) mergeViolations(sbx.violations, await violationWatch.stop());
+  sbx.caught = [...caughtSet].sort();
+  if (sbxNotes.size > 0) sbx.notes = [...sbxNotes];
+  result.sandbox = sbx;
+  if (sbx.violations.length > 0) {
+    const n = sbx.violations.reduce((a, v) => a + v.count, 0);
+    warnings.push(`sandbox blocked ${n} operation(s) outside the cell (see sandbox.violations)`);
+    ctx.log(`[bakeoff] ${cell.cellId}: sandbox blocked ${n} operation(s): ${sbx.violations.slice(0, 5).map((v) => `${v.process} ${v.operation} ${v.target}`).join("; ")}`);
+  }
   if (unrelated.size > 0) {
     warnings.push(unrelatedNote(unrelated.size));
     ctx.log(`[bakeoff] ${cell.cellId}: ${unrelatedNote(unrelated.size)}: [${[...unrelated].join(", ")}]`);
@@ -983,7 +1140,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
 
   if (baseSha !== "" && fs.existsSync(path.join(p.repo, ".git")) && outcome !== "provider-limit") {
     try {
-      const d = await writeDiff(cell, p.repo, baseSha, p.dir);
+      const d = await writeDiff(cell, p.repo, baseSha, p.dir, cellPrefix(ctx, p));
       result.diffPath = d.diffPath;
       result.diffStats = d.diffStats;
       warnings.push(...d.warnings);
@@ -1040,7 +1197,7 @@ async function reclassifyFinished(ctx: Ctx, cell: PlannedCell): Promise<boolean>
   if (unscored) {
     if (c.diffPath === undefined || !fs.existsSync(c.diffPath)) {
       try {
-        const d = await writeDiff(cell, p.repo, c.baseSha, p.dir);
+        const d = await writeDiff(cell, p.repo, c.baseSha, p.dir, cellPrefix(ctx, p));
         c.diffPath = d.diffPath;
         c.diffStats = d.diffStats;
       } catch (e) {
@@ -1072,7 +1229,7 @@ async function reclassifyFinished(ctx: Ctx, cell: PlannedCell): Promise<boolean>
     if ((c.outcome === "done" || c.outcome === "timeout") && fs.existsSync(path.join(p.repo, ".git"))) {
       if (c.diffPath === undefined || !fs.existsSync(c.diffPath)) {
         try {
-          const d = await writeDiff(cell, p.repo, c.baseSha, p.dir);
+          const d = await writeDiff(cell, p.repo, c.baseSha, p.dir, cellPrefix(ctx, p));
           c.diffPath = d.diffPath;
           c.diffStats = d.diffStats;
           for (const w of d.warnings) if (!warnings.includes(w)) warnings.push(w);
@@ -1296,6 +1453,11 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
   const selected = all.filter((c) => onlySet === null || onlySet.has(c.cellId));
   const phases = new Set<BakeoffPhase>(opts.phases !== undefined && opts.phases.length > 0 ? opts.phases : BAKEOFF_PHASES);
   const promptFile = (c: PlannedCell): string => path.join(cellPaths(outDir, c.cellId).dir, "prompt.txt");
+  const ctx0Sandbox = resolveSandboxMode(plan.sandbox);
+  if (ctx0Sandbox === "seatbelt" && (process.platform !== "darwin" || !fs.existsSync(SANDBOX_EXEC))) {
+    throw new HarnessError(`bakeoff: sandbox "seatbelt" needs macOS ${SANDBOX_EXEC}; use "home" (cell HOME only) on this platform`, "USAGE", 2);
+  }
+  opts.log(`[bakeoff] cell sandbox: ${ctx0Sandbox}${ctx0Sandbox === "off" ? " (builders get the real HOME: method installers can write your global agent dirs)" : ""}`);
 
   if (opts.dryRun === true) {
     const entries: DryRunEntry[] = selected.map((c) => {
@@ -1313,7 +1475,7 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
           wallMs: plan.wallMinutes * 60_000,
           extraArgs: shape.extraArgs,
           ...(shape.sandbox?.permissionMode !== undefined ? { permissionMode: shape.sandbox.permissionMode } : {}),
-          envKeys: Object.keys(builderEnv(p, c.builder)).sort(),
+          envKeys: Object.keys(builderEnv(p, c.builder, ctx0Sandbox, { cacheDir: path.join(outDir, "cache") })).sort(),
         },
       };
     });
@@ -1347,6 +1509,8 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
     progressFile: path.join(outDir, "progress.log"),
     spent: plan.maxTokens !== undefined ? spentOnDisk(outDir, all) : 0,
     budgetStopped: false,
+    sandbox: ctx0Sandbox,
+    cacheDir: path.join(outDir, "cache"),
   };
 
   if (phases.has("build")) {

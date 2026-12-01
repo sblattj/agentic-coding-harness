@@ -80,6 +80,8 @@ function fixture(name: string, edit: (p: Record<string, unknown>, ctx: { watch: 
     wallMinutes: 1,
     judge: { agent: "claude" },
     globalWatch: [watch],
+    // These tests drive an in-process fake builder (no CLI launch to confine); the cell sandbox has its own tests (bakeoff-sandbox.test.ts).
+    sandbox: "off",
   };
   edit(raw, { watch, dir });
   const planPath = path.join(dir, "plan.json");

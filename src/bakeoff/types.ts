@@ -117,6 +117,12 @@ export interface BakeoffPlan {
     /** true: every change counts as contamination (no method-related / unrelated split). Default false. */
     strict?: boolean;
   };
+  /**
+   * How each cell is confined (#296, docs/BAKEOFF.md "Cell sandbox"). auto (default): seatbelt on
+   * macOS, home elsewhere. seatbelt: cell HOME plus a Seatbelt policy that denies every write
+   * outside the cell. home: cell HOME only. off: the pre-#296 behaviour (builders get the real HOME).
+   */
+  sandbox?: "auto" | "seatbelt" | "home" | "off";
   /** Output dir, default <plan dir>/<experiment>-out. */
   outDir?: string;
 }
@@ -127,6 +133,7 @@ export const DEFAULT_GLOBAL_WATCH = [
   "~/.agents/skills", "~/.codex/prompts", "~/.codex/skills", "~/.codex/agents",
   "~/.gemini/commands", "~/.cursor/commands", "~/.config/opencode/commands",
   "~/.kittify", "~/.spec-kitty", "~/.qwen", "~/.kilocode",
+  "~/.agent", "~/.augment", "~/.amazonq", "~/.windsurf", "~/.kiro/prompts",
 ];
 
 /** Changes here are host noise (Claude Code's own skill sync), dropped before classifying. */
@@ -194,6 +201,32 @@ export interface AttemptRecord {
   recordTokens?: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
 
+export interface SandboxViolation {
+  process: string;
+  /** Seatbelt operation, e.g. file-write-create, network-outbound. */
+  operation: string;
+  target: string;
+  count: number;
+}
+
+export interface CellSandboxRecord {
+  mode: "seatbelt" | "home" | "off";
+  /** The tag every deny message of this cell's policy ends with. */
+  tag?: string;
+  /** <cell>/sandbox/profile.sb (seatbelt). */
+  profile?: string;
+  /** Agent CLIs the cell shimmed: name -> real binary. */
+  shims?: Record<string, string>;
+  /** Shim launch lines over all attempts. A builder launch that adds none fails the cell. */
+  launches: number;
+  /** Denials the kernel reported for this cell's tag (best effort: not every process gets reported). */
+  violations: SandboxViolation[];
+  /** Global agent dirs an installer filled in the cell HOME instead of the real one ("~/.claude/commands (15)"). */
+  caught: string[];
+  /** Login seeding notes (token expiry, missing login). Never a token. */
+  notes?: string[];
+}
+
 export interface ContaminationResult {
   ok: boolean;
   /**
@@ -232,6 +265,8 @@ export interface CellResult {
   acceptance?: ScoreResult;
   smoke?: ScoreResult;
   contamination?: ContaminationResult;
+  /** How the cell was confined, and what the confinement blocked or caught (#296). */
+  sandbox?: CellSandboxRecord;
   /** Real errors only (init failed, launch error, diff failed, ...). */
   error?: string;
   /** Notes that do not make the cell fail: "work left on branch X", "scored partial work ...", a parallel global-diff caveat. */

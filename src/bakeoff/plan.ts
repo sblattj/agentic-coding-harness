@@ -82,6 +82,7 @@ export const BakeoffPlanSchema = z
       })
       .strict()
       .optional(),
+    sandbox: z.enum(["auto", "seatbelt", "home", "off"]).optional(),
     outDir: z.string().min(1).optional(),
   })
   .strict()
