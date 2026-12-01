@@ -1,0 +1,3 @@
+{"ach_chain":{"v":1,"run":"R1"},"type":"session","agent":"kiro","sessionId":"k-1"}
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"kiro","usage":{"agent":"kiro","model":"kiro-m","inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{"tokensAvailable":false,"credits":0.25}}}
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"kiro","usage":{"agent":"kiro","model":"kiro-m","inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{"tokensAvailable":false,"credits":0.5}}}

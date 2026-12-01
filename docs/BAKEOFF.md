@@ -346,13 +346,37 @@ the attempt's time window and the requested effort; it folds in subagent
 transcripts. The RunResult token totals are kept beside it as
 `recordTokens`, a control.
 
-Sources per builder: claude reads its project jsonl (+ subagents), codex its
-rollouts (+ spawned sub-agent rollouts). agy (Antigravity) keeps no
-plain-text transcript, so its measure sums the run's canonical `usage`
-events in ach's own raw log (`raw/agy-<session>.jsonl`, lines of other runs
-of a resumed session skipped by `ach_chain.run`); thinking tokens sit inside
-`output`. agy reports no effort, so `effortSeen` is empty for agy cells.
-Other agents get no `tokens` measure, only `recordTokens`.
+Sources per builder (every adapter in the registry, #313). `source` on the
+measure says which kind it is: `host` is the builder CLI's own session
+store, independent of ach; `ach-raw` sums the run's canonical `usage` events
+in ach's raw log (`raw/<agent>-<session>.jsonl`, lines of other runs of a
+resumed session skipped by `ach_chain.run`, placeholder records with
+`extra.tokensAvailable: false` never counted). An `ach-raw` measure holds the
+same numbers as `recordTokens`, so it is not an independent check. Reasoning
+always sits inside `output` (added in where the host keeps it separate).
+
+| builder | source | what it reads | effort |
+|---|---|---|---|
+| claude | host | project jsonl + `subagents/*.jsonl`, deduped by `message.id` | assistant `effort`, api-request config |
+| codex | host | rollouts + spawned sub-agent rollouts | `turn_context` |
+| agy | ach-raw | Antigravity keeps no plain-text transcript | none reported |
+| opencode | host | `opencode.db` `session` rows (`<home>/.local/share/opencode`, or `$XDG_DATA_HOME` for the operator's own HOME): the run's root session (native `ses_` id from the raw log's `session` event or the record, else the top-level session of the cwd in the time window) plus every child session (`parent_id`, task-tool sub-agents, which ach's raw log never sees). `tokens_reasoning` is added to `output`. Needs the `sqlite3` CLI; without the db it falls back to ach-raw | `model.variant` |
+| gemini | host | `<home>/.gemini/tmp/*/chats/session-*.jsonl` for the session (rewritten messages deduped by id, last wins) plus `chats/<sessionId>/*.jsonl` sub-agents. `input` minus `cached` is input, `thoughts` and `tool` are added to `output`. Holds the builder model's turns only: the CLI's own utility-model calls are in ach's raw log (`usage.extra.raw.models`) but not here, and `notes` says so | none reported |
+| copilot | host | `<home>/.copilot/session-state/<sessionId>/events.jsonl`: the last `session.shutdown` `modelMetrics` minus the last shutdown before the attempt started (a resume; the counts are cumulative). Cache slices are split out of `inputTokens` | `session.model_change` `reasoningEffort` |
+| prime | host | `<home>/.prime/agent/sessions/<sessionId>.jsonl` assistant `usage` plus `session-artifacts/<sessionId>/**/*.jsonl` child sessions | `thinking_level_change` |
+| cursor | ach-raw | cursor's `store.db` keeps no token counts; the raw log holds its single `result.usage` | none |
+| null | ach-raw | the test adapter's synthetic usage | none |
+| agents.d descriptors | ach-raw | a `metering: "tap"` descriptor's usage records | none |
+| kiro, kiro-ide | **none** | no token counts anywhere (usage records are `tokensAvailable: false` or zeros; only credits) | none |
+
+A host-store builder falls back to ach-raw when its store has no matching
+session. **No token data is never a zero:** for kiro, kiro-ide and a
+`metering: "none"` descriptor the attempt gets `tokensUnavailable: {reason,
+credits?}` instead of `tokens` (kiro's credits summed over the run), the
+page shows `n/a (no token data, N credits)`, and progress lines print
+`tokens=n/a`. A cell whose attempts are only partly measured shows the sum
+marked `partial`. Budgets (`maxTokens`) still add `recordTokens` for such
+attempts, so an unmeasured builder can not hide spend it did report.
 
 **Advisor.** Claude builders run with the user's advisor model when one is
 configured. Its calls show up as `usage.iterations[]` entries of type

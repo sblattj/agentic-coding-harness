@@ -1,0 +1,2 @@
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"mytool","usage":{"agent":"mytool","model":"tap-m","inputTokens":10,"outputTokens":3,"cacheReadTokens":4,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"mytool","usage":{"agent":"mytool","model":"tap-m","inputTokens":5,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}

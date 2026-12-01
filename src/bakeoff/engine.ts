@@ -56,6 +56,7 @@ import {
   type JudgeSpec,
   type MethodSpec,
   type TokenMeasure,
+  type TokenUnavailable,
 } from "./types.ts";
 
 // ------------------------------------------------------------------ deps
@@ -70,8 +71,15 @@ export interface MeasureInput {
   requestedEffort?: string;
   claudeProjectsDir?: string;
   codexSessionsDir?: string;
+  /** ach run id: scopes a raw log several runs of one session append to. */
+  runId?: string;
+  /** The HOME the builder ran under (a confined cell); host stores resolve below it. */
+  home?: string;
+  /** RunRecord.metering of a custom (agents.d) agent: "none" = no usage source. */
+  metering?: string;
 }
-export type MeasureFn = (o: MeasureInput) => TokenMeasure | null;
+/** A measure, an explicit "this builder reports no tokens" (never a zero), or null (nothing found). */
+export type MeasureFn = (o: MeasureInput) => TokenMeasure | TokenUnavailable | null;
 
 export interface BlindDeps {
   buildBlindSet(o: { cells: CellResult[]; methods: MethodSpec[]; dir: string }): {
@@ -127,7 +135,7 @@ async function preflightAgy(ctx: Ctx, models: (string | undefined)[], what: stri
 // Literal specifiers so a compiled binary bundles the siblings.
 async function loadMeasure(): Promise<MeasureFn> {
   const m = await import("./measure.ts");
-  return m.measureTranscripts;
+  return (o) => m.measureTranscripts(o) ?? m.tokensUnavailable(o);
 }
 async function loadBlind(): Promise<BlindDeps> {
   const m = await import("./blind.ts");
@@ -872,12 +880,14 @@ async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number, c
   const limit =
     result.exitStatus !== "success" && (result.providerLimit === true || providerLimitReason(result.events ?? []) !== null);
   let transcript: string | undefined;
+  let metering: string | undefined;
   let recordTokens = sumTokens(result);
   if (ctx.stateDir !== undefined) {
     const rec = readRunRecord(ctx.stateDir, result.runId);
     if (rec !== null) {
       const t = resolveRawTranscript(ctx.stateDir, rec);
       if (t !== "") transcript = t;
+      if (rec.metering !== undefined) metering = rec.metering;
       if (rec.totals !== undefined) {
         recordTokens = { input: rec.totals.inputTokens, output: rec.totals.outputTokens, cacheRead: rec.totals.cacheReadTokens, cacheWrite: rec.totals.cacheWriteTokens };
       }
@@ -908,16 +918,23 @@ async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number, c
         startedAt,
         endedAt,
         ...(spec.effort !== undefined ? { requestedEffort: spec.effort } : {}),
+        ...(metering !== undefined ? { metering } : {}),
         // A confined builder writes its transcripts below the cell HOME (#296).
         ...(cellHome !== undefined ? { home: cellHome, claudeProjectsDir: path.join(cellHome, ".claude", "projects"), codexSessionsDir: path.join(cellHome, ".codex", "sessions") } : {}),
       });
-      if (m !== null) rec.tokens = m;
+      if (m !== null) {
+        if ("reason" in m) rec.tokensUnavailable = m;
+        else rec.tokens = m;
+      }
     } catch (e) {
       ctx.log(`[bakeoff] warning: token measure failed for run ${result.runId}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return { rec, result };
 }
+
+/** Progress-line tokens: "n/a" for a builder that reports none, never a confident 0. */
+const tokensLabel = (a: AttemptRecord): string => (a.tokens === undefined && a.tokensUnavailable !== undefined ? "n/a" : String(totalOf(a)));
 
 function totalOf(a: AttemptRecord): number {
   if (a.tokens !== undefined) return a.tokens.total;
@@ -1146,7 +1163,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       }
     }
     ctx.spent += totalOf(rec);
-    progress(ctx, cell.cellId, `attempt ${n} end exitStatus=${rec.exitStatus} wall=${Math.round(rec.wallMs / 1000)}s tokens=${totalOf(rec)}`);
+    progress(ctx, cell.cellId, `attempt ${n} end exitStatus=${rec.exitStatus} wall=${Math.round(rec.wallMs / 1000)}s tokens=${tokensLabel(rec)}`);
 
     // Contamination: global installers, then foreign markers.
     const after = snapshotGlobal(watch);
@@ -1578,7 +1595,7 @@ async function reviewPhase(ctx: Ctx, results: BakeoffResultsFile): Promise<Bakeo
         final = row;
         ctx.spent += totalOf(rec);
         fs.appendFileSync(judgeSpendFile(ctx.outDir), JSON.stringify({ letter, attempt, tokens: totalOf(rec), at: new Date().toISOString() }) + "\n");
-        progress(ctx, `judge:${letter}`, `attempt ${attempt} end exitStatus=${rec.exitStatus} tokens=${totalOf(rec)}`);
+        progress(ctx, `judge:${letter}`, `attempt ${attempt} end exitStatus=${rec.exitStatus} tokens=${tokensLabel(rec)}`);
         if (classifyAttempt(rec) === "retryable" && retriesUsed < retries && !overBudget(ctx)) {
           retriesUsed++;
           ctx.log(`[bakeoff] judge ${letter}: attempt ${attempt} ${rec.exitStatus}; retry ${retriesUsed}/${retries}`);

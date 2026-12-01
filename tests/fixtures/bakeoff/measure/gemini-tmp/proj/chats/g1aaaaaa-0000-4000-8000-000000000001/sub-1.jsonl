@@ -1,0 +1,2 @@
+{"sessionId":"sub-1","kind":"subagent"}
+{"id":"s1","type":"gemini","model":"gem-flash","tokens":{"input":2985,"output":99,"cached":249,"thoughts":27,"tool":0,"total":3111}}

@@ -181,6 +181,19 @@ export interface TokenMeasure {
   transcripts: string[];
   /** Skill / slash-command names the host listed as available at session start (claude init event; codex: from skill files seen). */
   visibleNames: string[];
+  /** Where the counts came from: "host" = the builder CLI's own session store (independent of ach),
+   *  "ach-raw" = ach's raw log usage events (the same numbers as recordTokens, not an independent check).
+   *  Unset for claude and codex (host transcripts, the original measures). */
+  source?: "host" | "ach-raw";
+  /** Caveats on what the source covers (e.g. gemini's chat log omits the CLI's utility-model calls). */
+  notes?: string[];
+}
+
+/** A builder that exposes no token counts at all: tokens are n/a, never 0. */
+export interface TokenUnavailable {
+  reason: string;
+  /** Credits the builder metered instead (kiro), summed over this run's usage records. */
+  credits?: number;
 }
 
 export interface AttemptRecord {
@@ -197,6 +210,8 @@ export interface AttemptRecord {
   /** RunRecord.rawTranscript (or the host's own transcript path when ach did not copy one). */
   transcript?: string;
   tokens?: TokenMeasure;
+  /** Set instead of `tokens` when the builder reports no token data at all (kiro, a metering:"none" descriptor). */
+  tokensUnavailable?: TokenUnavailable;
   /** RunRecord.totals tokens, kept as a control against TokenMeasure. */
   recordTokens?: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }

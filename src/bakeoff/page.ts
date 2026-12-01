@@ -52,6 +52,19 @@ function cellTokens(c: CellResult): number | undefined {
   const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).total);
   return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
 }
+/** The tokens cell: a builder with no token data says so (with its credits), and a sum over only some attempts is marked partial. */
+function cellTokensText(c: CellResult, fmt: (n: number) => string): string {
+  const total = cellTokens(c);
+  const unavail = c.attempts.filter((a) => !a.tokens && a.tokensUnavailable).map((a) => a.tokensUnavailable as NonNullable<typeof a.tokensUnavailable>);
+  const missing = c.attempts.filter((a) => !a.tokens).length;
+  if (total === undefined) {
+    if (unavail.length === 0) return NA;
+    const credits = unavail.reduce((n, u) => n + (u.credits ?? 0), 0);
+    const cr = unavail.some((u) => u.credits !== undefined) ? `, ${Math.round(credits * 1000) / 1000} credits` : "";
+    return `<span title="${esc(unavail[0]?.reason ?? "")}">n/a (no token data${cr})</span>`;
+  }
+  return missing > 0 ? `${fmt(total)} <span class="grey">(partial: ${missing} of ${c.attempts.length} attempts unmeasured)</span>` : fmt(total);
+}
 function cellAdvisor(c: CellResult): number | undefined {
   const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).advisor ?? 0);
   return t.length ? t.reduce((a, b) => a + b, 0) : undefined;
@@ -317,7 +330,7 @@ export function renderPage(r: BakeoffResults): string {
       frac(accScore(c)),
       frac(smokeScore(c)),
       letter !== undefined ? incompleteText([letter]) : `${s.high}/${s.medium}/${s.low}`,
-      num(cellTokens(c)),
+      cellTokensText(c, fmtTok),
       num(cellAdvisor(c)),
       num(cellExclAdvisor(c)),
       num(cellTokenPart(c, "input")),

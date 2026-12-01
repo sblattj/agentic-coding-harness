@@ -438,6 +438,21 @@ describe("bakeoff engine", () => {
     assert.deepEqual(foreignMarkersIn(["spec-kitty-run"], { id: "a", preamble: "", markers: ["spec-kitty"] }, [{ id: "a", preamble: "", markers: ["spec-kitty"] }, { id: "b", preamble: "", markers: ["spec-kit"] }]), []);
   });
 
+  it("#313: a builder with no token data records tokensUnavailable, never a measured 0", async () => {
+    const f = fixture("no-tokens", (p) => (p.methods = [{ id: "kit", preamble: "", markers: ["speckit"] }]));
+    const d = fakeDriver(builds);
+    const seen: { runId?: string; agent?: string }[] = [];
+    const unavailable: MeasureFn = (o) => {
+      seen.push({ runId: o.runId, agent: o.agent });
+      return { reason: "no token counts", credits: 0.5 };
+    };
+    const out = await runBakeoff(f.plan, { planPath: f.planPath, driver: d, log, phases: BUILD, deps: deps({ measure: unavailable }), only: ["kit:cl:run1"] });
+    const a = out.cells[0]!.attempts[0]!;
+    assert.equal(a.tokens, undefined);
+    assert.deepEqual(a.tokensUnavailable, { reason: "no token counts", credits: 0.5 });
+    assert.ok(seen.length > 0 && seen.every((x) => typeof x.runId === "string"), "the measure gets the run id");
+  });
+
   it("a foreign marker under the checkout's .claude dir is contaminated", async () => {
     const f = fixture("foreign-dir", (p) => (p.methods = [{ id: "kit", preamble: "", markers: ["speckit"] }, { id: "ox", preamble: "", markers: ["opsx"] }]));
     const d = fakeDriver((spec, n, a) => {

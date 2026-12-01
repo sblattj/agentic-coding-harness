@@ -1,0 +1,3 @@
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"null","usage":{"agent":"null","model":"null-model","inputTokens":12,"outputTokens":8,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"null","usage":{"agent":"null","model":"null-model","inputTokens":12,"outputTokens":8,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}
+{"ach_chain":{"v":1,"run":"R0"},"type":"usage","agent":"null","usage":{"agent":"null","model":"null-model","inputTokens":500,"outputTokens":500,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}

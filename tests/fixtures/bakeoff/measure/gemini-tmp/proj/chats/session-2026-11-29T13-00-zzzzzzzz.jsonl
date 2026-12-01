@@ -1,0 +1,2 @@
+{"sessionId":"zzzzzzzz-0000-4000-8000-000000000009","projectHash":"x","startTime":"2026-11-29T13:00:00.000Z","kind":"main"}
+{"id":"a1","type":"gemini","model":"gem-pro","tokens":{"input":777,"output":7,"cached":0,"thoughts":0,"tool":0,"total":784}}

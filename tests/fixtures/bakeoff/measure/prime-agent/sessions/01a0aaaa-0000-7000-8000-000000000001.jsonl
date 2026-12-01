@@ -1,0 +1,5 @@
+{"type":"session","id":"01a0aaaa-0000-7000-8000-000000000001"}
+{"type":"thinking_level_change","thinkingLevel":"high"}
+{"type":"message","message":{"role":"assistant","model":"pr-m","usage":{"input":300,"output":30,"cacheRead":5,"cacheWrite":2,"totalTokens":337}}}
+{"type":"message","message":{"role":"assistant","model":"pr-m","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}}}
+{"type":"child_usage_attributed","usage":{"input":11,"output":1}}

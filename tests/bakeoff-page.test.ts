@@ -194,6 +194,21 @@ describe("bakeoff page", () => {
     assert.ok(!html.includes("advisor model"), "no confound line when no advisor iteration was recorded");
   });
 
+  it("#313: a builder with no token data shows 'n/a (no token data)' with its credits; a partial sum is marked", () => {
+    const r = structuredClone(results);
+    const c = r.cells.find((x) => x.cellId === "bare:claude:run1")!;
+    const [a0] = c.attempts;
+    delete a0!.tokens;
+    a0!.tokensUnavailable = { reason: "kiro reports no token counts", credits: 0.75 };
+    let row = renderPage(r).split("<tr").find((x) => x.includes("bare:claude:run1") && x.includes("<td"))!;
+    assert.match(row, /n\/a \(no token data, 0\.75 credits\)/);
+    assert.ok(!/<td>0<\/td>/.test(row.split("</td>")[6] ?? ""), "never a confident 0");
+    c.attempts.push({ ...structuredClone(a0!), attempt: 2, tokens: { ...structuredClone(results.cells.find((x) => x.cellId === "bare:claude:run1")!.attempts[0]!.tokens!) } });
+    delete c.attempts[1]!.tokensUnavailable;
+    row = renderPage(r).split("<tr").find((x) => x.includes("bare:claude:run1") && x.includes("<td"))!;
+    assert.match(row, /partial: 1 of 2 attempts unmeasured/);
+  });
+
   it("token cap: the header shows spent vs cap and a budget stop", () => {
     assert.ok(!html.includes("token cap"));
     const page = renderPage({ ...results, tokensSpent: 1200, maxTokens: 1000, budgetStopped: true });

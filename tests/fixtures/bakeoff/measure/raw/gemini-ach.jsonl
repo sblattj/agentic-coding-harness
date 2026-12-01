@@ -1,0 +1,2 @@
+{"ach_chain":{"v":1,"run":"R1"},"type":"session","agent":"gemini","sessionId":"g1aaaaaa-0000-4000-8000-000000000001"}
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"gemini","usage":{"agent":"gemini","model":"gem-pro","inputTokens":99999,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"extra":{}}}

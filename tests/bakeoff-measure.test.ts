@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { spawnSync } from "node:child_process";
+import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { claudeProjectSlug, measureTranscripts } from "../src/bakeoff/measure.ts";
+import { claudeProjectSlug, measureTranscripts, tokensUnavailable } from "../src/bakeoff/measure.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "bakeoff", "measure");
 const claudeProjectsDir = path.join(FIX, "claude-projects");
@@ -156,7 +157,7 @@ describe("codex", () => {
   it("returns null when nothing is found", () => {
     assert.equal(measureTranscripts({ ...base, sessionId: "does-not-exist" }), null);
     assert.equal(measureTranscripts({ ...base, codexSessionsDir: path.join(FIX, "nowhere") }), null);
-    assert.equal(measureTranscripts({ ...base, agent: "gemini" }), null);
+    assert.equal(measureTranscripts({ ...base, agent: "gemini", geminiDir: path.join(FIX, "nowhere") }), null, "no gemini chats and no raw log");
   });
 });
 
@@ -193,5 +194,139 @@ describe("agy (#302)", () => {
     assert.equal(measureTranscripts(noRaw), null);
     assert.equal(measureTranscripts({ ...agyBase, rawTranscript: path.join(FIX, "nowhere.jsonl") }), null);
     assert.equal(measureTranscripts({ ...agyBase, runId: "R9" }), null, "no usage line of this run");
+  });
+});
+
+// #313: every other builder in the adapter registry. Hand-written fixtures under FIX; a test never runs a builder CLI.
+const raw = (name: string): string => path.join(FIX, "raw", name);
+const NOON = Date.parse("2026-11-29T12:00:00.000Z");
+const at = { cwd: "/tmp/bk/oc", startedAt: NOON, endedAt: NOON + 10_000, runId: "R1", home: path.join(FIX, "no-home") };
+const hasSqlite3 = spawnSync("sqlite3", ["-version"], { stdio: "ignore" }).status === 0;
+
+describe("opencode (#313)", { skip: hasSqlite3 ? false : "sqlite3 CLI not on PATH" }, () => {
+  let tmp: string;
+  let opencodeDb: string;
+  before(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bk-oc-"));
+    opencodeDb = path.join(tmp, "opencode.db");
+    const r = spawnSync("sqlite3", [opencodeDb], { input: fs.readFileSync(path.join(FIX, "opencode", "opencode.sql"), "utf8") });
+    assert.equal(r.status, 0, String(r.stderr));
+  });
+  after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  it("reads the session row named in the raw log plus its child sessions, reasoning folded into output", () => {
+    const m = measureTranscripts({ ...at, agent: "opencode", sessionId: "opencode-fallback", rawTranscript: raw("opencode-ach.jsonl"), opencodeDb, requestedEffort: "high" });
+    assert.ok(m);
+    assert.equal(m.source, "host");
+    // ses_A 6393/181+24/165888 + child ses_B 1000/10+5; ses_Z (another dir) never counts
+    assert.deepEqual(m.tokens, { input: 7393, output: 220, cacheRead: 165888, cacheWrite: 0, reasoning: 29 });
+    assert.equal(m.total, 7393 + 220 + 165888);
+    assert.deepEqual(Object.keys(m.byModel).sort(), ["prov/m-big", "prov/m-small"]);
+    assert.equal(m.subagents, 1);
+    assert.deepEqual(m.effortSeen, { high: 1 });
+    assert.equal(m.effortOk, true);
+  });
+
+  it("finds the root session by directory and time when the raw log names none", () => {
+    const m = measureTranscripts({ ...at, agent: "opencode", opencodeDb, startedAt: 1795950000000, endedAt: 1795950005000 });
+    assert.equal(m?.total, 7393 + 220 + 165888);
+  });
+
+  it("falls back to ach's raw log (labelled, reasoning folded) when the host db is missing", () => {
+    const m = measureTranscripts({ ...at, agent: "opencode", rawTranscript: raw("opencode-ach.jsonl"), opencodeDb: path.join(tmp, "missing.db") });
+    assert.equal(m?.source, "ach-raw");
+    assert.equal(m?.total, 6393 + 181 + 24 + 165888);
+  });
+});
+
+describe("gemini (#313)", () => {
+  const geminiDir = path.join(FIX, "gemini-tmp");
+  const gBase = { ...at, agent: "gemini", sessionId: "g1aaaaaa-0000-4000-8000-000000000001", rawTranscript: raw("gemini-ach.jsonl"), geminiDir };
+
+  it("dedupes rewritten messages (last wins), splits cache out of input, folds thoughts into output, adds subagents", () => {
+    const m = measureTranscripts(gBase);
+    assert.ok(m);
+    assert.equal(m.source, "host");
+    assert.deepEqual(m.tokens, { input: 37736, output: 1626, cacheRead: 35249, cacheWrite: 0, reasoning: 827 });
+    // = the CLI's own total fields (41100 + 30400 + 3111): no double count of a rewritten message
+    assert.equal(m.total, 74611);
+    assert.deepEqual(Object.keys(m.byModel).sort(), ["gem-flash", "gem-pro"]);
+    assert.equal(m.subagents, 1);
+    assert.ok(m.notes?.some((n) => n.includes("utility-model")));
+  });
+
+  it("raw-log fallback when the chat store has no such session", () => {
+    const m = measureTranscripts({ ...gBase, sessionId: "nope0000-0000-4000-8000-000000000000" });
+    assert.equal(m?.source, "ach-raw");
+    assert.equal(m?.total, 100000);
+  });
+});
+
+describe("copilot (#313)", () => {
+  const cBase = { ...at, agent: "copilot", sessionId: "c0000000-0000-4000-8000-000000000001", copilotStateDir: path.join(FIX, "copilot-state") };
+
+  it("this run = last shutdown minus the one before startedAt; cache split out of inputTokens", () => {
+    const m = measureTranscripts({ ...cBase, requestedEffort: "high" });
+    assert.ok(m);
+    assert.equal(m.source, "host");
+    assert.deepEqual(m.tokens, { input: 2098, output: 34, cacheRead: 2048, cacheWrite: 0, reasoning: 10 });
+    assert.equal(m.total, 4180);
+    assert.deepEqual(m.effortSeen, { high: 1 }, "the earlier run's medium is not this run's");
+    assert.equal(m.effortOk, true);
+  });
+
+  it("whole session when every shutdown is inside the run", () => {
+    const m = measureTranscripts({ ...cBase, startedAt: NOON - 3 * 3600_000 });
+    assert.equal(m?.total, 5146 - 2548 + 44 + 2548);
+  });
+});
+
+describe("prime (#313)", () => {
+  it("sums assistant usage of the root session and its children; zero and child_usage_attributed lines skipped", () => {
+    const m = measureTranscripts({ ...at, agent: "prime", sessionId: "01a0aaaa-0000-7000-8000-000000000001", primeAgentDir: path.join(FIX, "prime-agent"), requestedEffort: "high" });
+    assert.ok(m);
+    assert.equal(m.source, "host");
+    assert.deepEqual(m.tokens, { input: 311, output: 31, cacheRead: 5, cacheWrite: 2, reasoning: 0 });
+    assert.equal(m.total, 349);
+    assert.equal(m.subagents, 1);
+    assert.deepEqual(m.effortSeen, { high: 1 });
+  });
+});
+
+describe("raw-log builders: cursor, null, agents.d descriptors (#313)", () => {
+  it("cursor: the result.usage record", () => {
+    const m = measureTranscripts({ ...at, agent: "cursor", rawTranscript: raw("cursor-ach.jsonl") });
+    assert.equal(m?.source, "ach-raw");
+    assert.equal(m?.total, 31778);
+  });
+  it("null: this run's records only", () => {
+    const m = measureTranscripts({ ...at, agent: "null", rawTranscript: raw("null-ach.jsonl") });
+    assert.deepEqual(m?.tokens, { input: 24, output: 16, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+    assert.equal(m?.total, 40);
+  });
+  it("a tap-metered descriptor sums its usage records", () => {
+    const m = measureTranscripts({ ...at, agent: "mytool", rawTranscript: raw("mytool-ach.jsonl"), metering: "tap" });
+    assert.equal(m?.total, 24);
+    assert.equal(tokensUnavailable({ ...at, agent: "mytool", metering: "tap" }), null);
+  });
+});
+
+describe("no token data: explicit, never 0 (#313)", () => {
+  it("kiro: no measure; unavailable with this run's credits", () => {
+    const o = { ...at, agent: "kiro", rawTranscript: raw("kiro-ach.jsonl") };
+    assert.equal(measureTranscripts(o), null, "placeholder records are not a measure");
+    const u = tokensUnavailable(o);
+    assert.ok(u);
+    assert.match(u.reason, /no token counts/);
+    assert.equal(u.credits, 0.75);
+    assert.match(tokensUnavailable({ ...at, agent: "kiro-ide" })?.reason ?? "", /kiro-ide/);
+  });
+  it("a metering:none descriptor is unavailable", () => {
+    const o = { ...at, agent: "mynone", rawTranscript: raw("mynone-ach.jsonl"), metering: "none" };
+    assert.equal(measureTranscripts(o), null);
+    assert.match(tokensUnavailable(o)?.reason ?? "", /metering "none"/);
+  });
+  it("a builder with token data is never unavailable (a missing transcript stays null)", () => {
+    for (const agent of ["claude", "codex", "agy", "opencode", "gemini", "copilot", "prime", "cursor", "null"]) assert.equal(tokensUnavailable({ ...at, agent }), null, agent);
   });
 });

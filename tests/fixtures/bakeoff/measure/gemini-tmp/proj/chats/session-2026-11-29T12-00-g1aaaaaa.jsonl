@@ -1,0 +1,5 @@
+{"sessionId":"g1aaaaaa-0000-4000-8000-000000000001","projectHash":"x","startTime":"2026-11-29T12:00:00.000Z","kind":"main"}
+{"id":"u1","type":"user","content":"hi"}
+{"id":"a1","type":"gemini","model":"gem-pro","tokens":{"input":50000,"output":1,"cached":0,"thoughts":0,"tool":0,"total":50001}}
+{"$set":{"messages":[{"id":"a1","type":"gemini","model":"gem-pro","tokens":{"input":40000,"output":500,"cached":30000,"thoughts":600,"tool":0,"total":41100}},{"id":"a2","type":"gemini","model":"gem-pro","tokens":{"input":30000,"output":200,"cached":5000,"thoughts":200,"tool":0,"total":30400}}]}}
+{"id":"a2","type":"gemini","model":"gem-pro","tokens":{"input":30000,"output":200,"cached":5000,"thoughts":200,"tool":0,"total":30400}}
