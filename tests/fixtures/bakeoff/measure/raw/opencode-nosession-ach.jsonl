@@ -1,0 +1,1 @@
+{"ach_chain":{"v":1,"run":"R1"},"type":"usage","agent":"opencode","usage":{"agent":"opencode","model":"prov/m-big","inputTokens":6393,"outputTokens":181,"cacheReadTokens":165888,"cacheWriteTokens":0,"reasoningTokens":24,"extra":{}}}

@@ -232,6 +232,15 @@ describe("opencode (#313)", { skip: hasSqlite3 ? false : "sqlite3 CLI not on PAT
     assert.equal(m?.total, 7393 + 220 + 165888);
   });
 
+  it("two top-level sessions in the cwd and window: never summed, raw log instead with a note", () => {
+    const wide = { ...at, agent: "opencode", opencodeDb, startedAt: 1795950000000, endedAt: 1795950300000 };
+    assert.equal(measureTranscripts(wide), null, "no raw log: nothing, not ses_A + ses_Y");
+    const m = measureTranscripts({ ...wide, rawTranscript: raw("opencode-nosession-ach.jsonl") });
+    assert.equal(m?.source, "ach-raw");
+    assert.equal(m?.total, 6393 + 181 + 24 + 165888);
+    assert.match(m?.notes?.[0] ?? "", /2 top-level sessions/);
+  });
+
   it("falls back to ach's raw log (labelled, reasoning folded) when the host db is missing", () => {
     const m = measureTranscripts({ ...at, agent: "opencode", rawTranscript: raw("opencode-ach.jsonl"), opencodeDb: path.join(tmp, "missing.db") });
     assert.equal(m?.source, "ach-raw");
@@ -241,24 +250,38 @@ describe("opencode (#313)", { skip: hasSqlite3 ? false : "sqlite3 CLI not on PAT
 
 describe("gemini (#313)", () => {
   const geminiDir = path.join(FIX, "gemini-tmp");
-  const gBase = { ...at, agent: "gemini", sessionId: "g1aaaaaa-0000-4000-8000-000000000001", rawTranscript: raw("gemini-ach.jsonl"), geminiDir };
+  const gBase = { ...at, agent: "gemini", sessionId: "g1aaaaaa-0000-4000-8000-000000000001", geminiDir };
 
-  it("dedupes rewritten messages (last wins), splits cache out of input, folds thoughts into output, adds subagents", () => {
-    const m = measureTranscripts(gBase);
+  it("uses gemini's own per-model result stats: every model, thoughts from total_tokens, other runs skipped", () => {
+    const m = measureTranscripts({ ...gBase, rawTranscript: raw("gemini-ach.jsonl") });
+    assert.ok(m);
+    assert.equal(m.source, "ach-raw");
+    // gem-pro: input_tokens 72985 INCLUDES cached 35249; thoughts = 74611 - 37736 - 35249 - 799 = 827
+    assert.deepEqual(m.byModel["gem-pro"], { input: 37736, output: 1626, cacheRead: 35249, cacheWrite: 0, reasoning: 827 });
+    // gem-util: input_tokens 100 EXCLUDES cached 800 (100 < 800); thoughts = 1000 - 100 - 800 - 60 = 40
+    assert.deepEqual(m.byModel["gem-util"], { input: 100, output: 100, cacheRead: 800, cacheWrite: 0, reasoning: 40 });
+    // gem-over: the slices (300 + 400 + 20) overshoot total_tokens 500: cache and output as reported, input clamped to 80
+    assert.deepEqual(m.byModel["gem-over"], { input: 80, output: 20, cacheRead: 400, cacheWrite: 0, reasoning: 0 });
+    assert.equal(m.total, 74611 + 1000 + 500, "= the sum of the CLI's total_tokens");
+    assert.ok(m.notes?.some((n) => n.includes("thoughts")));
+  });
+
+  it("a run killed before its result line: the chat log, rewritten messages deduped (last wins), sub-agents added", () => {
+    const m = measureTranscripts({ ...gBase, rawTranscript: raw("gemini-killed-ach.jsonl") });
     assert.ok(m);
     assert.equal(m.source, "host");
     assert.deepEqual(m.tokens, { input: 37736, output: 1626, cacheRead: 35249, cacheWrite: 0, reasoning: 827 });
-    // = the CLI's own total fields (41100 + 30400 + 3111): no double count of a rewritten message
+    // = the CLI's own message totals 41100 + 30400 + 3111: a naive sum of every write would be far higher
     assert.equal(m.total, 74611);
     assert.deepEqual(Object.keys(m.byModel).sort(), ["gem-flash", "gem-pro"]);
     assert.equal(m.subagents, 1);
-    assert.ok(m.notes?.some((n) => n.includes("utility-model")));
+    assert.ok(m.notes?.some((n) => n.includes("builder model's turns only")));
   });
 
-  it("raw-log fallback when the chat store has no such session", () => {
-    const m = measureTranscripts({ ...gBase, sessionId: "nope0000-0000-4000-8000-000000000000" });
+  it("no stats and no chat log: the canonical records", () => {
+    const m = measureTranscripts({ ...gBase, sessionId: "nope0000-0000-4000-8000-000000000000", rawTranscript: raw("gemini-canon-ach.jsonl") });
     assert.equal(m?.source, "ach-raw");
-    assert.equal(m?.total, 100000);
+    assert.equal(m?.total, 500);
   });
 });
 

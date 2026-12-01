@@ -22,9 +22,11 @@
 //   opencode opencode.db `session` rows: the root (native ses_ id from the raw log's `session`
 //           event) + child sessions by parent_id (not in ach's raw log). tokens_reasoning is
 //           added to output. Effort: model.variant (#313).
-//   gemini  ~/.gemini/tmp/*/chats/session-*-<id8>.jsonl + chats/<sessionId>/*.jsonl sub-agents;
-//           gemini messages deduped by id; input INCLUDES cached, output EXCLUDES thoughts.
-//           Builder-model turns only: the CLI's utility-model calls are not in it (#313).
+//   gemini  gemini's own per-model result stats, kept verbatim in ach's raw log (usage.extra.raw.models):
+//           every model incl. the CLI's routing / compression calls, thoughts = total_tokens minus the
+//           rest (the run record drops them). A run killed before its result line: the chat log
+//           ~/.gemini/tmp/*/chats/session-*-<id8>.jsonl + chats/<sessionId>/*.jsonl sub-agents,
+//           messages deduped by id (builder-model turns only) (#313).
 //   copilot ~/.copilot/session-state/<id>/events.jsonl: last session.shutdown modelMetrics
 //           (cumulative, so minus the last one before the run); inputTokens INCLUDES cache.
 //   prime   ~/.prime/agent/sessions/<id>.jsonl + session-artifacts/<id>/**/*.jsonl children.
@@ -618,7 +620,14 @@ function measureOpencode(o: MeasureOptions): TokenMeasure | null {
   let roots: OpencodeRow[] = [];
   const ids = [...(o.sessionId?.startsWith("ses_") ? [o.sessionId] : []), ...rawSessionIds(o)].filter((s, i, a) => a.indexOf(s) === i);
   if (ids.length > 0) roots = opencodeRows(db, `id IN (${ids.map(sqlStr).join(", ")})`) ?? [];
-  else roots = opencodeRows(db, `parent_id IS NULL AND directory = ${sqlStr(o.cwd)} AND time_created BETWEEN ${Math.floor(o.startedAt - 60_000)} AND ${Math.ceil(o.endedAt)}`) ?? [];
+  else {
+    roots = opencodeRows(db, `parent_id IS NULL AND directory = ${sqlStr(o.cwd)} AND time_created BETWEEN ${Math.floor(o.startedAt - 60_000)} AND ${Math.ceil(o.endedAt)}`) ?? [];
+    // Two top-level sessions in one cwd and window: which is this run's is unknown, so never sum both.
+    if (roots.length > 1) {
+      const raw = measureAchRaw(o, true);
+      return raw === null ? null : { ...raw, notes: [`opencode.db has ${roots.length} top-level sessions for this cwd and window; measured from ach's raw log instead`] };
+    }
+  }
   if (roots.length === 0) return measureAchRaw(o, true);
   // Sub-agent (task tool) sessions are their own rows, linked by parent_id: neither in the parent row nor in ach's raw log.
   const family = [...roots];
@@ -692,12 +701,28 @@ function foldGeminiChat(acc: Acc, file: string): boolean {
 }
 
 function measureGemini(o: MeasureOptions): TokenMeasure | null {
+  // gemini's own per-model result stats cover the whole run: the builder model with its sub-agents AND the CLI's
+  // routing / compression calls on other models (often most of the spend). ach keeps them verbatim in the raw
+  // log; its run record maps them without thoughts. Preferred whenever the run reached its result line.
+  const stats = newAcc();
+  const statModels = foldGeminiStats(stats, o);
+  if (statModels.length > 0) {
+    stats.transcripts.push(o.rawTranscript as string);
+    return { ...finish(stats, o.requestedEffort), source: "ach-raw", notes: [`gemini's own per-model result stats (${statModels.join(", ")}), thoughts included; ach's run record omits thoughts`] };
+  }
+  // No result stats (killed or timed-out run): the chat log, which holds the builder model's turns only.
+  const host = measureGeminiChats(o);
+  if (host !== null) return host;
+  return measureAchRaw(o);
+}
+
+function measureGeminiChats(o: MeasureOptions): TokenMeasure | null {
   const tmp = o.geminiDir ?? path.join(homeOf(o), ".gemini", "tmp");
   let projects: string[] = [];
   try {
     projects = fs.readdirSync(tmp).sort();
   } catch {
-    return measureAchRaw(o);
+    return null;
   }
   const sid = o.sessionId !== undefined && !o.sessionId.startsWith("gemini-") ? o.sessionId : undefined;
   let hash: string | undefined;
@@ -716,7 +741,8 @@ function measureGemini(o: MeasureOptions): TokenMeasure | null {
       if (sid !== undefined ? h.sessionId === sid : h.projectHash === hash && inWindow(h.startTime, o)) mains.push({ file: f, id: h.sessionId as string });
     }
   }
-  if (mains.length === 0) return measureAchRaw(o);
+  // Two sessions in one cwd and window: which is this run's is unknown, so never sum both.
+  if (mains.length === 0 || (sid === undefined && mains.length > 1)) return null;
   const acc = newAcc();
   for (const m of mains) {
     foldGeminiChat(acc, m.file);
@@ -727,11 +753,46 @@ function measureGemini(o: MeasureOptions): TokenMeasure | null {
       acc.transcripts.push(f);
     }
   }
+  if (Object.keys(acc.byModel).length === 0) return null;
   return {
     ...finish(acc, o.requestedEffort),
     source: "host",
-    notes: ["gemini's chat log holds the builder model's turns only; the CLI's own utility-model calls (ach's raw log, usage.extra.raw.models) are not in it"],
+    notes: ["the run ended before gemini's result stats: measured from its chat log, which holds the builder model's turns only (the CLI's own calls on other models are missing)"],
   };
+}
+
+/** This run's per-model gemini result stats (usage.extra.raw.models) from ach's raw log. total_tokens is the one
+ *  consistent field: input_tokens INCLUDES cached for some models, EXCLUDES it for others (input_tokens < cached),
+ *  and for some the slices even add up to more than total_tokens. So each model's total is total_tokens; output
+ *  and cache read are taken as reported, uncached input is clamped to what is left, and thoughts are the rest. */
+function foldGeminiStats(acc: Acc, o: MeasureOptions): string[] {
+  if (o.rawTranscript === undefined) return [];
+  const added = new Set<string>();
+  for (const l of readLines(o.rawTranscript)) {
+    if (l.type !== "usage" || !isObj(l.usage)) continue;
+    const chainRun = isObj(l.ach_chain) && typeof l.ach_chain.run === "string" ? l.ach_chain.run : undefined;
+    if (o.runId !== undefined && chainRun !== undefined && chainRun !== o.runId) continue;
+    const models = isObj(l.usage.extra) && isObj(l.usage.extra.raw) && isObj(l.usage.extra.raw.models) ? l.usage.extra.raw.models : {};
+    for (const [model, v] of Object.entries(models)) {
+      if (!isObj(v)) continue;
+      const cached = num(v.cached);
+      const inTok = num(v.input_tokens);
+      const out = num(v.output_tokens);
+      const total = num(v.total_tokens);
+      let uncached = inTok >= cached ? inTok - cached : inTok;
+      let cacheRead = cached;
+      let thoughts = 0;
+      if (total > 0) {
+        cacheRead = Math.min(cached, Math.max(0, total - out));
+        uncached = Math.min(uncached, Math.max(0, total - out - cacheRead));
+        thoughts = Math.max(0, total - out - cacheRead - uncached);
+      }
+      if (uncached + cacheRead + out + thoughts === 0) continue;
+      addTokens(acc, model, { input: uncached, output: out + thoughts, cacheRead, cacheWrite: 0, reasoning: thoughts });
+      added.add(model);
+    }
+  }
+  return [...added];
 }
 
 function inWindow(iso: unknown, o: MeasureOptions): boolean {

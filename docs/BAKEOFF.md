@@ -360,8 +360,8 @@ always sits inside `output` (added in where the host keeps it separate).
 | claude | host | project jsonl + `subagents/*.jsonl`, deduped by `message.id` | assistant `effort`, api-request config |
 | codex | host | rollouts + spawned sub-agent rollouts | `turn_context` |
 | agy | ach-raw | Antigravity keeps no plain-text transcript | none reported |
-| opencode | host | `opencode.db` `session` rows (`<home>/.local/share/opencode`, or `$XDG_DATA_HOME` for the operator's own HOME): the run's root session (native `ses_` id from the raw log's `session` event or the record, else the top-level session of the cwd in the time window) plus every child session (`parent_id`, task-tool sub-agents, which ach's raw log never sees). `tokens_reasoning` is added to `output`. Needs the `sqlite3` CLI; without the db it falls back to ach-raw | `model.variant` |
-| gemini | host | `<home>/.gemini/tmp/*/chats/session-*.jsonl` for the session (rewritten messages deduped by id, last wins) plus `chats/<sessionId>/*.jsonl` sub-agents. `input` minus `cached` is input, `thoughts` and `tool` are added to `output`. Holds the builder model's turns only: the CLI's own utility-model calls are in ach's raw log (`usage.extra.raw.models`) but not here, and `notes` says so | none reported |
+| opencode | host | `opencode.db` `session` rows (`<home>/.local/share/opencode`, or `$XDG_DATA_HOME` for the operator's own HOME): the run's root session (native `ses_` id from the raw log's `session` event or the record, else the top-level session of the cwd in the time window) plus every child session (`parent_id`, task-tool sub-agents, which ach's raw log never sees). Two top-level sessions in one cwd and window are never summed: the measure falls back to ach-raw with a note. `tokens_reasoning` is added to `output`. Needs the `sqlite3` CLI; without the db it falls back to ach-raw | `model.variant` |
+| gemini | ach-raw (killed run: host) | gemini's own per-model result stats, which ach keeps verbatim in the raw log (`usage.extra.raw.models`): every model, including the CLI's routing and compression calls on other models (often most of the spend). `total_tokens` is the one consistent field (`input_tokens` includes `cached` for some models and not for others, and for some the slices add up to more than the total), so each model's total is its `total_tokens`: output and cache read as reported, uncached input clamped to what is left, thoughts the rest (ach's run record omits them). A run killed before its result line has no stats: then the measure reads the chat log `<home>/.gemini/tmp/*/chats/session-*.jsonl` (rewritten messages deduped by id, last wins, plus `chats/<sessionId>/*.jsonl` sub-agents), which holds the builder model's turns only, and `notes` says so | none reported |
 | copilot | host | `<home>/.copilot/session-state/<sessionId>/events.jsonl`: the last `session.shutdown` `modelMetrics` minus the last shutdown before the attempt started (a resume; the counts are cumulative). Cache slices are split out of `inputTokens` | `session.model_change` `reasoningEffort` |
 | prime | host | `<home>/.prime/agent/sessions/<sessionId>.jsonl` assistant `usage` plus `session-artifacts/<sessionId>/**/*.jsonl` child sessions | `thinking_level_change` |
 | cursor | ach-raw | cursor's `store.db` keeps no token counts; the raw log holds its single `result.usage` | none |
@@ -374,8 +374,9 @@ session. **No token data is never a zero:** for kiro, kiro-ide and a
 `metering: "none"` descriptor the attempt gets `tokensUnavailable: {reason,
 credits?}` instead of `tokens` (kiro's credits summed over the run), the
 page shows `n/a (no token data, N credits)`, and progress lines print
-`tokens=n/a`. A cell whose attempts are only partly measured shows the sum
-marked `partial`. Budgets (`maxTokens`) still add `recordTokens` for such
+`tokens=n/a`, and the effort check does not count such an attempt as bad. A
+cell whose attempts are only partly measured shows the sum marked
+`partial`; hovering a tokens cell shows its `source` caveat and `notes`. Budgets (`maxTokens`) still add `recordTokens` for such
 attempts, so an unmeasured builder can not hide spend it did report.
 
 **Advisor.** Claude builders run with the user's advisor model when one is

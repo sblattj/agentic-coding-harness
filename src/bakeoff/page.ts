@@ -63,7 +63,9 @@ function cellTokensText(c: CellResult, fmt: (n: number) => string): string {
     const cr = unavail.some((u) => u.credits !== undefined) ? `, ${Math.round(credits * 1000) / 1000} credits` : "";
     return `<span title="${esc(unavail[0]?.reason ?? "")}">n/a (no token data${cr})</span>`;
   }
-  return missing > 0 ? `${fmt(total)} <span class="grey">(partial: ${missing} of ${c.attempts.length} attempts unmeasured)</span>` : fmt(total);
+  const notes = [...new Set(c.attempts.flatMap((a) => [...(a.tokens?.source === "ach-raw" ? ["from ach's raw log (same numbers as the run record)"] : []), ...(a.tokens?.notes ?? [])]))];
+  const shown = notes.length > 0 ? `<span title="${esc(notes.join("; "))}">${fmt(total)}</span>` : fmt(total);
+  return missing > 0 ? `${shown} <span class="grey">(partial: ${missing} of ${c.attempts.length} attempts unmeasured)</span>` : shown;
 }
 function cellAdvisor(c: CellResult): number | undefined {
   const t = c.attempts.filter((a) => a.tokens).map((a) => (a.tokens as NonNullable<typeof a.tokens>).advisor ?? 0);
@@ -94,7 +96,8 @@ function cellWallMs(c: CellResult): number | undefined {
   return c.attempts.length ? c.attempts.reduce((s, a) => s + a.wallMs, 0) : undefined;
 }
 function cellEffortBad(c: CellResult): boolean {
-  return c.attempts.some((a) => !a.tokens || a.tokens.effortOk === false);
+  // A builder with no token data has no effort record either: n/a, not a failed check.
+  return c.attempts.some((a) => (!a.tokens && !a.tokensUnavailable) || a.tokens?.effortOk === false);
 }
 function cellEffortSeen(c: CellResult): string {
   const m: Record<string, number> = {};
