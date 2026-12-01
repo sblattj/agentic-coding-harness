@@ -14,7 +14,12 @@
 //           and output_tokens INCLUDES reasoning_output_tokens). Effort: turn_context.
 //           Spawned sub-agents write their own rollouts whose session_meta carries
 //           parent_thread_id (also source.subagent.thread_spawn.parent_thread_id).
-// ach's own rawTranscript is a normalized event log, not stream-json: it is read only
+//   agy     no plain-text host transcript; ach's own raw log (raw/agy-<session>.jsonl) holds one
+//           canonical `usage` event per model call plus a residual from result.usage (#302).
+//           Summed per model, same rule as the driver's RunRecord.totals; lines of another
+//           run appended to the same session file (a resume) are skipped by ach_chain.run.
+//           output INCLUDES thinking; agy reports no effort, so effortSeen stays empty.
+// ach's own rawTranscript is a normalized event log, not stream-json: for claude it is read only
 // for a genuine stream-json `system`/`init` line (skills + slash_commands) and, when
 // the host transcript is missing, for its final `usage` accounting.
 import fs from "node:fs";
@@ -26,6 +31,8 @@ import type { ModelTokens, TokenMeasure } from "./types.ts";
 export interface MeasureOptions {
   agent: string;
   sessionId?: string;
+  /** ach run id; scopes a raw log shared by several runs of one session (agy). */
+  runId?: string;
   cwd: string;
   rawTranscript?: string;
   startedAt: number;
@@ -463,9 +470,37 @@ function measureCodex(o: MeasureOptions): TokenMeasure | null {
   return finish(acc, o.requestedEffort);
 }
 
+// ---------------------------------------------------------------- agy
+
+function measureAgy(o: MeasureOptions): TokenMeasure | null {
+  if (o.rawTranscript === undefined || !fs.existsSync(o.rawTranscript)) return null;
+  const acc = newAcc();
+  let seen = false;
+  for (const l of readLines(o.rawTranscript)) {
+    if (l.type !== "usage" || !isObj(l.usage)) continue;
+    const chainRun = isObj(l.ach_chain) && typeof l.ach_chain.run === "string" ? l.ach_chain.run : undefined;
+    if (o.runId !== undefined && chainRun !== undefined && chainRun !== o.runId) continue;
+    const u = l.usage;
+    // Placeholder zeros (extra.tokensAvailable === false) never count, as in the driver's totals.
+    if (isObj(u.extra) && u.extra.tokensAvailable === false) continue;
+    seen = true;
+    addTokens(acc, typeof u.model === "string" && u.model !== "" ? u.model : "unknown", {
+      input: num(u.inputTokens),
+      output: num(u.outputTokens),
+      cacheRead: num(u.cacheReadTokens),
+      cacheWrite: num(u.cacheWriteTokens),
+      reasoning: num(u.reasoningTokens),
+    });
+  }
+  if (!seen) return null;
+  acc.transcripts.push(o.rawTranscript);
+  return finish(acc, o.requestedEffort);
+}
+
 /** Token totals + recorded effort for one builder run; null when no transcript can be found. */
 export function measureTranscripts(o: MeasureOptions): TokenMeasure | null {
   if (o.agent === "claude") return measureClaude(o);
   if (o.agent === "codex") return measureCodex(o);
+  if (o.agent === "agy") return measureAgy(o);
   return null;
 }

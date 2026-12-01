@@ -159,3 +159,39 @@ describe("codex", () => {
     assert.equal(measureTranscripts({ ...base, agent: "gemini" }), null);
   });
 });
+
+describe("agy (#302)", () => {
+  const rawTranscript = path.join(FIX, "raw", "agy-ach.jsonl");
+  const agyBase = { agent: "agy", cwd: "/tmp/bk/cell_agy", rawTranscript, runId: "R1", startedAt: day, endedAt: day + 1000 };
+
+  it("sums the run's usage events from ach's raw log into tokens.total, per model, thinking inside output", () => {
+    const m = measureTranscripts(agyBase);
+    assert.ok(m, "an agy run with a raw transcript is measured");
+    // R1 only: input 1247 + output 363 + cacheRead 1005 + cacheWrite 0
+    assert.equal(m.total, 2615);
+    assert.deepEqual(m.tokens, { input: 1247, output: 363, cacheRead: 1005, cacheWrite: 0, reasoning: 120 });
+    assert.deepEqual(Object.keys(m.byModel).sort(), ["gemini-4-flash", "gemini-4-neon-high", "unknown"]);
+    assert.equal(m.byModel["gemini-4-neon-high"]?.input, 1200);
+    assert.equal(m.byModel["unknown"]?.input, 7, "a model-less residual is kept, under unknown");
+    assert.deepEqual(m.transcripts, [rawTranscript]);
+    assert.equal(m.subagents, 0);
+  });
+
+  it("skips another run appended to the same session log", () => {
+    assert.equal(measureTranscripts({ ...agyBase, runId: "R2" })?.total, 9900);
+    assert.equal(measureTranscripts({ ...agyBase, runId: "R1" })?.total, 2615, "control: R1 excludes R2's 9900");
+  });
+
+  it("records no effort: agy reports none", () => {
+    const m = measureTranscripts({ ...agyBase, requestedEffort: "high" });
+    assert.deepEqual(m?.effortSeen, {});
+    assert.equal(m?.effortOk, false);
+  });
+
+  it("returns null with no raw transcript or no usage events", () => {
+    const { rawTranscript: _drop, ...noRaw } = agyBase;
+    assert.equal(measureTranscripts(noRaw), null);
+    assert.equal(measureTranscripts({ ...agyBase, rawTranscript: path.join(FIX, "nowhere.jsonl") }), null);
+    assert.equal(measureTranscripts({ ...agyBase, runId: "R9" }), null, "no usage line of this run");
+  });
+});

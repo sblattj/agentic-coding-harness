@@ -902,6 +902,7 @@ async function launch(ctx: Ctx, agent: string, spec: RunSpec, attempt: number, c
       const m = ctx.measure({
         agent,
         ...(rec.sessionId !== undefined ? { sessionId: rec.sessionId } : {}),
+        ...(rec.runId !== undefined ? { runId: rec.runId } : {}),
         cwd: spec.cwd ?? process.cwd(),
         ...(transcript !== undefined ? { rawTranscript: transcript } : {}),
         startedAt,

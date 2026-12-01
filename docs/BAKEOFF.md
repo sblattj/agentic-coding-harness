@@ -346,6 +346,14 @@ the attempt's time window and the requested effort; it folds in subagent
 transcripts. The RunResult token totals are kept beside it as
 `recordTokens`, a control.
 
+Sources per builder: claude reads its project jsonl (+ subagents), codex its
+rollouts (+ spawned sub-agent rollouts). agy (Antigravity) keeps no
+plain-text transcript, so its measure sums the run's canonical `usage`
+events in ach's own raw log (`raw/agy-<session>.jsonl`, lines of other runs
+of a resumed session skipped by `ach_chain.run`); thinking tokens sit inside
+`output`. agy reports no effort, so `effortSeen` is empty for agy cells.
+Other agents get no `tokens` measure, only `recordTokens`.
+
 **Advisor.** Claude builders run with the user's advisor model when one is
 configured. Its calls show up as `usage.iterations[]` entries of type
 `advisor_message` (with their own `model`). They are part of `total`, and are
