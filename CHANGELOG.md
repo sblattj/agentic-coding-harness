@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-01
+
+### Fixed
+
+- `ach bakeoff` token measure: cells and judges run on the `agy` (Antigravity) builder got only `recordTokens`, no `tokens` measure, so token comparisons across builders had no agy `tokens.total` and every agy cell showed as unmeasured (Fixes #302). agy keeps no plain-text transcript, so the measure now sums the run's canonical `usage` events from ach's own raw log, per model, by the same rule as the run's recorded totals (lines of a resumed run in the same session file are skipped; thinking tokens stay inside output). agy reports no effort, so `effortSeen` stays empty for agy cells.
+
 ## [0.45.0] - 2026-12-01
 
 ### Fixed
