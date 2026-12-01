@@ -242,10 +242,14 @@ $ ach emit --format langfuse --input …       # post spans to Langfuse / OTel /
   prompt. Token counts are reported `n/a` when no source carries them (kiro-cli 2.21.x) — never
   fabricated zeros; credits and derived context tokens are shown instead. See
   [docs/KIRO.md](docs/KIRO.md).
+- **agy preflight** — `ach preflight --agent agy [--model M] [--home DIR]` and
+  `harness_agy_preflight` check the agy binary, the Google sign-in under the run HOME (`agy models`,
+  no prompt), on macOS that HOME's login keychain link, and the model, before a run starts;
+  `ach bakeoff` runs it once before any agy cell. See [docs/MCP.md](docs/MCP.md).
 - **Run registry + `ach dash`** — live TUI over `<stateDir>/runs` (redraws 2×/s, ANSI status
   glyphs, totals footer); `--json` dumps RunRecords for tools, `--all` widens past the last hour.
 - **Run queue** — `ach queue run plan.txt --max-concurrent 4` launches plan-file slices as detached `ach run` processes, capped by the live runs on the whole machine, with `pre`/`post` hooks, per-slice logs and a state file; see [docs/QUEUE.md](docs/QUEUE.md).
-- **MCP server** — `ach mcp` (stdio JSON-RPC; `ach serve` for streamable HTTP), 10 tools (`harness_run{,_async,_status,_events,_cancel}`, `harness_kiro_preflight`, `report/emit/stats/agents`) so any MCP
+- **MCP server** — `ach mcp` (stdio JSON-RPC; `ach serve` for streamable HTTP), 10 tools (`harness_run{,_async,_status,_events,_cancel}`, `harness_kiro_preflight`, `harness_agy_preflight`, `report/emit/stats/agents`) so any MCP
   client launches runs and reads usage; see [docs/MCP.md](docs/MCP.md).
 - **Emitters** — ATIF v1.7 trajectories (self-validating), OpenTelemetry `gen_ai` spans, Langfuse via OTLP.
   Custom static or env-sourced attributes (`--attr`, `--attr-env`, or the config file's `emit` section) ride on every exported span; `--enricher` adds a JS module for dynamic per-span attributes.

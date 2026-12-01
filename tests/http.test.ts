@@ -31,6 +31,7 @@ const EXPECTED_TOOLS = [
   'harness_run_events',
   'harness_run_cancel',
   'harness_kiro_preflight',
+  'harness_agy_preflight',
 ] as const;
 
 // bun runs .ts natively; node needs the tsx loader (same rule as mcp.test.ts).

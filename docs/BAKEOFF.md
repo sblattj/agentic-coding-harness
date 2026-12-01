@@ -217,6 +217,14 @@ a builder agent with no CLI on PATH is an infrastructure error.
 - agy: `<cell>/home/Library/Keychains` links to your keychains; the policy
   keeps them read-only.
 
+**agy preflight (#301).** When any pending cell's builder, or the judge, is agy,
+the run first runs `ach preflight --agent agy` once per agy model, against a
+probe HOME under `<outDir>/cache` seeded the way a cell HOME is (the real HOME
+with `sandbox: "off"`): the binary, the keychain link (macOS), the sign-in
+(`agy models`, no prompt) and the model. A failed check stops the run before
+any cell starts, with the failed checks and their fixes in the error, instead
+of every agy cell failing late inside its run.
+
 **What the record shows.** `cell.json` carries `sandbox`: `mode`, `tag`,
 `profile`, `shims`, `launches` (shim starts), `violations` (denials reported by
 the kernel: process, operation, target, count) and `caught` (global agent dirs,

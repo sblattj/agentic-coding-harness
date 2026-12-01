@@ -18,6 +18,7 @@ import { HarnessError } from "../core/types.ts";
 import { globMatches } from "./blind.ts";
 import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
 import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
+import { agyPreflight, agyPreflightFailures, type AgyPreflightConfig, type AgyPreflightReceipt } from "../adapters/agy-preflight.ts";
 import {
   agentCommand,
   cellHomeEnv,
@@ -89,6 +90,37 @@ export interface EngineDeps {
   measure?: MeasureFn;
   blind?: BlindDeps;
   renderPage?: RenderPageFn;
+  /** agy preflight (#301); default the real one (src/adapters/agy-preflight.ts). */
+  agyPreflight?: (cfg: AgyPreflightConfig) => Promise<AgyPreflightReceipt>;
+}
+
+/**
+ * #301: before any agy builder cell or agy judge starts, prove the agy binary,
+ * its sign-in and (macOS) the keychain link under a probe HOME seeded the way
+ * a cell HOME is (sandbox "off": the real HOME). One failure stops the run
+ * here instead of failing every agy cell late, inside its run.
+ */
+async function preflightAgy(ctx: Ctx, models: (string | undefined)[], what: string): Promise<void> {
+  const check = ctx.deps.agyPreflight ?? agyPreflight;
+  let home: string | undefined;
+  if (ctx.sandbox !== "off") {
+    home = path.join(ctx.cacheDir, "agy-preflight-home");
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.mkdirSync(home, { recursive: true });
+    seedAuth("agy", ctx.sandbox, home);
+  }
+  try {
+    for (const model of [...new Set(models)]) {
+      const r = await check({ cwd: ctx.outDir, ...(home !== undefined ? { home } : {}), ...(model !== undefined ? { model } : {}) });
+      if (!r.ok) {
+        throw new HarnessError(`bakeoff: agy preflight failed for ${what}${model !== undefined ? ` (model ${model})` : ""}; stopped before any agy run started: ${agyPreflightFailures(r)}`, "PREFLIGHT", 1);
+      }
+      ctx.log(`[bakeoff] agy preflight ok for ${what}${model !== undefined ? ` (model ${model})` : ""}: ${r.checks.map((c) => `${c.name}=${c.status}`).join(" ")}`);
+    }
+  } finally {
+    // rmSync removes the keychain symlink itself, never its target.
+    if (home !== undefined) fs.rmSync(home, { recursive: true, force: true });
+  }
 }
 
 // Literal specifiers so a compiled binary bundles the siblings.
@@ -1611,6 +1643,7 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
     cacheDir: path.join(outDir, "cache"),
   };
 
+  let agyPreflighted = false;
   if (phases.has("build")) {
     const ledger = readLedger(path.join(outDir, "ledger.jsonl"));
     const pending: PlannedCell[] = [];
@@ -1628,6 +1661,12 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
       if (opts.driver === undefined) throw new HarnessError("bakeoff: runBakeoff needs a driver unless dryRun", "USAGE", 2);
       // The claude adapter reads this from process.env, not RunSpec.env (src/adapters/claude.ts useDefaultClaudeConfig).
       if (pending.some((c) => c.builder.agent === "claude") || plan.judge.agent === "claude") process.env.AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG = "1";
+      const agyModels = pending.filter((c) => c.builder.agent === "agy").map((c) => c.builder.model);
+      const agyJudge = phases.has("review") && plan.judge.agent === "agy";
+      if (agyModels.length > 0 || agyJudge) {
+        await preflightAgy(ctx, agyJudge ? [...agyModels, plan.judge.model] : agyModels, agyModels.length > 0 ? `${agyModels.length} agy cell(s)${agyJudge ? " and the agy judge" : ""}` : "the agy judge");
+        agyPreflighted = true;
+      }
       ctx.versions = await resolveVersions(ctx);
       ctx.measure = ctx.deps.measure ?? (await loadMeasure());
       const mirror = await ensureMirror(ctx);
@@ -1666,6 +1705,7 @@ export async function runBakeoff(plan: BakeoffPlan, opts: RunBakeoffOptions): Pr
   if (phases.has("review")) {
     if (opts.driver === undefined) throw new HarnessError("bakeoff: the review phase needs a driver", "USAGE", 2);
     if (plan.judge.agent === "claude") process.env.AGENTIC_CODING_HARNESS_DEFAULT_CLAUDE_CONFIG = "1";
+    if (plan.judge.agent === "agy" && !agyPreflighted) await preflightAgy(ctx, [plan.judge.model], "the agy judge");
     ctx.measure ??= ctx.deps.measure ?? (await loadMeasure());
     results = { ...(await reviewPhase(ctx, results)), endedAt: Date.now(), ...budgetFields(ctx) };
     writeJson(resultsFile, results);

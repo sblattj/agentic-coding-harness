@@ -142,6 +142,7 @@ import {
 import { statsProvenance, type StatsProvenanceRecord } from "./stats-provenance.ts";
 import { markerFor, PROVENANCE_LEGEND, type ProvenanceMap } from "../core/provenance.ts";
 import { kiroPreflight } from "../adapters/kiro-preflight.ts";
+import { agyPreflight } from "../adapters/agy-preflight.ts";
 import {
   dayKey,
   inWindow,
@@ -376,6 +377,11 @@ usage:
                     (same as ach run: --extra-args splits on spaces, --extra-arg is verbatim)
                     (proves binary/auth/agent/model/set_model-ack/MCP over a real
                      ACP handshake; sends NO prompt, so it spends no tokens)
+  ach preflight --agent agy [--model M] [--home DIR] [--cwd DIR] [--json]
+                    (proves the agy binary, the Google sign-in under the run HOME via
+                     \`agy models\`, on macOS that HOME's login keychain link, and that
+                     --model is listed; sends NO prompt. --home is the HOME the run
+                     will use, default \$HOME. Exit 1 if any check failed)
   ach doctor [--agent A] [--model M] [--cwd DIR] [--claude-default-config] [--json]
                  [--kiro-ide-cdp HOST:PORT] [--kiro-ide-port N] [--kiro-ide-bin PATH]
                  (all seven agents by default: binary+version, auth material, model,
@@ -1454,9 +1460,9 @@ function runSummaryText(agent: string, result: RunResult, modelFlag: string | un
 
 // ------------------------------------------------------------ preflight
 
-/** `ach preflight --agent kiro` — see src/adapters/kiro-preflight.ts.
- *  Exit 0 only when no check failed. Kiro is the only agent with a preflight
- *  today; another agent is a USAGE error, never a silent pass. */
+/** `ach preflight --agent kiro|kiro-ide|agy` — see src/adapters/kiro-preflight.ts
+ *  and src/adapters/agy-preflight.ts. Exit 0 only when no check failed. Another
+ *  agent is a USAGE error, never a silent pass. */
 async function cmdPreflight(rest: string[]): Promise<number> {
   const args = parseArgs({
     args: rest,
@@ -1471,6 +1477,7 @@ async function cmdPreflight(rest: string[]): Promise<number> {
       "kiro-ide-cdp": { type: "string" },
       "kiro-ide-port": { type: "string" },
       "kiro-ide-bin": { type: "string" },
+      home: { type: "string" },
       "extra-args": { type: "string", multiple: true },
       "extra-arg": { type: "string", multiple: true },
       json: { type: "boolean", default: false },
@@ -1479,6 +1486,25 @@ async function cmdPreflight(rest: string[]): Promise<number> {
     tokens: true,
   });
   const agent = args.values.agent;
+  if (agent === "agy") {
+    // #301: binary, sign-in under the run HOME, keychain link, model. No prompt.
+    const receipt = await agyPreflight({
+      cwd: args.values.cwd ?? process.cwd(),
+      ...(args.values.home !== undefined ? { home: path.resolve(args.values.home) } : {}),
+      ...(args.values.model !== undefined ? { model: args.values.model } : {}),
+    });
+    if (args.values.json) {
+      process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");
+    } else {
+      for (const c of receipt.checks) {
+        process.stdout.write(`${c.status.padEnd(8)} ${c.name.padEnd(11)} ${c.detail} (${c.ms}ms)\n`);
+        if (c.hint !== undefined) process.stdout.write(`         ${"fix".padEnd(11)} ${c.hint}\n`);
+      }
+      process.stdout.write(`ok       ${String(receipt.ok)}\n`);
+      for (const u of receipt.unproven) process.stdout.write(`unproven ${u}\n`);
+    }
+    return receipt.ok ? 0 : 1;
+  }
   if (agent === "kiro-ide") {
     // No ACP handshake here: the IDE is observed over CDP, read-only. Same
     // rows as `ach doctor --agent kiro-ide`.
@@ -1504,7 +1530,7 @@ async function cmdPreflight(rest: string[]): Promise<number> {
   }
   if (agent !== "kiro") {
     throw new HarnessError(
-      `preflight supports --agent kiro|kiro-ide only (got '${agent ?? "<missing>"}')`,
+      `preflight supports --agent kiro|kiro-ide|agy only (got '${agent ?? "<missing>"}')`,
       "USAGE",
     );
   }
