@@ -63,7 +63,7 @@ JSON-RPC batch arrays are supported.
 
 `tools/list` exposes these tools across transports: `harness_run`, `harness_run_async`,
 `harness_run_status`, `harness_run_events`, `harness_run_cancel`,
-`harness_kiro_preflight`, `harness_report`, `harness_emit`, `harness_stats`,
+`harness_kiro_preflight`, `harness_agy_preflight`, `harness_report`, `harness_emit`, `harness_stats`,
 `harness_agents`. Sections below cover the main ones; the async job tools
 (`harness_run_async` / `_status` / `_events` / `_cancel`) submit a long run and
 poll, page, or cancel it — see [docs/TOOLHIVE.md](TOOLHIVE.md).
@@ -138,6 +138,30 @@ reports `unproven`. It only fails the check when the caller asked for MCP to
 matter (`kiro.requireMcpStartup`, or `kiro.mcpServers` actually forwarded).
 
 CLI equivalent: `harness preflight --agent kiro [--model M] [--kiro-agent A] [--json]`.
+
+### harness_agy_preflight
+
+Prove an Antigravity (`agy`) run's setup **without sending a prompt** (#301):
+
+| check | how | fails when |
+|---|---|---|
+| `executable` | `agy --version` | the binary is missing or exits non-zero |
+| `keychain` | macOS only: `<home>/Library/Keychains` resolves to a dir with a login keychain | the run HOME cannot reach the login keychain, where agy keeps its Google sign-in (keychain search follows HOME). `unproven` off macOS |
+| `auth` | `agy models` with `HOME=<home>` lists models (a model-list call, no tokens) | agy is signed out under that HOME ("Please sign in ...") |
+| `model` | the requested id is in that list | the id is not listed (`unproven` when auth failed) |
+
+| name | type | required | description |
+|---|---|---|---|
+| cwd | string | no | working directory for the agy subprocess |
+| model | string | no | model id that must be listed by `agy models` |
+| home | string | no | the HOME the run will use (default: the server's HOME); in gateway mode it must resolve under the gateway root |
+
+Returns `{ ok, checks[], unproven[], receipt: { cliVersion, home, models } }`.
+Each failed check carries a `hint`. `ach bakeoff` runs this once before any agy
+cell (or an agy judge) starts, against a probe HOME set up the way a cell's is,
+and stops with the failed checks instead of failing every cell late.
+
+CLI equivalent: `ach preflight --agent agy [--model M] [--home DIR] [--json]`.
 
 ### harness_report
 
