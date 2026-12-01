@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-01
+
 ### Fixed
 
 - `ach bakeoff` blind-review judges now run in the same cell sandbox as the builders (Fixes #298). Before, every judge got the real HOME: it saw your global skills, commands and `CLAUDE.md` (so a review depended on whose machine ran it), and it could write `~/.claude`, `~/.codex`, `~/.agents`, `~/.config` and `~` unchecked. Each judge attempt now gets a throwaway HOME / XDG / TMPDIR / CODEX_HOME at `blind/judge-<letter>/` with only its read-only login, starts through the agent CLI shim under the deny-by-default Seatbelt write policy (writable: its own dir and its work dir), and fails closed if it bypassed the shim. Denials and what its HOME caught are recorded in `results.json` `review.judges[].sandbox` and logged. The cell shim now also drops `CLAUDE_CONFIG_DIR`, which pointed a confined claude back at the real config.
