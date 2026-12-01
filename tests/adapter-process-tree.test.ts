@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { AgyAdapter } from '../src/adapters/agy.ts';
 import { ClaudeCodeAdapter } from '../src/adapters/claude.ts';
 import { CodexAdapter } from '../src/adapters/codex.ts';
+import { KiroAcpClient } from '../src/adapters/kiro-acp.ts';
 import { GeminiAdapter } from '../src/adapters/gemini.ts';
 import { ABORT_DRAIN_MS } from '../src/adapters/shared.ts';
 import type { AgentAdapter } from '../src/core/types.ts';
@@ -204,6 +205,95 @@ describe('abort kills the whole agent process tree (launcher + stdio-sharing wor
       reap(pidfile);
     }
   });
+
+  // kiro's ACP transport has its own close(): stdin end -> SIGTERM -> SIGKILL.
+  // Its child must lead a group too, and close() must settle after the
+  // SIGKILL even when an escaped descendant still holds the pipes.
+  for (const [name, env, escaped] of [
+    ['the worker no-ops SIGTERM too', { FIXTURE_WORKER_IGNORES_TERM: '1' }, false],
+    ['the worker escapes the group but keeps the pipes', { FIXTURE_WORKER_ESCAPES: '1' }, true],
+  ] as const) {
+    it(`KiroAcpClient.close() (${name}): settles within its graces and kills the launcher${escaped ? '' : ' and the worker'}`, async () => {
+      const pidfile = join(tmp('pids'), 'pids');
+      const termGraceMs = 200;
+      const killGraceMs = 500;
+      const client = new KiroAcpClient({ command: FIXTURE, args: [], env: { FIXTURE_PIDFILE: pidfile, ...env }, termGraceMs, killGraceMs });
+      try {
+        client.start();
+        assert.ok(await waitFor(() => fixturePids(pidfile).some((p) => p.role === 'worker'), 15000), 'fixture worker never started');
+        const started = Date.now();
+        await within(client.close(), termGraceMs + killGraceMs + ABORT_DRAIN_MS + 2000, 'KiroAcpClient.close()');
+        assert.ok(client.exited, 'client must report exited after close()');
+        assert.ok(Date.now() - started < termGraceMs + killGraceMs + ABORT_DRAIN_MS + 2000);
+        const pids = fixturePids(pidfile);
+        const mustDie = escaped ? pids.filter((p) => p.role === 'parent') : pids;
+        assert.ok(await waitFor(() => mustDie.every((p) => !alive(p.pid)), 2000), `still alive: ${mustDie.filter((p) => alive(p.pid)).map((p) => `${p.role} ${p.pid}`).join(', ')}`);
+      } finally {
+        reap(pidfile);
+      }
+    });
+  }
+
+  // Ctrl-C in a terminal signals the foreground process GROUP. Since the
+  // agent now leads its own group, that SIGINT reaches only the host; a host
+  // with no handler of its own (ach workflow, a bakeoff, a script importing
+  // ach) must still take the agent tree down with it, as it did when the
+  // agent shared the terminal's group.
+  // mode: none = no handler of its own (dies of the signal); abort = the host
+  // aborts its run with driver.installSignalAbort and exits normally after it
+  // settles (the forwarder must not kill it first); isolate = an --isolate
+  // --cleanup workspace, whose handler exits 130 only when no other listener
+  // is left (the forwarder must not count as one).
+  const hostCases = [
+    ['gemini', 'SIGINT', 'none'],
+    ['claude', 'SIGINT', 'none'],
+    ['gemini', 'SIGTERM', 'none'],
+    ['gemini', 'SIGHUP', 'none'],
+    ['gemini', 'SIGINT', 'abort'],
+    ['gemini', 'SIGTERM', 'abort'],
+    ['gemini', 'SIGINT', 'isolate'],
+  ] as const;
+  for (const [agent, sig, mode] of hostCases) {
+    const what = { none: 'with no signal handler', abort: 'that aborts its own run', isolate: 'with an --isolate --cleanup workspace' }[mode];
+    it(`a host ${what} that gets ${sig} (${agent}) does not orphan the agent tree`, async () => {
+      const dir = tmp('pids');
+      const pidfile = join(dir, 'pids');
+      const outfile = join(dir, 'out');
+      const host = join(FIXTURE_DIR, 'host.ts');
+      const child = spawn(process.execPath, isBun ? [host, agent, mode] : ['--import', 'tsx', host, agent, mode], {
+        env: { ...process.env, FIXTURE_PIDFILE: pidfile, HOST_OUTFILE: outfile },
+        stdio: 'ignore',
+        detached: true, // the host leads a group, like a terminal's foreground job
+      });
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+        child.once('exit', (code, signal) => resolve({ code, signal })));
+      try {
+        assert.ok(await waitFor(() => fixturePids(pidfile).some((p) => p.role === 'worker'), 15000), 'fixture worker never started');
+        await new Promise((r) => setTimeout(r, 300));
+        const worktree = mode === 'isolate' ? readFileSync(outfile, 'utf8').trim().replace(/^worktree /, '') : '';
+        process.kill(-child.pid!, sig); // what the terminal does: the host's group, not the agent's
+        const res = await within(exited, 8000, `host after ${sig}`);
+        if (mode === 'none') assert.equal(res.signal, sig, `host should still die of ${sig}: ${JSON.stringify(res)}`);
+        if (mode === 'abort') {
+          assert.deepEqual(res, { code: 0, signal: null }, 'the host must outlive the signal and exit on its own');
+          assert.equal(readFileSync(outfile, 'utf8').trim(), 'status aborted', 'the run must settle as aborted before the host exits');
+        }
+        if (mode === 'isolate') {
+          assert.deepEqual(res, { code: 130, signal: null }, 'isolate.ts must still exit 130 (the forwarder is not another owner)');
+          assert.ok(worktree !== '' && !existsSync(worktree), `worktree not cleaned up: ${worktree}`);
+        }
+        const pids = fixturePids(pidfile);
+        assert.ok(await waitFor(() => pids.every((p) => !alive(p.pid)), 3000), `orphaned: ${pids.filter((p) => alive(p.pid)).map((p) => `${p.role} ${p.pid}`).join(', ')}`);
+      } finally {
+        try {
+          process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          /* gone */
+        }
+        reap(pidfile);
+      }
+    });
+  }
 
   it('a SIGTERMed ach run still prints its RunResult and finalizes the record (not "running")', async () => {
     const pidfile = join(tmp('pids'), 'pids');

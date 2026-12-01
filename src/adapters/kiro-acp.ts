@@ -19,10 +19,14 @@
 
 import { VERSION } from '../version.ts';
 import {
+  ABORT_DRAIN_MS,
   defaultSpawnFn,
   EventQueue,
   LineAssembler,
   scrubEnvVars,
+  signalChildTree,
+  SPAWN_IN_OWN_GROUP,
+  trackChildGroup,
   type ChildProcessLike,
   type SpawnFn,
 } from './shared.ts';
@@ -350,6 +354,7 @@ export class KiroAcpClient {
   #stderrRing: string[] = [];
   #exited = false;
   #closePromise: Promise<number | null> | null = null;
+  #untrackGroup: () => void = () => {};
   #exitWaiters: Array<(code: number | null) => void> = [];
   /** Session whose history replay is being swallowed while its `session/load` is in flight. */
   #replaySession: string | null = null;
@@ -400,12 +405,17 @@ export class KiroAcpClient {
           this.#scrubEnv,
         ),
         stdio: ['pipe', 'pipe', 'pipe'],
+        // Own process group, so close() reaches every process kiro-cli starts
+        // (see SPAWN_IN_OWN_GROUP in ./shared.ts).
+        detached: SPAWN_IN_OWN_GROUP,
       }) as ChildProcessLike & { pid?: number };
     } catch (err) {
       throw new KiroAcpError('spawn', `failed to spawn ${this.#command}`, '', err);
     }
     this.#child = child;
     this.pid = child.pid;
+    // Forward the host's terminal signals to the group until the child exits.
+    this.#untrackGroup = trackChildGroup(child.pid);
 
     const stdout = new LineAssembler();
     child.stdout?.setEncoding('utf8');
@@ -441,6 +451,7 @@ export class KiroAcpClient {
   #onExit(code: number | null): void {
     if (this.#exited) return;
     this.#exited = true;
+    this.#untrackGroup();
     this.exitCode = code;
     for (const [, p] of this.#pending) {
       if (p.timer) clearTimeout(p.timer);
@@ -465,8 +476,10 @@ export class KiroAcpClient {
   }
 
   /**
-   * stdin end → wait `termGraceMs` → SIGTERM → wait `killGraceMs` → SIGKILL.
-   * Resolves once the child has exited. Idempotent.
+   * stdin end → wait `termGraceMs` → SIGTERM → wait `killGraceMs` → SIGKILL,
+   * each signal to the child's whole process group. Resolves once the child
+   * has exited, or `ABORT_DRAIN_MS` after the SIGKILL if a process outside the
+   * group still holds its stdio. Idempotent.
    */
   close(): Promise<number | null> {
     if (this.#closePromise) return this.#closePromise;
@@ -484,18 +497,26 @@ export class KiroAcpClient {
       /* already closed */
     }
     if (await this.#raceExit(this.#termGraceMs)) return this.exitCode;
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      /* already gone */
+    // TERM, then KILL, to the whole group, whether or not the direct child is
+    // still alive: a launcher that exits can leave a worker holding the pipes.
+    signalChildTree(child, 'SIGTERM');
+    if (await this.#raceExit(this.#killGraceMs)) {
+      signalChildTree(child, 'SIGKILL'); // reap what is left in the group
+      return this.exitCode;
     }
-    if (await this.#raceExit(this.#killGraceMs)) return this.exitCode;
+    signalChildTree(child, 'SIGKILL');
+    if (await this.#raceExit(ABORT_DRAIN_MS)) return this.exitCode;
+    // A process outside the group still holds the stdio pipes, so 'close'
+    // may never come: stop reading and settle instead of hanging.
     try {
-      child.kill('SIGKILL');
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     } catch {
-      /* already gone */
+      /* best effort */
     }
-    return await this.#waitForExit();
+    this.#pushStderr(`harness: ${this.#command} stdio still open ${ABORT_DRAIN_MS}ms after SIGKILL (a process outside its group holds it); stopped reading`);
+    this.#onExit(null);
+    return this.exitCode;
   }
 
   /** Resolves true if the child exited within `ms`. */

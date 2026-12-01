@@ -9,6 +9,8 @@
 // FIXTURE_WORKER_IGNORES_TERM=1: the worker no-ops SIGTERM too (only SIGKILL ends it).
 // FIXTURE_WORKER_ESCAPES=1: the worker starts in its own process group (detached)
 // but still inherits the stdio, so no group kill can reach it.
+// FIXTURE_WORKER_QUIET=1: the worker writes nothing after its init line (a model call
+// in flight), so a closed pipe never kills it with EPIPE.
 // ESM: the package is "type": "module", so this extensionless file is too.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,6 +32,6 @@ if (process.env.FIXTURE_ROLE !== 'worker') {
   if (process.env.FIXTURE_WORKER_IGNORES_TERM === '1') process.on('SIGTERM', () => {});
   log('worker');
   process.stdout.write(JSON.stringify({ type: 'init', session_id: `tree-${process.pid}`, model: 'stub' }) + '\n');
-  setInterval(() => process.stderr.write(`Attempt failed. Retrying with backoff... pid=${process.pid}\n`), 50);
+  if (process.env.FIXTURE_WORKER_QUIET !== '1') setInterval(() => process.stderr.write(`Attempt failed. Retrying with backoff... pid=${process.pid}\n`), 50);
   setTimeout(() => process.exit(0), 60_000);
 }

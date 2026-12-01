@@ -72,6 +72,75 @@ export function signalChildTree(child: { readonly pid?: number | undefined; kill
 }
 
 /**
+ * Terminal signals forwarded to live agent groups. A terminal sends Ctrl-C (and
+ * a hangup, and `kill -TERM -<pgid>`) to its foreground process GROUP. An agent
+ * leading its own group (#292) is outside it, so without forwarding, a host that
+ * dies of the signal orphans the agent tree. That is every host except `ach run`:
+ * ach workflow, a bakeoff, the MCP server, or a script that imports ach.
+ */
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const liveGroups = new Set<number>();
+const forwarders = new Map<NodeJS.Signals, () => void>();
+
+function removeForwarders(): void {
+  for (const [sig, h] of forwarders) process.removeListener(sig, h);
+  forwarders.clear();
+}
+
+function installForwarders(): void {
+  if (forwarders.size > 0 || liveGroups.size === 0) return;
+  for (const sig of FORWARDED_SIGNALS) {
+    const h = (): void => {
+      // Prepended, so this runs before every other listener of this emit, and
+      // the snapshot sees the host's own handlers even the ones that remove
+      // themselves when they run (abortOnSignal, installSignalAbort).
+      const othersHandle = process.listeners(sig).some((l) => l !== h);
+      // The same signal the agents would have got from the terminal before
+      // #292 (they were in the host's group then): same semantics as before.
+      for (const pgid of liveGroups) {
+        try {
+          process.kill(-pgid, sig);
+        } catch {
+          /* group gone */
+        }
+      }
+      // Off before the others run, so a host that exits only when no listener
+      // is left (isolate.ts) still sees zero.
+      removeForwarders();
+      if (othersHandle) {
+        // The host owns shutdown. Forward again on a later signal while any
+        // agent is still alive.
+        setImmediate(installForwarders);
+        return;
+      }
+      // Nobody else handles it: die of it as the host would without us.
+      process.kill(process.pid, sig);
+    };
+    forwarders.set(sig, h);
+    process.prependListener(sig, h);
+  }
+}
+
+/**
+ * Track the process group a spawned agent leads, so the host's terminal
+ * signals reach it (see FORWARDED_SIGNALS). Returns the untrack function; call
+ * it once the run has settled (the group may outlive the direct child). A
+ * no-op without own groups (Windows) or without a usable pid.
+ */
+export function trackChildGroup(pid: number | undefined): () => void {
+  if (!SPAWN_IN_OWN_GROUP || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) return () => {};
+  liveGroups.add(pid);
+  installForwarders();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    liveGroups.delete(pid);
+    if (liveGroups.size === 0) removeForwarders();
+  };
+}
+
+/**
  * After the group SIGKILL, how long the run waits for the child's stdio to
  * close before it stops reading and settles anyway (#292): a descendant that
  * left the group (its own setsid/detached) can hold the pipes forever.
@@ -392,6 +461,7 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
   let killed = false;
   // Set once the run has settled ('close', or the forced settle after abort).
   let closed = false;
+  let untrackGroup: () => void = () => {};
   let killTimer: ReturnType<typeof setTimeout> | null = null;
   let drainTimer: ReturnType<typeof setTimeout> | null = null;
   const clearAbortTimers = (): void => {
@@ -423,6 +493,8 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
     };
     const proc = spawnFn(spec.command, spec.args, opts);
     child = proc;
+    // Forward the host's terminal signals to the group until the run settles.
+    untrackGroup = trackChildGroup(proc.pid);
 
     proc.once('error', (err: Error) => {
       queue.push({ type: 'error', message: `failed to spawn ${spec.command}: ${err.message}` });
@@ -515,6 +587,7 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
 
     proc.once('close', (code, signal) => {
       closed = true;
+      untrackGroup();
       if (killed) {
         // Aborted: reap whatever is left in the group (a member that closed
         // its stdio can outlive the leader), then drop the pending timers.
@@ -550,6 +623,7 @@ export function runJsonlCli(config: JsonlRunConfig): RunHandle {
   const forceSettle = (proc: ChildProcessLike): void => {
     if (closed) return;
     closed = true;
+    untrackGroup();
     try {
       proc.stdout?.destroy();
       proc.stderr?.destroy();

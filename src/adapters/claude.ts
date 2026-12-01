@@ -27,7 +27,7 @@ import type {
   SandboxPolicy,
 } from '../core/types.js';
 import { EventQueue } from '../core/event-retention.ts';
-import { ABORT_DRAIN_MS, SPAWN_IN_OWN_GROUP, signalChildTree } from './shared.ts';
+import { ABORT_DRAIN_MS, SPAWN_IN_OWN_GROUP, signalChildTree, trackChildGroup } from './shared.ts';
 import { isProviderLimitText } from '../core/provider-limit.ts';
 import {
   launchDriverHandle,
@@ -765,6 +765,7 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
   private readonly queue = new EventQueue<AgentEvent>();
   private readonly meta = new WeakMap<AgentEvent, ClaudeLineMeta>();
   private child: HarnessChildProcess | null = null;
+  private untrackGroup: () => void = () => {};
   private done = false;
   private aborted = false;
   private sawResult = false;
@@ -920,6 +921,8 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
       detached: SPAWN_IN_OWN_GROUP,
     });
     this.child = child;
+    // Forward the host's terminal signals to the group until the run settles.
+    this.untrackGroup = trackChildGroup(child.pid);
 
     // NDJSON buffering across chunk boundaries.
     let buf = '';
@@ -1182,6 +1185,7 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
 
   private finish(): void {
     this.done = true;
+    this.untrackGroup();
     this.exitResolve?.({
       code: this.exitInfo?.code ?? null,
       signal: this.exitInfo?.signal ?? null,
