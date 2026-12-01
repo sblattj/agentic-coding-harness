@@ -288,8 +288,8 @@ row run. A process killed mid-cell leaves no ledger row, so the cell runs
 again.
 
 **Re-classified on resume.** A finished `done`, `timeout` or `contaminated`
-cell is re-checked first: its stored global lines (`globalNew` plus
-`unrelated`) are classified again with the CURRENT plan's markers,
+cell is re-checked first: its stored global lines (`globalNew`, `unrelated`
+and `outsideCell`) are classified again with the CURRENT plan's markers,
 `traceWords` and `watch` settings, together with its stored `foreign` hits.
 When the verdict flips, nothing is rebuilt:
 
@@ -300,7 +300,10 @@ When the verdict flips, nothing is rebuilt:
 
 Either way the cell's `warnings` get `re-classified on resume` and the ledger
 gets a row with `"event": "rescored"` and `from`. A changed split with the same
-verdict only updates the `globalNew` / `unrelated` lists.
+verdict only updates the `globalNew` / `unrelated` / `outsideCell` lists. A
+line keeps the attribution it got when it was seen: an `outsideCell` line that
+now matches a marker moves to `globalNew` (contaminated); a `globalNew` line
+that no longer matches goes to `unrelated`, since it was never attributed.
 
 Timeout cells are still scored: their partial work counts, and the cell's
 `warnings` say `scored partial work (the build timed out)`.
@@ -379,6 +382,19 @@ second line (and the only one with `sandbox: "home"` or `"off"`).
   `contamination.unrelated` (another session, a host sync) and only add the
   warning `N global changes outside the methods (see contamination)`. With
   `watch.strict: true` every line is related, as before classification.
+  **Attribution (#304).** When the attempt ran under the `seatbelt` write
+  policy, a non-marker line whose path (realpath, so a symlinked watch dir
+  counts) is outside every root the policy lets the cell write (the cell dir,
+  `<outDir>/cache`) cannot be the cell's: the kernel denies that write. Such a
+  line goes to `contamination.outsideCell` instead, with no cell warning and
+  only a log line; the page lists all of them once, collapsed, as `N global
+  changes by other processes during the run (outside every cell; not
+  counted)`. This is what another session editing `~/.claude/skills` during a
+  run looks like. A marker or traceWord line is never moved: it stays in
+  `globalNew` and contaminates the cell whoever wrote it (an unconfined route
+  such as AppleEvents is not covered by the policy). With `sandbox: "home"` or
+  `"off"`, or when the sandbox was not prepared for that attempt, nothing proves
+  who wrote a line, so it stays in `unrelated` as before.
   **Depth limit:** nothing below depth 2 is recorded. Adding or removing an
   entry at depth 3 still shows, as `~` on its depth-2 dir (that dir's mtime);
   an in-place edit of a file at depth 3 or deeper is NOT seen. A host CLI that
@@ -402,7 +418,8 @@ A contaminated cell whose builder ran is still scored (acceptance and smoke):
 the page shows its score in the per-run table and keeps it out of the grid,
 the ranking and the checks matrix. Unrelated lines are listed in the
 contamination section under a muted `outside the methods (not counted)`
-subhead.
+subhead; `outsideCell` lines (another process, #304) get one collapsed line
+for the whole run below it, never a per-cell row.
 
 ## Blind review
 

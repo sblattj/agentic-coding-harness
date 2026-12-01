@@ -20,6 +20,7 @@ import { cellDirName, planCells, type PlannedCell } from "./plan.ts";
 import { DEFAULT_SCORE_TIMEOUT_MS, runScore } from "./score.ts";
 import {
   agentCommand,
+  cellCanWrite,
   cellHomeEnv,
   confinedEnv,
   homeCatches,
@@ -460,6 +461,19 @@ export function classifyGlobal(lines: readonly string[], policy: WatchPolicy): {
 
 function unrelatedNote(n: number): string {
   return `${n} global changes outside the methods (see contamination)`;
+}
+
+/**
+ * Split classifyGlobal's UNRELATED lines by who could have written them (#304): `outside` when the attempt
+ * ran under a write policy (seatbelt) that denies the path, so another process made the change; `cell`
+ * otherwise (home / off mode, or a path below a write root: no proof it was not the cell).
+ * Related lines are never split: a marker path is contamination whoever wrote it.
+ */
+export function attributeUnrelated(lines: readonly string[], sb: Pick<CellSandbox, "writeRoots"> | undefined): { cell: string[]; outside: string[] } {
+  const cell: string[] = [];
+  const outside: string[] = [];
+  for (const line of lines) (cellCanWrite(sb, expandHome(line.slice(2))) ? cell : outside).push(line);
+  return { cell, outside };
 }
 
 function readJson<T>(file: string): T | null {
@@ -961,10 +975,15 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   const watch = policy.watch;
   const globalNew = new Set<string>();
   const unrelated = new Set<string>();
+  const outsideCell = new Set<string>();
+  // The sandbox this attempt actually ran under (undefined until it is prepared): attribution needs proof.
+  let attemptSb: CellSandbox | undefined;
   const addGlobal = (lines: string[]): void => {
     const c = classifyGlobal(lines, policy);
     for (const e of c.related) globalNew.add(e);
-    for (const e of c.unrelated) unrelated.add(e);
+    const a = attributeUnrelated(c.unrelated, attemptSb);
+    for (const e of a.cell) unrelated.add(e);
+    for (const e of a.outside) outsideCell.add(e);
   };
   let launchedNow = false;
   const foreign = new Set<string>();
@@ -1005,6 +1024,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     const logFile = path.join(p.dir, `attempt-${n}.log`);
     fs.writeFileSync(logFile, "");
     const before = snapshotGlobal(watch);
+    attemptSb = undefined;
     let rec: AttemptRecord | undefined;
     let infraError: string | undefined;
     let auth: Record<string, string> = {};
@@ -1018,6 +1038,7 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
       if (ctx.sandbox !== "off") {
         fs.mkdirSync(p.tmp, { recursive: true });
         sb = prepareCellSandbox(ctx.sandbox, p, ctx.cacheDir, { tag: sbTag });
+        attemptSb = sb;
         sbx.tag = sb.tag;
         if (sb.profile !== undefined) sbx.profile = sb.profile;
         sbx.shims = sb.shims;
@@ -1138,7 +1159,13 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
     ...(ctx.versions[cell.method.id] !== undefined ? { methodVersion: ctx.versions[cell.method.id] } : {}),
     attempts,
     outcome,
-    contamination: { ok: globalNew.size === 0 && foreign.size === 0, globalNew: [...globalNew].sort(), unrelated: [...unrelated].sort(), foreign: [...foreign].sort() } satisfies ContaminationResult,
+    contamination: {
+      ok: globalNew.size === 0 && foreign.size === 0,
+      globalNew: [...globalNew].sort(),
+      unrelated: [...unrelated].sort(),
+      ...(outsideCell.size > 0 ? { outsideCell: [...outsideCell].sort() } : {}),
+      foreign: [...foreign].sort(),
+    } satisfies ContaminationResult,
   };
   if (violationWatch !== undefined) mergeViolations(sbx.violations, await violationWatch.stop());
   sbx.caught = [...caughtMax].sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} (${n})`);
@@ -1152,6 +1179,10 @@ async function runCell(ctx: Ctx, mirror: string, cell: PlannedCell, parallel: nu
   if (unrelated.size > 0) {
     warnings.push(unrelatedNote(unrelated.size));
     ctx.log(`[bakeoff] ${cell.cellId}: ${unrelatedNote(unrelated.size)}: [${[...unrelated].join(", ")}]`);
+  }
+  if (outsideCell.size > 0) {
+    // Not a warning: the cell's write policy denies these paths, so another process wrote them (#304).
+    ctx.log(`[bakeoff] ${cell.cellId}: ${outsideCell.size} global changes by another process during the cell (its sandbox denies these paths; not counted): [${[...outsideCell].join(", ")}]`);
   }
 
   if (baseSha !== "" && fs.existsSync(path.join(p.repo, ".git")) && outcome !== "provider-limit") {
@@ -1203,11 +1234,17 @@ async function reclassifyFinished(ctx: Ctx, cell: PlannedCell): Promise<boolean>
   if (c === null || c.contamination === undefined) return false;
   if (c.outcome !== "contaminated" && c.outcome !== "done" && c.outcome !== "timeout") return false;
   const k = c.contamination;
-  const lines = [...new Set([...k.globalNew, ...(k.unrelated ?? [])])];
+  const lines = [...new Set([...k.globalNew, ...(k.unrelated ?? []), ...(k.outsideCell ?? [])])];
   const cl = classifyGlobal(lines, watchPolicy(ctx.plan));
+  // Attribution was proven per attempt when the line was seen (#304): a line keeps it; a line that was
+  // globalNew and is now unrelated was never attributed, so it stays with the cell.
+  const wasOutside = new Set(k.outsideCell ?? []);
+  const clOutside = cl.unrelated.filter((l) => wasOutside.has(l)).sort();
+  const clUnrelated = cl.unrelated.filter((l) => !wasOutside.has(l)).sort();
   const nowContaminated = cl.related.length > 0 || k.foreign.length > 0;
   const wasContaminated = c.outcome === "contaminated";
-  const sameSplit = JSON.stringify([...cl.related].sort()) === JSON.stringify([...k.globalNew].sort()) && JSON.stringify([...cl.unrelated].sort()) === JSON.stringify([...(k.unrelated ?? [])].sort());
+  const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const sameSplit = same(cl.related, k.globalNew) && same(clUnrelated, k.unrelated ?? []) && same(clOutside, k.outsideCell ?? []);
   // Cells contaminated before contaminated cells were scored: score them now (still not counted on the page).
   const unscored = wasContaminated && nowContaminated && c.acceptance === undefined && c.attempts.length > 0 && fs.existsSync(path.join(p.repo, ".git"));
   if (unscored) {
@@ -1229,9 +1266,9 @@ async function reclassifyFinished(ctx: Ctx, cell: PlannedCell): Promise<boolean>
   }
   if (nowContaminated === wasContaminated && sameSplit) return unscored;
   const from = c.outcome;
-  c.contamination = { ok: !nowContaminated, globalNew: [...cl.related].sort(), unrelated: [...cl.unrelated].sort(), foreign: k.foreign };
+  c.contamination = { ok: !nowContaminated, globalNew: [...cl.related].sort(), unrelated: clUnrelated, ...(clOutside.length > 0 ? { outsideCell: clOutside } : {}), foreign: k.foreign };
   const warnings = (c.warnings ?? []).filter((w) => !/^\d+ global changes outside the methods/.test(w) && w !== "re-classified on resume");
-  if (cl.unrelated.length > 0) warnings.push(unrelatedNote(cl.unrelated.length));
+  if (clUnrelated.length > 0) warnings.push(unrelatedNote(clUnrelated.length));
   if (nowContaminated === wasContaminated) {
     // Same verdict, different split (e.g. a new ignore glob): record it without a rescore.
     c.warnings = warnings;

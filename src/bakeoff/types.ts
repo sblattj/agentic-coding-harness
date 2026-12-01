@@ -239,6 +239,13 @@ export interface ContaminationResult {
   globalNew: string[];
   /** Global changes outside the methods (same line format): reported, never counted. Ignored paths are in neither list. */
   unrelated?: string[];
+  /**
+   * Non-marker global changes the cell could NOT have made (#304): the attempt ran under the seatbelt
+   * policy and the path is outside every root it may write, so another process (another session, a host
+   * sync) wrote it. Same line format; recorded for the audit, never counted, no cell warning. A marker
+   * or traceWord path never lands here: it stays in globalNew whoever wrote it.
+   */
+  outsideCell?: string[];
   /** Foreign method markers seen (in visibleNames or in the cell checkout's agent dirs). */
   foreign: string[];
 }

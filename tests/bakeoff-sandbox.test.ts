@@ -118,6 +118,7 @@ function resetReal(): void {
   const own = [
     ".claude/commands", ".kittify", ".kittify-init", ".config/opencode", ".agents/skills/spec-kitty", ".codex/prompts/spec-kitty.md",
     ".nonapple-writer", ".attempt-1", ".attempt-2", ".claude-alt", ".claude/skills/operator-global-skill", ".codex/auth.json",
+    ".claude/skills/other-session-skill", ".claude/skills/kitty-other-session",
     ...JUDGE_OUTSIDE.map((r) => (r.endsWith("/f") ? r.slice(0, -2) : r)),
   ];
   for (const d of own) fs.rmSync(path.join(REAL, d), { recursive: true, force: true });
@@ -163,7 +164,7 @@ function ok(spec: RunSpec): RunResult {
  * A driver that starts the builder the way the adapters do: the bare command name, the parent env
  * plus spec.env. `status(n)` is the n-th launch's exitStatus (default success).
  */
-function spawningDriver(o: { status?: (n: number) => RunResult["exitStatus"]; env?: Record<string, string> } = {}): Driver & { out: string[] } {
+function spawningDriver(o: { status?: (n: number) => RunResult["exitStatus"]; env?: Record<string, string>; during?: () => void } = {}): Driver & { out: string[] } {
   const out: string[] = [];
   return {
     out,
@@ -171,6 +172,8 @@ function spawningDriver(o: { status?: (n: number) => RunResult["exitStatus"]; en
       const n = out.length + 1;
       const r = spawnSync(agent, ["-p", "x"], { cwd: spec.cwd, env: { ...process.env, ...spec.env, ...o.env, ACH_TEST_ATTEMPT: String(n) }, encoding: "utf8", timeout: 30_000 });
       out.push(`${r.status} ${r.stdout} ${r.stderr}`);
+      // Another session on the same machine, unconfined, writing while the cell runs.
+      o.during?.();
       return { ...ok(spec), exitStatus: o.status?.(n) ?? "success" };
     },
     abort: () => false,
@@ -249,6 +252,45 @@ describe("bakeoff cell sandbox (#296)", { skip: !darwin && "Seatbelt is macOS on
       const kept = path.join(plan.outDir!, "cells", cellDirName("kitty:cl:run1"), "home.attempt-1");
       assert.ok(fs.existsSync(path.join(kept, ".claude", "commands")), "attempt 1 home kept");
     } finally {
+      fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+    }
+  });
+
+  it("#304: another session's non-marker edit to a watched dir is outside the cell, not per-cell unrelated noise", async () => {
+    resetReal();
+    const { plan, planPath } = fixture();
+    const other = path.join(REAL, ".claude", "skills", "other-session-skill");
+    const d = spawningDriver({ during: () => (fs.mkdirSync(other, { recursive: true }), fs.writeFileSync(path.join(other, "SKILL.md"), "x\n")) });
+    try {
+      await runBakeoff(plan, { planPath, driver: d, log, phases: ["build"], deps });
+      const c = cellOf(plan);
+      assert.equal(c.sandbox?.mode, "seatbelt");
+      assert.equal(c.outcome, "done", JSON.stringify(c.contamination));
+      const line = "+ ~/.claude/skills/other-session-skill";
+      assert.ok(!(c.contamination?.unrelated ?? []).includes(line), `per-cell unrelated noise: ${JSON.stringify(c.contamination)}`);
+      assert.ok((c.contamination?.outsideCell ?? []).includes(line), `recorded as outside the cell: ${JSON.stringify(c.contamination)}`);
+      // A confined cell cannot write the real home, so nothing there is per-cell unrelated, and no warning.
+      assert.deepEqual(c.contamination?.unrelated ?? [], []);
+      assert.ok(!(c.warnings ?? []).some((w) => /global changes outside the methods/.test(w)), JSON.stringify(c.warnings));
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+      fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
+    }
+  });
+
+  it("#304 control: a MARKER path written from outside still contaminates a seatbelt cell (the leak check is not weakened)", async () => {
+    resetReal();
+    const { plan, planPath } = fixture((p) => ((p.methods as Array<Record<string, unknown>>)[0]!.markers = ["kitty"]));
+    const other = path.join(REAL, ".claude", "skills", "kitty-other-session");
+    const d = spawningDriver({ during: () => fs.mkdirSync(other, { recursive: true }) });
+    try {
+      await runBakeoff(plan, { planPath, driver: d, log, phases: ["build"], deps });
+      const c = cellOf(plan);
+      assert.equal(c.outcome, "contaminated");
+      assert.ok(c.contamination!.globalNew.includes("+ ~/.claude/skills/kitty-other-session"), JSON.stringify(c.contamination));
+      assert.ok(!(c.contamination?.outsideCell ?? []).includes("+ ~/.claude/skills/kitty-other-session"));
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
       fs.rmSync(path.join(pwHome(), PW_CANARY), { force: true });
     }
   });

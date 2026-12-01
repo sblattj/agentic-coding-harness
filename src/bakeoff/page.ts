@@ -423,6 +423,13 @@ export function renderPage(r: BakeoffResults): string {
       ),
     );
   }
+  // #304: changes another process made while a confined cell ran (its write policy denies those paths).
+  const byOthers = [...new Set(cells.flatMap((c) => c.contamination?.outsideCell ?? []))].sort();
+  if (byOthers.length) {
+    out.push(
+      `<details class="grey"><summary>${byOthers.length} global change${byOthers.length === 1 ? "" : "s"} by other processes during the run (outside every cell; not counted)</summary><p class="grey">${byOthers.map(esc).join("<br>")}</p></details>`,
+    );
+  }
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
