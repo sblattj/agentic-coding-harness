@@ -1,0 +1,4 @@
+{"type":"init","session_id":"sess-g-314000","model":"gem-builder","timestamp":"2026-12-01T10:00:00.000Z"}
+{"type":"message","role":"user","content":"fixture prompt"}
+{"type":"message","role":"assistant","content":"fixture answer"}
+{"type":"result","status":"success","stats":{"total_tokens":198500,"input_tokens":131500,"output_tokens":4850,"cached":116000,"input":51500,"duration_ms":9000,"tool_calls":0,"models":{"gem-builder":{"total_tokens":120000,"input_tokens":110000,"output_tokens":4000,"cached":60000,"input":50000},"gem-util-a":{"total_tokens":50000,"input_tokens":9000,"output_tokens":500,"cached":40000,"input":0},"gem-util-b":{"total_tokens":26000,"input_tokens":11000,"output_tokens":300,"cached":16000,"input":0},"gem-util-c":{"total_tokens":2500,"input_tokens":1500,"output_tokens":50,"cached":0,"input":1500}}}}

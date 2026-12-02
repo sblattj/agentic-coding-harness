@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AdapterCapabilities, AgentAdapter, CanonicalEvent, RunHandle, RunOptions } from './types.ts';
+import type { AdapterTokenRecord } from '../core/types.js';
 import type {
   AdapterProfileCheck,
   AgentAdapter as CoreAgentAdapter,
@@ -88,6 +89,60 @@ export const geminiEventSchema = z.discriminatedUnion('type', [
 
 export type GeminiEvent = z.infer<typeof geminiEventSchema>;
 
+/** One model's slice of a gemini result, in canonical terms (#314). */
+export interface GeminiModelTokens {
+  model: string;
+  /** Uncached prompt tokens. */
+  input: number;
+  cacheRead: number;
+  /** Visible output plus thoughts. */
+  output: number;
+  /** Thoughts (inside `output`). */
+  reasoning: number;
+  /** input + cacheRead + output: gemini's own total_tokens when it reported one. */
+  total: number;
+}
+
+const statNum = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+
+/**
+ * Fold one entry of gemini's `stats.models` (#314). total_tokens is the one
+ * consistent field: input_tokens INCLUDES cached for the builder model but
+ * EXCLUDES it for some utility models (input_tokens < cached), and for some
+ * the slices add up to more than total_tokens; thoughts are not reported at
+ * all. So the model's total is total_tokens: output and cache read are taken
+ * as reported, uncached input is clamped to what is left, and thoughts are the
+ * remainder. Same arithmetic as the bakeoff measure (#313), so the run record
+ * and the measure agree. With no total_tokens, an explicit `thoughts` is used.
+ */
+export function geminiModelTokens(model: string, v: Record<string, unknown>): GeminiModelTokens {
+  const cached = statNum(v.cached);
+  const inTok = statNum(v.input_tokens);
+  const out = statNum(v.output_tokens);
+  const total = statNum(v.total_tokens);
+  let input = inTok >= cached ? inTok - cached : inTok;
+  let cacheRead = cached;
+  let thoughts = statNum(v.thoughts);
+  if (total > 0) {
+    cacheRead = Math.min(cached, Math.max(0, total - out));
+    input = Math.min(input, Math.max(0, total - out - cacheRead));
+    thoughts = Math.max(0, total - out - cacheRead - input);
+  }
+  return { model, input, cacheRead, output: out + thoughts, reasoning: thoughts, total: input + cacheRead + out + thoughts };
+}
+
+/** Every well-formed entry of `stats.models`, folded; [] when there is no breakdown. */
+export function geminiStatsPerModel(stats: Record<string, unknown>): GeminiModelTokens[] {
+  const models = stats.models;
+  if (typeof models !== 'object' || models === null || Array.isArray(models)) return [];
+  const out: GeminiModelTokens[] = [];
+  for (const [model, v] of Object.entries(models as Record<string, unknown>)) {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) continue;
+    out.push(geminiModelTokens(model, v as Record<string, unknown>));
+  }
+  return out;
+}
+
 /** Flatten gemini message content: string, content blocks, or {text} record. */
 function flattenContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -113,10 +168,14 @@ function flattenContent(content: unknown): string {
  * Map one native gemini stream-json line to zero or more canonical events.
  * Malformed JSON propagates (the run loop surfaces it); lines whose shape the
  * schema does not recognize are ignored for forward compatibility.
- * Per gemini token taxonomy: stats.input is the UNCACHED prompt slice
- * (prompt − cached), so it maps to canonical inputTokens; stats.cached maps
- * to cacheRead. cacheWrite stays 0 (gemini reports no explicit cache-write
- * count). Reasoning comes from stats.thoughts when present.
+ * Token mapping (#314): when the result stats carry the per-model breakdown
+ * (`stats.models`), each model is folded with geminiModelTokens, anchored on
+ * its total_tokens, and the run's usage is the sum over models: the CLI's
+ * routing / compression calls on other models included, thoughts counted
+ * inside outputTokens and reported on reasoningTokens. Without the breakdown,
+ * the flat stats map as before (stats.input is the uncached slice, stats.cached
+ * is cacheRead), with an explicit stats.thoughts added into output. cacheWrite
+ * stays 0 (gemini reports no cache-write count). `raw` is the stats verbatim.
  */
 export function parseGeminiLine(line: string): CanonicalEvent[] {
   const parsed = geminiEventSchema.safeParse(JSON.parse(line));
@@ -171,22 +230,43 @@ export function parseGeminiLine(line: string): CanonicalEvent[] {
       }
       if (evt.stats) {
         const s = evt.stats;
-        // Prefer the explicit uncached slice; fall back to deriving it from
-        // total input minus cached when the CLI omits `input`.
-        const uncachedInput = s.input ?? Math.max(0, (s.input_tokens ?? 0) - (s.cached ?? 0));
-        events.push({
-          type: 'usage',
-          tokens: {
-            inputTokens: uncachedInput,
-            cacheReadTokens: s.cached ?? 0,
+        const perModel = geminiStatsPerModel(s);
+        if (perModel.length > 0) {
+          const sum = (f: 'input' | 'cacheRead' | 'output' | 'reasoning' | 'total'): number =>
+            perModel.reduce((a, m) => a + m[f], 0);
+          // House token record plus the per-model sidecar (merged into the
+          // core record's extra by toCoreTokenRecord, as kiro's credits are).
+          const tokens: AdapterTokenRecord & { extra: { perModel: GeminiModelTokens[] } } = {
+            inputTokens: sum('input'),
+            cacheReadTokens: sum('cacheRead'),
             cacheWriteTokens: 0,
-            outputTokens: s.output_tokens ?? 0,
-            reasoningTokens: s.thoughts ?? null,
-            totalTokens: s.total_tokens ?? null,
+            outputTokens: sum('output'),
+            reasoningTokens: sum('reasoning'),
+            totalTokens: sum('total'),
             durationMs: s.duration_ms ?? null,
             raw: s,
-          },
-        });
+            extra: { perModel },
+          };
+          events.push({ type: 'usage', tokens });
+        } else {
+          // Flat stats only (no per-model breakdown): prefer the explicit
+          // uncached slice; fall back to total input minus cached when the CLI
+          // omits `input`. Explicit thoughts are counted inside output.
+          const uncachedInput = s.input ?? Math.max(0, (s.input_tokens ?? 0) - (s.cached ?? 0));
+          events.push({
+            type: 'usage',
+            tokens: {
+              inputTokens: uncachedInput,
+              cacheReadTokens: s.cached ?? 0,
+              cacheWriteTokens: 0,
+              outputTokens: (s.output_tokens ?? 0) + (s.thoughts ?? 0),
+              reasoningTokens: s.thoughts ?? null,
+              totalTokens: s.total_tokens ?? null,
+              durationMs: s.duration_ms ?? null,
+              raw: s,
+            },
+          });
+        }
       }
       return events;
     }

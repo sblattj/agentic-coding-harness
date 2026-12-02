@@ -400,6 +400,18 @@ describe("audit raw extractors", () => {
       },
     });
     assert.deepEqual(gemini!.tok, { inputTokens: 29017, outputTokens: 463, cacheReadTokens: 32588, cacheWriteTokens: 0 });
+    // #314: with total_tokens each model is anchored on it (thoughts = remainder,
+    // inside output); a model whose input_tokens < cached reports its uncached input there.
+    const gemini314 = extractRawTokens("gemini", {
+      total_tokens: 70000, input_tokens: 119000, input: 50000, cached: 100000, output_tokens: 4500,
+      models: {
+        m1: { total_tokens: 120000 - 50000, input_tokens: 110000, output_tokens: 4000, cached: 60000, input: 50000 },
+        m2: { total_tokens: 50000, input_tokens: 9000, output_tokens: 500, cached: 40000, input: 0 },
+      },
+    });
+    // m1: 70000 - 4000 - 60000 = 6000 left, uncached 50000 clamped to 6000, no thoughts.
+    // m2: 50000 - 500 - 40000 - 9000 = 500 thoughts.
+    assert.deepEqual(gemini314!.tok, { inputTokens: 6000 + 9000, outputTokens: 4000 + 1000, cacheReadTokens: 100000, cacheWriteTokens: 0 });
     const opencode = extractRawTokens("opencode", { tokens: { input: 5, output: 6, cache: { read: 7, write: 8 } }, cost: 0 });
     assert.deepEqual(opencode!.tok, { inputTokens: 5, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 8 });
     const kiro = extractRawTokens("kiro", { tokenUsage: { uncachedInputTokens: 3, cacheReadInputTokens: 4, cacheWriteInputTokens: 5, outputTokens: 6 } });
