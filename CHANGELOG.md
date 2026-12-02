@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- claude run records over-counted tokens and cost on runs with more than one `result` line (Fixes #315). When the model starts background tasks (sub-agents with `run_in_background`, background Bash), `claude -p` runs one extra turn per task notification and ends each turn with its own `result` line. Every one of those lines carries the process-cumulative `modelUsage` and `total_cost_usd`, not that turn's usage, and ach added them all up. The adapter now counts only what each line's snapshot grew by over the previous one in the same session (a snapshot that went down is a counter reset and counts in full). Only the per-turn 1h cache-write split is still taken from each line's `usage`, capped at the writes it is part of; on CLIs whose `modelUsage` carries `cacheCreationEphemeral1hInputTokens` the split comes per model from there.
+  - Which numbers were wrong: claude runs recorded by every ach version up to and including 0.45.1 (the result-line summing dates from 0.2.0; 0.11.0 only dropped byte-identical repeats, #14), and only runs whose claude process printed two or more result lines, which in practice means runs where the model started background tasks. Any run kind that drives the claude adapter is affected the same way (`ach run`, `ach multi`, `ach bakeoff` builder cells and judges, the MCP `harness_run` tools). The run's token totals, per-model `byModel` tokens and cost were each N times too large for N result lines; the CLIs seen (2.1.330, 2.1.334) print every result line at the end with the final snapshot, so the error is exactly N x, and less on a CLI that prints a smaller snapshot after each turn. Runs with one result line, the common case, were correct.
+  - Re-measured on the maintainer's machine: of 365 local claude raw logs (249 in `~/.agentic-coding-harness`, 116 in scratch ach homes), one run had repeated result lines, five of them: recorded 34,433,680 tokens, correct 6,886,736 (the transcript measure), over by 27,546,944 tokens (5x). The other 364 are unchanged. Twenty older claude records whose raw logs were already gone could not be re-checked. Records already on disk are not rewritten; re-read a run's raw log with this version to get the corrected totals.
+
 ## [0.45.1] - 2026-12-01
 
 ### Fixed

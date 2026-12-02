@@ -240,6 +240,8 @@ const ModelUsageEntrySchema = z.object({
   outputTokens: safeNum,
   reasoningTokens: safeNum,
   costUSD: z.number().optional(),
+  /** Per-model 1h-TTL subset of cacheCreationInputTokens (newer CLIs, e.g. 2.1.334). */
+  cacheCreationEphemeral1hInputTokens: z.number().optional(),
 });
 
 const ResultLineSchema = z.object({
@@ -410,6 +412,9 @@ function canonicalFromModelUsage(
     output: v.outputTokens,
     cacheRead: v.cacheReadInputTokens,
     cacheWrite: v.cacheCreationInputTokens,
+    ...(typeof v.cacheCreationEphemeral1hInputTokens === 'number' && Number.isFinite(v.cacheCreationEphemeral1hInputTokens)
+      ? { cacheWrite1h: v.cacheCreationEphemeral1hInputTokens }
+      : {}),
     reasoning: v.reasoningTokens,
     ...(v.costUSD !== undefined ? { costUsd: v.costUSD } : {}),
   }));
@@ -425,6 +430,90 @@ function canonicalFromModelUsage(
     ...(totalCostUsd !== undefined ? { costUsd: totalCostUsd } : {}),
   };
   return record;
+}
+
+const SNAPSHOT_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
+
+/**
+ * Issue #315: what one result line adds on top of the previous one.
+ *
+ * A claude process's `result.modelUsage` and `result.total_cost_usd` are
+ * PROCESS-CUMULATIVE snapshots, not per-turn figures. A `-p` run whose model
+ * launches background tasks (sub-agents with run_in_background, background
+ * Bash) runs one extra turn per task notification, and each turn ends with
+ * its own result line carrying the same cumulative snapshot (CLI 2.1.334 adds
+ * `model_usage_since_last_result`, which is exactly this delta). Summing the
+ * lines counted the run N times. Only `result.usage` is per-turn.
+ *
+ * `prev` undefined (first result) → `cur` unchanged. A snapshot that went
+ * DOWN in any field (a counter reset) is counted in full, never as a negative
+ * delta. Otherwise the record holds the per-model growth; models with no
+ * growth drop out. The 1h-TTL split: per-model deltas when modelUsage carries
+ * it; else this turn's aggregate `result.usage` split, capped at the record's
+ * cacheWrite growth (it can never exceed the writes it is a subset of).
+ */
+export function resultUsageDelta(
+  cur: CanonicalTokenRecord,
+  prev: CanonicalTokenRecord | undefined,
+): CanonicalTokenRecord {
+  if (prev === undefined) return cur;
+  const before = new Map(prev.models.map((m) => [m.model, m]));
+  const went_down =
+    prev.models.some((p) => !cur.models.some((m) => m.model === p.model)) ||
+    cur.models.some((m) => {
+      const p = before.get(m.model);
+      if (p === undefined) return false;
+      if (SNAPSHOT_FIELDS.some((f) => m[f] < p[f])) return true;
+      if (m.cacheWrite1h !== undefined && p.cacheWrite1h !== undefined && m.cacheWrite1h < p.cacheWrite1h) return true;
+      return m.costUsd !== undefined && p.costUsd !== undefined && m.costUsd < p.costUsd;
+    }) ||
+    (cur.costUsd !== undefined && prev.costUsd !== undefined && cur.costUsd < prev.costUsd);
+  if (went_down) return cur;
+  const models: ModelTokenUsage[] = [];
+  for (const m of cur.models) {
+    const p = before.get(m.model);
+    const d: ModelTokenUsage = {
+      model: m.model,
+      input: m.input - (p?.input ?? 0),
+      output: m.output - (p?.output ?? 0),
+      cacheRead: m.cacheRead - (p?.cacheRead ?? 0),
+      cacheWrite: m.cacheWrite - (p?.cacheWrite ?? 0),
+      reasoning: m.reasoning - (p?.reasoning ?? 0),
+      ...(m.cacheWrite1h !== undefined ? { cacheWrite1h: m.cacheWrite1h - (p?.cacheWrite1h ?? 0) } : {}),
+      ...(m.costUsd !== undefined ? { costUsd: m.costUsd - (p?.costUsd ?? 0) } : {}),
+    };
+    if (SNAPSHOT_FIELDS.some((f) => d[f] !== 0) || (d.costUsd ?? 0) !== 0) models.push(d);
+  }
+  const sum = (pick: (m: ModelTokenUsage) => number) => models.reduce((a, m) => a + pick(m), 0);
+  const cacheWrite = sum((m) => m.cacheWrite);
+  const perModel1h = cur.models.length > 0 && cur.models.every((m) => m.cacheWrite1h !== undefined);
+  const oneHour = perModel1h
+    ? sum((m) => m.cacheWrite1h ?? 0)
+    : cur.cacheWrite1h !== undefined
+      ? Math.min(cur.cacheWrite1h, cacheWrite)
+      : undefined;
+  return {
+    input: sum((m) => m.input),
+    output: sum((m) => m.output),
+    cacheRead: sum((m) => m.cacheRead),
+    cacheWrite,
+    ...(oneHour !== undefined ? { cacheWrite1h: oneHour } : {}),
+    reasoning: sum((m) => m.reasoning),
+    models,
+    ...(cur.costUsd !== undefined ? { costUsd: cur.costUsd - (prev.costUsd ?? 0) } : {}),
+  };
+}
+
+/** True when a delta record adds nothing (a repeated cumulative snapshot). */
+function isEmptyUsage(r: CanonicalTokenRecord): boolean {
+  return (
+    r.input === 0 &&
+    r.output === 0 &&
+    r.cacheRead === 0 &&
+    r.cacheWrite === 0 &&
+    r.reasoning === 0 &&
+    (r.costUsd ?? 0) === 0
+  );
 }
 
 /**
@@ -773,6 +862,8 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
   private sawProviderLimit = false;
   /** canonicalJson() of every result line seen (issue #14 dedupe). */
   private readonly seenResultKeys = new Set<string>();
+  /** Last cumulative modelUsage snapshot counted, per session_id (issue #315). */
+  private readonly lastResultSnapshot = new Map<string, CanonicalTokenRecord>();
   private parseErrors = 0;
   private stderrTail = '';
   private killTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1106,15 +1197,23 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
       // session, and CLI 2.1.277 was observed re-emitting it byte-identically.
       // Summing both doubles totalCost and trips a spurious budget_exceeded,
       // so a deep-equal repeat (same session_id, same payload) counts once.
-      // A distinct result line (different payload or session) still counts.
+      // A distinct result line in the same session counts only what its
+      // cumulative snapshot grew by (issue #315, below).
       const key = canonicalJson(raw);
       if (this.seenResultKeys.has(key)) return;
       this.seenResultKeys.add(key);
-      const record =
-        canonicalFromModelUsage(parsed.data.modelUsage, parsed.data.total_cost_usd, parsed.data.usage) ??
-        (parsed.data.usage
-          ? canonicalFromMessageUsage(parsed.data.usage)
-          : undefined);
+      const snapshot = canonicalFromModelUsage(parsed.data.modelUsage, parsed.data.total_cost_usd, parsed.data.usage);
+      let record: CanonicalTokenRecord | undefined;
+      if (snapshot) {
+        // Issue #315: modelUsage/total_cost_usd are process-cumulative, so a
+        // later result line in the same session counts only its growth.
+        const sessionKey = parsed.data.session_id ?? '';
+        record = resultUsageDelta(snapshot, this.lastResultSnapshot.get(sessionKey));
+        this.lastResultSnapshot.set(sessionKey, snapshot);
+        if (record !== snapshot && isEmptyUsage(record)) return;
+      } else if (parsed.data.usage) {
+        record = canonicalFromMessageUsage(parsed.data.usage);
+      }
       if (record) this.push({ type: 'usage', payload: record }, { at, lane: 'main' });
       return;
     }
