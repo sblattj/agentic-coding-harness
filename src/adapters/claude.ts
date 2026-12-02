@@ -395,10 +395,11 @@ function canonicalFromMessageUsage(
  * the aggregate `result.usage` (modelUsage carries the cache read/write and
  * reasoning splits per model plus per-model cost).
  *
- * modelUsage has no cache-write TTL split; only the aggregate `result.usage`
- * carries `cache_creation` (observed on CLI 2.x). Its 1h count rides the
- * record-level cacheWrite1h, never invented per model; the pricer apportions
- * it across slices (see Pricer.price).
+ * Before CLI 2.1.334, modelUsage has no cache-write TTL split; only the
+ * per-turn aggregate `result.usage` carries `cache_creation`. Its 1h count
+ * rides the record-level cacheWrite1h, never invented per model; the pricer
+ * apportions it across slices (see Pricer.price). 2.1.334 adds a per-model
+ * `cacheCreationEphemeral1hInputTokens`, which is used when every model has it.
  */
 function canonicalFromModelUsage(
   mu: z.infer<typeof ResultLineSchema>['modelUsage'],
@@ -424,7 +425,12 @@ function canonicalFromModelUsage(
     output: sum((m) => m.output),
     cacheRead: sum((m) => m.cacheRead),
     cacheWrite: sum((m) => m.cacheWrite),
-    ...oneHourSplit(aggregateUsage),
+    // Per-model 1h counts (CLI 2.1.334+) are cumulative like the rest of the
+    // snapshot, so their sum is the record's 1h; the aggregate `usage` split
+    // is only this turn's and is the fallback for CLIs without them (#315).
+    ...(models.length > 0 && models.every((m) => m.cacheWrite1h !== undefined)
+      ? { cacheWrite1h: sum((m) => m.cacheWrite1h ?? 0) }
+      : oneHourSplit(aggregateUsage)),
     reasoning: sum((m) => m.reasoning),
     models,
     ...(totalCostUsd !== undefined ? { costUsd: totalCostUsd } : {}),

@@ -2,8 +2,9 @@
 // its final `result` line twice in one run, byte-identical. A result line is a
 // cumulative-final record for the session, so the duplicate must count once:
 // otherwise totalCost doubles and a finished run exits budget_exceeded.
-// Distinct result lines (a different payload for the same or another session)
-// still count, each one.
+// A distinct result line in the same session counts only what its snapshot
+// grew by (#315, tests/claude-cumulative-results.test.ts); one whose snapshot
+// went down is a reset and counts in full, and another session counts on its own.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -116,7 +117,7 @@ describe('claude adapter: duplicate result line (#14)', () => {
     approx(result.totalCost, single.totalCost);
   });
 
-  it('two DISTINCT result lines both count (e.g. a resumed session emitting a new final record)', async () => {
+  it('a distinct result line whose snapshot went DOWN is a reset and counts in full (#315)', async () => {
     const first = JSON.parse(DUP_LINES[2]!) as Record<string, unknown>;
     const second = {
       ...first,
