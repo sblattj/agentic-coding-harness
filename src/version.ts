@@ -12,7 +12,7 @@ function loadVersion(): string {
   } catch {
     // bundled/standalone: fall through to the release-time literal
   }
-  return "0.45.1";
+  return "0.46.0";
 }
 
 export const VERSION: string = loadVersion();

@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-01
+
 ### Fixed
 
 - `ach bakeoff` token measure: only the claude, codex and agy builders got a measured `tokens` total; every other builder had `recordTokens` only (Fixes #313). The measure now covers every builder in the registry: opencode from `opencode.db` (the run's root session by its `ses_` id plus child task sessions, reasoning folded into output; an ambiguous cwd and time window falls back to the raw log with a note instead of summing another run), gemini from its own per-model result stats in ach's raw log (every model including the CLI's routing and compression calls, anchored on `total_tokens`; a killed run falls back to the chat log), copilot from this run's `session.shutdown` metrics, prime from the root session plus `session-artifacts` children, and cursor, null and agents.d descriptors from ach's raw log. `TokenMeasure` gains `source` (`host` or `ach-raw`) and `notes`.
