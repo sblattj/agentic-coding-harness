@@ -4,6 +4,11 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- `ach bakeoff` token measure: only the claude, codex and agy builders got a measured `tokens` total; every other builder had `recordTokens` only (Fixes #313). The measure now covers every builder in the registry: opencode from `opencode.db` (the run's root session by its `ses_` id plus child task sessions, reasoning folded into output; an ambiguous cwd and time window falls back to the raw log with a note instead of summing another run), gemini from its own per-model result stats in ach's raw log (every model including the CLI's routing and compression calls, anchored on `total_tokens`; a killed run falls back to the chat log), copilot from this run's `session.shutdown` metrics, prime from the root session plus `session-artifacts` children, and cursor, null and agents.d descriptors from ach's raw log. `TokenMeasure` gains `source` (`host` or `ach-raw`) and `notes`.
+- kiro, kiro-ide and `metering: "none"` descriptors report no token counts at all: the attempt now records `tokensUnavailable` (reason, plus kiro's credits) instead of a zero, and the comparison page shows "n/a (no token data)". Partly measured cells are marked partial, each cell's hover shows the source and notes, and no-token attempts no longer trip the effort badge. `docs/BAKEOFF.md` has the per-builder source table.
+
 ## [0.45.1] - 2026-12-01
 
 ### Fixed
