@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { GeminiAdapter, GEMINI_CAPABILITIES, geminiModelTokens, parseGeminiLine } from '../src/adapters/gemini.ts';
 import { createDriver } from '../src/core/driver.ts';
 import { listRunRecords } from '../src/core/registry.ts';
+import { measureTranscripts } from '../src/bakeoff/measure.ts';
 import type { CanonicalEvent } from '../src/adapters/types.ts';
 import { FakeChild, fakeSpawnFn, splitMidFirstLine, type FakeSpawnCall } from './helpers/fake-child.ts';
 
@@ -344,5 +345,35 @@ describe('gemini per-model stats (#314)', () => {
     // utility models' uncached input were dropped.
     assert.equal(t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens, MODELS_TOTAL);
     assert.equal(t.outputTokens, 12300);
+  });
+
+  it("the run record and the bakeoff token measure agree on the run's own raw log (#313 x #314)", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), 'gemini-314-pin-'));
+    const child = new FakeChild();
+    const driver = createDriver({ adapters: { gemini: new GeminiAdapter({ spawnFn: fakeSpawnFn(child) }) }, stateDir, registry: { stateDir } });
+    const started = Date.now();
+    const running = driver.run('gemini', { prompt: 'fixture prompt' });
+    setTimeout(() => {
+      child.writeStdout(MODELS_FIXTURE);
+      child.close(0);
+    }, 10);
+    await running;
+    const [rec] = listRunRecords(stateDir);
+    assert.ok(rec?.rawTranscript, 'the run wrote a raw log');
+    const m = measureTranscripts({
+      agent: 'gemini',
+      runId: rec.runId,
+      sessionId: rec.sessionId ?? undefined,
+      rawTranscript: rec.rawTranscript,
+      cwd: stateDir,
+      startedAt: started - 1000,
+      endedAt: Date.now() + 1000,
+      geminiDir: join(stateDir, 'no-gemini-chats'),
+    });
+    assert.ok(m, 'the measure read the raw log');
+    assert.equal(m.source, 'ach-raw');
+    const t = rec.totals!;
+    assert.equal(t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens, m.total);
+    assert.equal(m.total, MODELS_TOTAL);
   });
 });
