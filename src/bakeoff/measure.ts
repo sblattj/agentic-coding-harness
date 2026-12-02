@@ -703,12 +703,13 @@ function foldGeminiChat(acc: Acc, file: string): boolean {
 function measureGemini(o: MeasureOptions): TokenMeasure | null {
   // gemini's own per-model result stats cover the whole run: the builder model with its sub-agents AND the CLI's
   // routing / compression calls on other models (often most of the spend). ach keeps them verbatim in the raw
-  // log; its run record maps them without thoughts. Preferred whenever the run reached its result line.
+  // log, and since #314 its run record counts them by the same per-model rule. Preferred whenever the run
+  // reached its result line.
   const stats = newAcc();
   const statModels = foldGeminiStats(stats, o);
   if (statModels.length > 0) {
     stats.transcripts.push(o.rawTranscript as string);
-    return { ...finish(stats, o.requestedEffort), source: "ach-raw", notes: [`gemini's own per-model result stats (${statModels.join(", ")}), thoughts included; ach's run record omits thoughts`] };
+    return { ...finish(stats, o.requestedEffort), source: "ach-raw", notes: [`gemini's own per-model result stats (${statModels.join(", ")}), thoughts included`] };
   }
   // No result stats (killed or timed-out run): the chat log, which holds the builder model's turns only.
   const host = measureGeminiChats(o);
