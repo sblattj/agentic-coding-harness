@@ -81,6 +81,10 @@ const totalsOf = (r: Run) => r.totals;
 function approx(actual: number, expected: number): void {
   assert.ok(Math.abs(actual - expected) < 1e-9, `expected ${expected}, got ${actual}`);
 }
+const oneHourOf = (r: Run) =>
+  r.events
+    .filter((e) => e.type === 'usage')
+    .reduce((a, e) => a + ((e as { usage?: { cacheWrite1hTokens?: number } }).usage?.cacheWrite1hTokens ?? 0), 0);
 const results = (lines: string[]) => lines.map((l) => JSON.parse(l)).filter((l) => l.type === 'result');
 
 describe('claude adapter: cumulative result lines from background-task turns (#315)', () => {
@@ -131,6 +135,17 @@ describe('claude adapter: cumulative result lines from background-task turns (#3
     assert.equal(sumTokens(totalsOf(run)), want);
     approx(run.totalCost, rs[0].total_cost_usd);
     assert.equal(run.events.filter((e) => e.type === 'usage').length, 1);
+    // 1h writes: the per-model cumulative count (49,339), which equals the sum
+    // of the three per-turn splits (48,305 + 493 + 541), not line 0's 48,305.
+    const perTurn1h = rs.reduce((a, r) => a + r.usage.cache_creation.ephemeral_1h_input_tokens, 0);
+    assert.equal(oneHourOf(run), 49_339);
+    assert.equal(oneHourOf(run), perTurn1h);
+  });
+
+  it('pre-2.1.334 CLI (no per-model 1h): only the first line\'s per-turn 1h split survives (known limit)', async () => {
+    // Later lines add no tokens, so their per-turn 1h splits have nowhere to go.
+    const run = await runWithLines(FIVE);
+    assert.equal(oneHourOf(run), results(FIVE)[0].usage.cache_creation.ephemeral_1h_input_tokens);
   });
 });
 
