@@ -213,14 +213,28 @@ function fromKiro(d: Record<string, unknown>): { tok: Tok; model?: string } | nu
   };
 }
 
-/** gemini flat result.stats {input_tokens (total prompt), input (uncached),
- *  cached, output_tokens, models:{<m>:{...same}}}. Per-model sum preferred. */
+/** gemini flat result.stats {total_tokens, input_tokens (prompt), input (uncached),
+ *  cached, output_tokens, thoughts?, models:{<m>:{...same}}}. Per-model sum preferred.
+ *  With total_tokens (#314) the slice is anchored on it: input_tokens includes
+ *  cached for some models and excludes it for others (input_tokens < cached),
+ *  and thoughts are never reported, so output and cache read are taken as
+ *  reported, uncached input is clamped to what is left, and the remainder is
+ *  thoughts, counted inside output. Without it, explicit thoughts join output. */
 function geminiSlice(s: Record<string, unknown>): Tok | null {
   if (!isNum(s.output_tokens)) return null;
   const cached = n0(s.cached);
+  const out = s.output_tokens;
+  const total = n0(s.total_tokens);
+  if (total > 0 && isNum(s.input_tokens)) {
+    const cacheRead = Math.min(cached, Math.max(0, total - out));
+    const prompt = s.input_tokens >= cached ? s.input_tokens - cached : s.input_tokens;
+    const input = Math.min(prompt, Math.max(0, total - out - cacheRead));
+    const thoughts = Math.max(0, total - out - cacheRead - input);
+    return { inputTokens: input, outputTokens: out + thoughts, cacheReadTokens: cacheRead, cacheWriteTokens: 0 };
+  }
   const input = isNum(s.input) ? s.input : isNum(s.input_tokens) ? Math.max(0, s.input_tokens - cached) : null;
   if (input === null) return null;
-  return { inputTokens: input, outputTokens: s.output_tokens, cacheReadTokens: cached, cacheWriteTokens: 0 };
+  return { inputTokens: input, outputTokens: out + n0(s.thoughts), cacheReadTokens: cached, cacheWriteTokens: 0 };
 }
 function fromGeminiFlat(d: Record<string, unknown>): { tok: Tok; model?: string } | null {
   if ("cached_input_tokens" in d) return null; // codex

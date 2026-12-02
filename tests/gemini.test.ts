@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { GeminiAdapter, GEMINI_CAPABILITIES, parseGeminiLine } from '../src/adapters/gemini.ts';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { GeminiAdapter, GEMINI_CAPABILITIES, geminiModelTokens, parseGeminiLine } from '../src/adapters/gemini.ts';
+import { createDriver } from '../src/core/driver.ts';
+import { listRunRecords } from '../src/core/registry.ts';
 import type { CanonicalEvent } from '../src/adapters/types.ts';
 import { FakeChild, fakeSpawnFn, splitMidFirstLine, type FakeSpawnCall } from './helpers/fake-child.ts';
 
@@ -76,7 +80,8 @@ describe('gemini parseGeminiLine (recorded NDJSON)', () => {
       inputTokens: 1250,
       cacheReadTokens: 700,
       cacheWriteTokens: 0,
-      outputTokens: 300,
+      // #314: explicit thoughts are counted inside output (300 + 100).
+      outputTokens: 400,
       reasoningTokens: 100,
       totalTokens: 3105,
       durationMs: 5432,
@@ -248,7 +253,8 @@ describe('gemini launch (driver contract)', () => {
     assert.equal(usage.inputTokens, 1250);
     assert.equal(usage.cacheReadTokens, 700);
     assert.equal(usage.cacheWriteTokens, 0);
-    assert.equal(usage.outputTokens, 300);
+    // #314: thoughts are counted inside output (300 visible + 100 thoughts).
+    assert.equal(usage.outputTokens, 400);
     assert.equal(usage.reasoningTokens, 100);
   });
 
@@ -262,5 +268,81 @@ describe('gemini launch (driver contract)', () => {
     const handle = await launchPromise;
     assert.deepEqual(calls[0]!.args.slice(0, 2), ['-r', 'sess-g-9f31c2']);
     assert.equal(await handle.wait(), 'error');
+  });
+});
+
+// #314: gemini's result.stats.models breakdown. Synthetic fixture (no real
+// prompts, paths or ids); the four model entries carry the four shapes seen in
+// real stream-json result lines.
+const MODELS_FIXTURE = readFileSync(
+  join(fileURLToPath(new URL('.', import.meta.url)), 'fixtures/gemini/stream-models-thoughts.ndjson'),
+  'utf8',
+);
+/** Sum of every model's total_tokens in the fixture: gemini's own count. */
+const MODELS_TOTAL = 120000 + 50000 + 26000 + 2500;
+
+describe('gemini per-model stats (#314)', () => {
+  it('folds each model on its total_tokens: thoughts are the remainder, inside output', () => {
+    // input_tokens includes cached (builder): 120000 - 4000 - 60000 - 50000 = 6000 thoughts.
+    assert.deepEqual(
+      geminiModelTokens('b', { total_tokens: 120000, input_tokens: 110000, output_tokens: 4000, cached: 60000, input: 50000 }),
+      { model: 'b', input: 50000, cacheRead: 60000, output: 10000, reasoning: 6000, total: 120000 },
+    );
+    // input_tokens < cached (utility model, input reported as 0): uncached input is input_tokens.
+    assert.deepEqual(
+      geminiModelTokens('a', { total_tokens: 50000, input_tokens: 9000, output_tokens: 500, cached: 40000, input: 0 }),
+      { model: 'a', input: 9000, cacheRead: 40000, output: 1000, reasoning: 500, total: 50000 },
+    );
+    // Slices add up to more than total_tokens: uncached input clamped to what is left, no thoughts.
+    assert.deepEqual(
+      geminiModelTokens('o', { total_tokens: 26000, input_tokens: 11000, output_tokens: 300, cached: 16000, input: 0 }),
+      { model: 'o', input: 9700, cacheRead: 16000, output: 300, reasoning: 0, total: 26000 },
+    );
+    // No cache, small remainder.
+    assert.deepEqual(
+      geminiModelTokens('c', { total_tokens: 2500, input_tokens: 1500, output_tokens: 50, cached: 0, input: 1500 }),
+      { model: 'c', input: 1500, cacheRead: 0, output: 1000, reasoning: 950, total: 2500 },
+    );
+    // No total_tokens: an explicit thoughts count is used as is.
+    assert.deepEqual(
+      geminiModelTokens('t', { input_tokens: 100, output_tokens: 10, cached: 40, thoughts: 5 }),
+      { model: 't', input: 60, cacheRead: 40, output: 15, reasoning: 5, total: 115 },
+    );
+  });
+
+  it('the usage event sums every model, keeps raw verbatim and carries the per-model split', () => {
+    const resultLine = MODELS_FIXTURE.trim().split('\n').at(-1)!;
+    const [usage] = parseGeminiLine(resultLine).filter((e) => e.type === 'usage') as Extract<CanonicalEvent, { type: 'usage' }>[];
+    const t = usage!.tokens as typeof usage.tokens & { extra?: { perModel?: { model: string; total: number }[] } };
+    assert.equal(t.inputTokens, 50000 + 9000 + 9700 + 1500);
+    assert.equal(t.cacheReadTokens, 116000);
+    assert.equal(t.cacheWriteTokens, 0);
+    assert.equal(t.outputTokens, 10000 + 1000 + 300 + 1000);
+    assert.equal(t.reasoningTokens, 6000 + 500 + 950);
+    assert.equal(t.totalTokens, MODELS_TOTAL);
+    assert.equal(t.inputTokens + t.cacheReadTokens + t.outputTokens, MODELS_TOTAL);
+    assert.deepEqual(
+      t.extra?.perModel?.map((m) => [m.model, m.total]),
+      [['gem-builder', 120000], ['gem-util-a', 50000], ['gem-util-b', 26000], ['gem-util-c', 2500]],
+    );
+    assert.deepEqual(t.raw, JSON.parse(resultLine).stats);
+  });
+
+  it("the run record's totals equal gemini's own per-model total_tokens", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), 'gemini-314-state-'));
+    const child = new FakeChild();
+    const driver = createDriver({ adapters: { gemini: new GeminiAdapter({ spawnFn: fakeSpawnFn(child) }) }, stateDir, registry: { stateDir } });
+    const running = driver.run('gemini', { prompt: 'fixture prompt' });
+    setTimeout(() => {
+      child.writeStdout(MODELS_FIXTURE);
+      child.close(0);
+    }, 10);
+    await running;
+    const [rec] = listRunRecords(stateDir);
+    const t = rec!.totals!;
+    // On main the record said 51500 + 4850 + 116000 = 172350: thoughts and the
+    // utility models' uncached input were dropped.
+    assert.equal(t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens, MODELS_TOTAL);
+    assert.equal(t.outputTokens, 12300);
   });
 });

@@ -213,7 +213,7 @@ describe('normalized usage/cost (#7) — gemini has no native cost', () => {
       reportedCostUsd: null,
       tokens: {
         inputTokens: 420, // prompt minus the cached slice
-        outputTokens: 120,
+        outputTokens: 150, // 120 visible + 30 thoughts, counted inside output (#314)
         cacheReadTokens: 80,
         cacheWriteTokens: 0,
         reasoningTokens: 30,
