@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homeDir } from "../core/home.ts";
 import { z } from "zod";
@@ -93,16 +93,27 @@ export const AGY_AUTH_FILES = [
 
 export class AgyNotSignedIn extends Error {}
 
+const AGY_LOGIN_KEYCHAIN = join("Library", "Keychains", "login.keychain-db");
+
 /** Symlink agy's sign-in files from the real home into a scratch HOME. */
-export function linkAgyAuth(scratch: string, realHome: string = homeDir()): void {
-  const [token] = AGY_AUTH_FILES;
-  if (!existsSync(join(realHome, token))) {
-    throw new AgyNotSignedIn(`agy is not signed in: ${join("~", token)} is missing`);
+export function linkAgyAuth(scratch: string, realHome: string = homeDir(), platform = process.platform): void {
+  const [token, installationId] = AGY_AUTH_FILES;
+  const hasFile = (file: string) => statSync(join(realHome, file), { throwIfNoEntry: false })?.isFile() ?? false;
+  const hasToken = hasFile(token);
+  const hasKeychain = platform === "darwin" && hasFile(AGY_LOGIN_KEYCHAIN);
+  if (!hasToken && !hasKeychain) {
+    const authPaths = platform === "darwin" ? ` or ~/${AGY_LOGIN_KEYCHAIN}` : "";
+    throw new AgyNotSignedIn(`agy sign-in unavailable: no file at ~/${token}${authPaths}`);
   }
-  for (const file of AGY_AUTH_FILES) {
+  const files = [
+    ...(hasToken ? [token] : []),
+    ...(hasKeychain ? [AGY_LOGIN_KEYCHAIN] : []),
+    ...(hasFile(installationId) ? [installationId] : []),
+  ];
+  for (const file of files) {
     const source = join(realHome, file);
     const target = join(scratch, file);
-    if (!existsSync(source) || existsSync(target)) continue;
+    if (existsSync(target)) continue;
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
     symlinkSync(source, target);
   }
@@ -123,8 +134,8 @@ function isolatedEnv(plan: Exclude<DenyPlan, { blocked: string }>, scratch: stri
     mkdirSync(config, { recursive: true, mode: 0o700 });
     writeFileSync(join(config, "mcp_config.json"), '{"mcpServers":{}}');
     // agy's MCP config is home-relative, so the child gets its own HOME. That
-    // HOME holds only links to the sign-in token and installation id: no MCP
-    // config, plugins or settings come along.
+    // HOME links individual sign-in files, including the macOS login keychain.
+    // The user profile’s MCP config, plugins and settings stay in the real HOME.
     linkAgyAuth(scratch);
     return { HOME: scratch };
   }

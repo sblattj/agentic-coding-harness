@@ -96,11 +96,11 @@ Use native tool names, `mcp:<server-glob>`, `<server>/*`, or qualified MCP names
 | --- | --- | --- |
 | Claude | `--disallowedTools` in `dontAsk` mode | `--strict-mcp-config` with an empty MCP config, plus the MCP names in `--disallowedTools`; the signed-in default config is kept |
 | Codex | Blocked before launch | `-c mcp_servers.<name>.enabled=false` for every server in `config.toml` (`$CODEX_HOME` or `~/.codex`), in a clean working directory; shell, web search and the sandbox are unchanged |
-| Antigravity | Blocked before launch | A child `HOME` holding only links to the sign-in token and `installation_id`, an empty MCP config and a per-invocation MCP deny rule |
+| Antigravity | Blocked before launch | A child `HOME` with sign-in file links, an empty MCP config and a per-invocation MCP deny rule |
 | Gemini CLI | Known built-ins via `tools.exclude` in a per-run config | Per-run config and native MCP server allowlist |
 | Copilot | Known built-ins via `--excluded-tools` | Per-run Copilot config and `--disable-builtin-mcps` |
 
-An unrepresentable entry produces `blocked` before the host launches. Codex merges `-c` values into its config, so `-c mcp_servers={}` would leave every server in place; a server table ach cannot read, or a server name with a dot, is `blocked`. Antigravity keeps its login through the linked token; when `~/.gemini/antigravity-cli/antigravity-oauth-token` is missing the member is `skipped` before launch. Isolated Gemini and Copilot profiles can still require a login that the personal profile normally supplies. An auth failure in isolation is reported as skipped.
+An unrepresentable entry produces `blocked` before the host launches. Codex merges `-c` values into its config, so `-c mcp_servers={}` would leave every server in place; a server table ach cannot read, or a server name with a dot, is `blocked`. Antigravity reuses sign-in through the linked legacy token file or, on macOS, `~/Library/Keychains/login.keychain-db`. ACH links the available sign-in files and `installation_id` into the child home. If neither supported sign-in file exists, the member is `skipped` before launch. Isolated Gemini and Copilot profiles can still require a login that the personal profile normally supplies. An auth failure in isolation is reported as skipped.
 
 ```sh
 ach workflow --smoke-deny --strict-deny

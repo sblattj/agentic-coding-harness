@@ -359,6 +359,27 @@ it("workflow agy isolation links only the sign-in files and skips when the token
   assert.deepEqual((await readdir(join(scratch, ".gemini"))).sort(), ["antigravity-cli"]);
 });
 
+it("workflow agy isolation reuses a macOS login keychain without the legacy token", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ach-agy-keychain-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const real = join(root, "real");
+  const scratch = join(root, "scratch");
+  const keychain = join("Library", "Keychains", "login.keychain-db");
+  await mkdir(join(real, "Library", "Keychains"), { recursive: true });
+  await mkdir(join(real, ".gemini", "antigravity-cli"), { recursive: true });
+  await writeFile(join(real, AGY_AUTH_FILES[1]), "installation");
+  assert.throws(() => linkAgyAuth(scratch, real, "darwin"), AgyNotSignedIn);
+  await writeFile(join(real, keychain), "keychain fixture");
+  await writeFile(join(real, "Library", "Keychains", "other.keychain-db"), "unrelated");
+  await writeFile(join(real, ".gemini", "settings.json"), "{}");
+  assert.throws(() => linkAgyAuth(scratch, real, "linux"), AgyNotSignedIn);
+  linkAgyAuth(scratch, real, "darwin");
+  assert.equal(readlinkSync(join(scratch, keychain)), join(real, keychain));
+  assert.equal(readlinkSync(join(scratch, AGY_AUTH_FILES[1])), join(real, AGY_AUTH_FILES[1]));
+  assert.deepEqual(await readdir(join(scratch, "Library", "Keychains")), ["login.keychain-db"]);
+  assert.deepEqual(await readdir(join(scratch, ".gemini")), ["antigravity-cli"]);
+});
+
 it("workflow smoke skips a provider auth failure without recording a probe verdict as pass", async (t) => {
   const f = await setup(t);
   await f.setFixture({ smoke: {
