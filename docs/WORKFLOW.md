@@ -78,7 +78,15 @@ Set keys in the ordinary ach JSON config. Default file locations and precedence 
 
 The keys are `workflow.panel`, `workflow.judge`, `workflow.wallMinutes`, `workflow.effort`, `workflow.runDir`, `workflow.mock` and `workflow.fixture`.
 
-The default panel is Codex GPT-6.2 Astra and Sol, Claude Opus 5.5 and Fable 5.2, and Antigravity Gemini 4 Neon and Carbon. The default judge is Claude Opus 5.5. All default to medium effort and a 30-minute limit per member and judge. A step panel replaces the config panel for that step. A step-wide `effort` or `wallMinutes` can be a value or a map keyed by `host:model`. Step overrides take precedence over member settings, which take precedence over workflow-wide values. CLI flags set the workflow-wide defaults. Each limit starts with the individual request. An unavailable CLI or login is reported as `skipped` with a reason.
+`ach workflow <script>` uses the full suite when neither the config nor the step supplies a panel.
+
+| Host | Models | Default effort |
+| --- | --- | --- |
+| Claude Code | Fable 5.2 and Opus 5.5 | Medium |
+| Antigravity | Gemini 4 Neon, Hydrogen, and Carbon | High |
+| Codex | GPT-6.2 Astra and Sol | Medium |
+
+The default judge is Claude Opus 5.5 at medium effort. Each request has a 30-minute default time limit. Set `workflow.effort` or pass `--effort` to override the built-in efforts. A step panel replaces the workflow panel for that step. A step-wide `effort` or `wallMinutes` can be a value or a map keyed by `host:model`. Step overrides take precedence over member settings, which take precedence over workflow-wide values for custom members. CLI flags set the workflow-wide values. An unavailable CLI or login is reported as `skipped` with a reason.
 
 ## Deny list and smoke
 

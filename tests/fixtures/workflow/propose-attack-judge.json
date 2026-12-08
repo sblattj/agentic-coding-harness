@@ -12,10 +12,11 @@
       "claude:claude-fable-5-2": { "answer": "{\"objection\":\"Fable short cycles\"}" },
       "agy:gemini-4-neon": { "answer": "{\"objection\":\"Neon shared ownership\"}" },
       "agy:gemini-4-carbon": { "answer": "{\"objection\":\"Carbon low activity\"}" },
+      "agy:gemini-4-hydrogen": { "answer": "{\"objection\":\"Hydrogen async updates\"}" },
       "judge": { "answer": "## Final answer\nCut meeting time.\n\n## Disagreements\nMembers identified different drawbacks." }
     },
     "3": {
-      "judge": { "answer": "## Final answer\nWeekly if active, monthly if quiet.\n\n## Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable and Neon proposed weekly." }
+      "judge": { "answer": "## Final answer\nWeekly if active, monthly if quiet.\n\n## Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable, Neon and Hydrogen proposed weekly." }
     }
   }
 }

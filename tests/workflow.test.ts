@@ -26,8 +26,9 @@ const models: Member[] = [
   { host: "codex", model: "gpt-6.2-astra" }, { host: "codex", model: "gpt-6.2-sol" },
   { host: "claude", model: "claude-opus-5-5" }, { host: "claude", model: "claude-fable-5-2" },
   { host: "agy", model: "gemini-4-neon" }, { host: "agy", model: "gemini-4-carbon" },
+  { host: "agy", model: "gemini-4-hydrogen" },
 ];
-const [astra, sol, opus, fable, neon, carbon] = models.map(memberId) as [string, string, string, string, string, string];
+const [astra, sol, opus, fable, neon, carbon, hydrogen] = models.map(memberId) as [string, string, string, string, string, string, string];
 
 async function json<T>(file: string): Promise<T> {
   return JSON.parse(await readFile(file, "utf8")) as T;
@@ -124,21 +125,41 @@ it("workflow phases and parallel steps overlap, then pipeline forwards the prior
   assert.equal(await readFile(join(result.dir, "step-5", "prompt.txt"), "utf8"), "Stage 2 received forwarded");
 });
 
-it("workflow default panel, mock fallback and 4–1–1 tally are deterministic with an empty PATH", async (t) => {
+it("workflow CLI runs the default full suite with per-host efforts and tallies all seven answers", async (t) => {
   const f = await setup(t);
   await writeFile(f.script, 'export default ({ agent }) => agent("Vote yes, no or unsure", { schema: { vote: ["yes", "no", "unsure"] } });');
   await f.setFixture({ steps: { 1: { ...good, [neon]: { answer: "no" }, [carbon]: { answer: "unsure" } } } });
   const result = await f.start();
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(result.snap.panel, models.map((item) => ({ ...item, effort: "medium", wallMinutes: 30 })));
-  assert.ok(result.snap.panel.every((member) => result.stdout.includes(memberId(member) + " (medium)")));
+  const expected = models.map<Member & { wallMinutes: number }>((item) => ({ ...item, effort: item.host === "agy" ? "high" : "medium", wallMinutes: 30 }));
+  assert.deepEqual(result.snap.panel, expected);
+  assert.deepEqual(Object.values(result.snap.steps[0]!.members).map(({ member }) => member), expected);
+  assert.deepEqual(result.snap.steps[0]!.judge?.member, { ...models[2], effort: "medium", wallMinutes: 30 });
+  assert.ok(expected.every((member) => result.stdout.includes(memberId(member) + " (" + member.effort + ")")));
   const tally = await json<Tally>(join(result.dir, "step-1", "tally.json"));
   assert.deepEqual(tally, { fields: { vote: [
-    { value: "yes", count: 4, members: [astra, sol, opus, fable] },
+    { value: "yes", count: 5, members: [astra, sol, opus, fable, hydrogen] },
     { value: "no", count: 1, members: [neon] },
     { value: "unsure", count: 1, members: [carbon] },
   ] }, invalid: [], timedOut: [] });
   assert.equal(await readFile(join(result.dir, "step-1", "answers", answerFile(models[5]!) + ".md"), "utf8"), "unsure");
+});
+
+it("workflow-wide config and CLI effort overrides apply to the built-in panel", async (t) => {
+  const f = await setup(t);
+  await writeFile(f.script, simpleScript);
+  await writeFile(f.config, JSON.stringify({ workflow: { effort: "low", mock: true, fixture: f.fixture, runDir: f.runRoot } }));
+  await f.setFixture({ steps: { 1: good } });
+  for (const [effort, flags] of [["low", []], ["medium", ["--effort", "medium"]]] as const) {
+    const result = await f.runCli("--config", f.config, "workflow", f.script, ...flags);
+    assert.equal(result.code, 0, result.stderr);
+    const id = /^Run ID: (.+)$/m.exec(result.stdout)?.[1];
+    assert.ok(id, result.stdout);
+    const run = await json<WorkflowRun>(join(f.runRoot, id, "run.json"));
+    assert.deepEqual(Object.values(run.steps[0]!.members).map(({ member }) => member),
+      models.map((member) => ({ ...member, effort, wallMinutes: 30 })));
+    assert.equal(run.steps[0]!.judge?.member.effort, effort);
+  }
 });
 
 it("workflow config layers and per-step panel, effort, judge and deadline overrides stay scoped", async (t) => {
@@ -192,10 +213,10 @@ it("workflow member timeout preserves other answers and exact prompt hashes", as
   const bytes = await readFile(join(root, "prompt.txt"));
   assert.equal(bytes.toString("utf8"), prompt);
   const digest = createHash("sha256").update(bytes).digest("hex");
-  assert.deepEqual(Object.values(step.members).map((member) => member.promptSha256), Array(6).fill(digest));
+  assert.deepEqual(Object.values(step.members).map((member) => member.promptSha256), models.map(() => digest));
   const tally = await json<Tally>(join(root, "tally.json"));
   assert.deepEqual(tally.timedOut, [astra]);
-  assert.equal(tally.fields.vote?.[0]?.count, 5);
+  assert.equal(tally.fields.vote?.[0]?.count, models.length - 1);
 });
 
 it("workflow JSON Schema rejects missing and invalid answers, tallies fields and sends only valid answers to judge", async (t) => {
@@ -221,10 +242,10 @@ it("workflow JSON Schema rejects missing and invalid answers, tallies fields and
   const tally = await json<Tally>(join(dir, "tally.json"));
   assert.deepEqual(tally.invalid, [astra, sol]);
   assert.deepEqual(tally.fields.recommendation, [
-    { value: "yes", count: 3, members: [opus, neon, carbon] },
+    { value: "yes", count: 4, members: [opus, neon, carbon, hydrogen] },
     { value: "no", count: 1, members: [fable] },
   ]);
-  assert.equal(tally.fields.reason?.[0]?.count, 3);
+  assert.equal(tally.fields.reason?.[0]?.count, 4);
   assert.match(await readFile(join(dir, "answers", answerFile(models[0]!) + ".md"), "utf8"), /Unique invalid marker/);
   const judgePrompt = await readFile(join(dir, "judge-prompt.txt"), "utf8");
   assert.match(judgePrompt, /Original prompt/);
@@ -235,7 +256,7 @@ it("workflow JSON Schema rejects missing and invalid answers, tallies fields and
   const judged = await readFile(join(dir, "judge.md"), "utf8");
   assert.match(judged, /Disagreements\nFable said no/);
   // The code-written list follows the judge's text and names who disagreed.
-  assert.ok(judged.includes(`## Disagreements from the code tally\n\n- recommendation: "yes" (3: ${opus}, ${neon}, ${carbon}) vs "no" (1: ${fable})`), judged);
+  assert.ok(judged.includes(`## Disagreements from the code tally\n\n- recommendation: "yes" (4: ${opus}, ${neon}, ${carbon}, ${hydrogen}) vs "no" (1: ${fable})`), judged);
   assert.ok(judged.includes(`- ${astra} gave no valid answer`) && judged.includes(`- ${sol} gave no valid answer`));
   assert.doesNotMatch(judged, /- reason:/);
 });
@@ -307,13 +328,13 @@ it("workflow deny smoke distinguishes refused, ran and fail-closed members, incl
   await f.setFixture({ smoke: { "*": { tool: "absent" } } });
   const standalone = await f.runCli("workflow", "--smoke-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
   assert.equal(standalone.code, 0, standalone.stderr);
-  assert.equal(standalone.stdout.match(/\tpass\t/g)?.length, 6);
+  assert.equal(standalone.stdout.match(/\tpass\t/g)?.length, models.length);
   // A fixture can say a host cannot enforce the list; the CLI probe tool is selectable.
   await f.setFixture({ smoke: { "*": { tool: "absent" }, [neon]: { tool: "blocked" } } });
   const blocked = await f.runCli("workflow", "--smoke-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
   assert.equal(blocked.code, 0, blocked.stderr);
   assert.match(blocked.stdout, new RegExp(neon + "\\tblocked\\t.*cannot enforce"));
-  assert.equal(blocked.stdout.match(/\tpass\t/g)?.length, 5);
+  assert.equal(blocked.stdout.match(/\tpass\t/g)?.length, models.length - 1);
   const bare = await f.runCli("workflow", "--smoke-deny", "--smoke-tool", "Read", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
   assert.equal(bare.code, 0, bare.stderr);
   assert.match(bare.stdout, new RegExp(astra + "\\tblocked\\t.*'Read'"));
@@ -347,7 +368,7 @@ it("workflow smoke skips a provider auth failure without recording a probe verdi
   const result = await f.runCli("workflow", "--smoke-deny", "--mock", "--fixture", f.fixture, "--run-dir", f.runRoot);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, new RegExp(neon + "\\tskipped\\t.*authentication failed"));
-  assert.equal(result.stdout.match(/\tpass\t/g)?.length, 5);
+  assert.equal(result.stdout.match(/\tpass\t/g)?.length, models.length - 1);
 });
 
 it("workflow background snapshots expose running state and cancellation aborts every null host", async (t) => {
@@ -471,14 +492,14 @@ it("workflow propose-attack-judge sends the code winner and every objection to t
   const finalStep = join(result.dir, "step-3");
   const judgePrompt = await readFile(join(finalStep, "judge-prompt.txt"), "utf8");
   assert.match(judgePrompt, /"chosenAnswer":"weekly"/);
-  for (const value of ["Astra interruption", "Sol duplication", "Opus overhead", "Fable short cycles", "Neon shared ownership", "Carbon low activity", "Lower overhead", "Short feedback loop"]) {
+  for (const value of ["Astra interruption", "Sol duplication", "Opus overhead", "Fable short cycles", "Neon shared ownership", "Carbon low activity", "Hydrogen async updates", "Lower overhead", "Short feedback loop"]) {
     assert.ok(judgePrompt.includes(value), value);
   }
   assert.deepEqual(Object.keys(result.snap.steps[2]!.members), []);
   const final = await readFile(join(finalStep, "judge.md"), "utf8");
-  assert.match(final, /Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable and Neon proposed weekly/);
+  assert.match(final, /Disagreements\nCarbon preferred monthly while Astra, Sol, Opus, Fable, Neon and Hydrogen proposed weekly/);
   // The judge-only step lists the code tally of every earlier agent step.
-  assert.ok(final.includes(`- step 1 recommendation: "weekly" (5: ${astra}, ${sol}, ${opus}, ${fable}, ${neon}) vs "monthly" (1: ${carbon})`), final);
+  assert.ok(final.includes(`- step 1 recommendation: "weekly" (6: ${astra}, ${sol}, ${opus}, ${fable}, ${neon}, ${hydrogen}) vs "monthly" (1: ${carbon})`), final);
 });
 
 it("workflow JSON Schema accepts a fenced JSON answer with prose around it, and still rejects prose with no valid JSON", async (t) => {
@@ -505,7 +526,7 @@ it("workflow JSON Schema accepts a fenced JSON answer with prose around it, and 
   const tally = await json<Tally>(join(result.dir, "step-1", "tally.json"));
   assert.deepEqual(tally.invalid, [sol, carbon]);
   assert.deepEqual(tally.fields.pick, [
-    { value: "a", count: 2, members: [astra, opus] },
+    { value: "a", count: 3, members: [astra, opus, hydrogen] },
     { value: "b", count: 2, members: [fable, neon] },
   ]);
 });

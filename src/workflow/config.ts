@@ -45,8 +45,10 @@ export const DEFAULT_PANEL: readonly Member[] = [
   { host: "codex", model: "gpt-6.2-sol" },
   { host: "claude", model: "claude-opus-5-5" },
   { host: "claude", model: "claude-fable-5-2" },
-  { host: "agy", model: "gemini-4-neon" },
-  { host: "agy", model: "gemini-4-carbon" },
+  // Antigravity selects the tier from --effort; a suffixed id locks that tier.
+  { host: "agy", model: "gemini-4-neon", effort: "high" },
+  { host: "agy", model: "gemini-4-carbon", effort: "high" },
+  { host: "agy", model: "gemini-4-hydrogen", effort: "high" },
 ];
 const DEFAULT_JUDGE: Member = { host: "claude", model: "claude-opus-5-5" };
 
@@ -112,7 +114,9 @@ export function resolveWorkflowConfig(explicit: string | undefined, flags: Workf
   if (fixture !== undefined && !config.mock) throw new Error("--fixture requires mock mode");
   return {
     ...settings,
-    panel: resolveMembers(settings, config.panel ?? DEFAULT_PANEL),
+    panel: config.panel === undefined
+      ? resolveMembers(settings, DEFAULT_PANEL, { effort: config.effort })
+      : resolveMembers(settings, config.panel),
     judge: resolveMembers(settings, [config.judge ?? DEFAULT_JUDGE])[0]!,
     runDir: config.runDir === undefined ? resolve(root, "workflows") : resolvePath(config.runDir, process.cwd()),
     mock: config.mock ?? false,

@@ -49,10 +49,10 @@ is not an error. A missing `--config` / `AGENTIC_CODING_HARNESS_CONFIG` file is.
     array.
 - `workflow`: defaults for [model panel workflows](WORKFLOW.md). Relative paths resolve
   against the config file.
-  - `workflow.panel`: an array of `{ host, model, effort?, wallMinutes? }` members.
+  - `workflow.panel`: an array of `{ host, model, effort?, wallMinutes? }` members. If omitted, the [full suite](WORKFLOW.md#configuration) is used.
   - `workflow.judge`: one such member (default claude `claude-opus-5-5`).
   - `workflow.wallMinutes`: per-model time limit, default 30.
-  - `workflow.effort`: default effort, `medium`.
+  - `workflow.effort`: effort for the built-in panel and for custom members without an explicit effort. By default, built-in Antigravity members use `high` and other members use `medium`.
   - `workflow.runDir`: run root, default `<stateDir>/workflows`.
   - `workflow.mock`: use the offline null adapter.
   - `workflow.fixture`: scripted mock replies.
