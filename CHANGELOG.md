@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-08
+
+### Fixed
+
+- Restricted Antigravity workflows on macOS reuse the existing login keychain when the legacy OAuth token file is absent. MCP tool restrictions still apply. (#323)
+
 ## [0.47.0] - 2026-12-08
 
 ### Changed
