@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-08
+
+### Changed
+
+- The default `ach workflow` full suite runs Claude Code Fable 5.2 and Opus 5.5 at medium effort, Antigravity Gemini 4 Neon, Hydrogen, and Carbon at high effort, and Codex GPT-6.2 Astra and Sol at medium effort. Workflow and step overrides still apply. (#321)
+
 ## [0.46.0] - 2026-12-01
 
 ### Fixed
