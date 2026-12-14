@@ -4,6 +4,14 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- `ach web`'s `/grid` page scrolls with the wheel and trackpad again (Fixes #325). Each tile body had `overscroll-behavior: contain`, and tiles fill the viewport, so a wheel over any tile was swallowed and the page could only be moved with the scrollbar or keys. A tile now scrolls its own output while it has more to show, and at its edge (or with nothing to scroll) the wheel scrolls the page.
+
+### Added
+
+- `/grid` filters to one group of runs by URL, with a filter bar and a **clear filter** link (Fixes #326): `?experiment=<label>`, `?suite=<name>` (the `suite/<name>` experiment from `ach trial suite`), `?run=<runId>,...` (run or session ids), plus every existing `/api/runs` filter. The filtered list is fetched from `/api/runs`, so runs older than the recent window still show, and each live update refetches it, so the filter holds while runs start and finish. `/api/runs` gains the `run`, `experiment` and `suite` filter params.
+
 ## [0.47.1] - 2026-12-08
 
 ### Fixed

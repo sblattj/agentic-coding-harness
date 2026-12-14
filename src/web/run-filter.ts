@@ -18,6 +18,9 @@ export const RUN_FILTER_PARAMS = [
   "limit",
   "offset",
   "order",
+  "run",
+  "experiment",
+  "suite",
 ] as const;
 
 /** Bounds for `qin=events` (documented in README, "Run list filters"). */
@@ -40,6 +43,10 @@ export interface RunFilter {
   offset: number;
   /** "newest" (#198): sort by startedAt descending (runId tie-break) before paging. */
   order?: "newest";
+  /** #326: exact runIds (or sessionIds); a run matching any of them passes. */
+  runIds?: string[];
+  /** #326: exact experiment labels; `suite=<name>` adds `suite/<name>` (what `ach trial suite` writes). */
+  experiments?: string[];
 }
 
 export type ParsedRunFilter = { ok: true; filter: RunFilter; active: boolean } | { ok: false; error: string };
@@ -93,6 +100,14 @@ export function parseRunFilter(params: URLSearchParams): ParsedRunFilter {
     if (typeof n === "string") return { ok: false, error: n };
     f[key] = n;
   }
+  const run = params.get("run");
+  if (run !== null) f.runIds = list(run);
+  const experiments: string[] = [];
+  const experiment = params.get("experiment");
+  if (experiment !== null) experiments.push(...list(experiment));
+  const suite = params.get("suite");
+  if (suite !== null) experiments.push(...list(suite).map((name) => `suite/${name}`));
+  if (experiment !== null || suite !== null) f.experiments = experiments;
   const q = params.get("q");
   if (q !== null && q.trim() !== "") f.q = q.trim().toLowerCase();
   const qin = params.get("qin");
@@ -132,6 +147,12 @@ function summaryText(r: RunRecord): string {
 /** Every criterion except text search (which may need an async event scan). */
 export function matchesRunFilter(r: RunRecord, f: RunFilter, now: number = Date.now()): boolean {
   if (f.agents !== undefined && f.agents.length > 0 && !f.agents.includes(r.agent)) return false;
+  if (f.runIds !== undefined && f.runIds.length > 0) {
+    if (!f.runIds.includes(r.runId) && !(r.sessionId !== undefined && f.runIds.includes(r.sessionId))) return false;
+  }
+  if (f.experiments !== undefined && f.experiments.length > 0) {
+    if (r.experiment === undefined || !f.experiments.includes(r.experiment)) return false;
+  }
   if (f.statuses !== undefined && f.statuses.length > 0 && !f.statuses.includes(effectiveStatus(r, now))) return false;
   if (f.minCost !== undefined || f.maxCost !== undefined) {
     // An unpriced run (no totals) has no cost, so it never satisfies a cost bound.

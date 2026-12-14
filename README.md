@@ -1218,7 +1218,14 @@ API (`/api/runs`, `/api/stats`, `/api/compare`, `/health`) stay open on the loop
   arguments and result. It reads the same `AgentEvent` stream over the same socket, so a live run
   updates at the feed's cadence. Content stripped by a capture tier reads "not captured", never
   `[STRIPPED]` as if the agent wrote it. See [docs/TRANSCRIPT-VIEW.md](docs/TRANSCRIPT-VIEW.md).
-- **`/grid`**: every run as a tile, each tile body carrying that same feed. On a live
+- **`/grid`**: every run as a tile, each tile body carrying that same feed. A tile scrolls its
+  own output while it has more to show; at its edge the wheel scrolls the page. The filter bar
+  (or the URL) narrows the grid to one group of runs: `/grid?experiment=<label>` (runs started
+  with `ach run --experiment <label>`), `/grid?suite=<name>` (an `ach trial suite`), or
+  `/grid?run=<runId>,<runId>` (run or session ids). Any `/api/runs` filter below works too
+  (`agent`, `status`, `q`, `since`, ...). The filtered list comes from `/api/runs`, so runs older
+  than the recent window still show, and live updates keep the filter; **clear filter** drops it
+  and keeps `token`/`stack`. On a live
   `ach run --interactive` run the green button reads **TUI** and attaches to that run's own PTY
   (scrollback replayed, keystrokes go to the run's session); closing the pane detaches and the run
   keeps going. On other runs it reads **TERM** and spawns a NEW, separate interactive PTY for the
@@ -1283,6 +1290,9 @@ API (`/api/runs`, `/api/stats`, `/api/compare`, `/health`) stay open on the loop
   | `minCost` / `maxCost` | inclusive USD bounds on `totals.costUsd`; unpriced runs never match a cost bound |
   | `since` / `until` | inclusive bounds on `startedAt`: non-negative ms epoch or an ISO 8601 date (`YYYY-MM-DD`, optionally with a time); anything else is a `400` |
   | `q` | case-insensitive substring of the prompt preview or the resolved command line |
+  | `run` | comma list of run ids; a run whose `sessionId` is listed matches too |
+  | `experiment` | exact `experiment` label, or a comma list (`ach run --experiment E`) |
+  | `suite` | suite name, or a comma list: matches the `suite/<name>` experiment `ach trial suite` writes (ORs with `experiment`) |
   | `qin` | `prompt` (default) or `events` (below) |
   | `limit` / `offset` | page size (1 to 1000) and start index; `offset` defaults to 0 |
   | `order` | `newest`: sort by `startedAt` descending (run id breaks ties) before paging, so `order=newest&offset=<nextOffset>&limit=<pageSize>` continues after page one |

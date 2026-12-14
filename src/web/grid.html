@@ -167,6 +167,30 @@ main { flex: 1; display: block; }
   cursor: pointer;
 }
 #older-btn:disabled { opacity: .5; cursor: progress; }
+
+/* ===== filter bar (#326) ===== */
+#filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+#filter select, #filter input, #filter button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--edge2);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+#filter input { min-width: 240px; flex: 0 1 360px; }
+#filter button { color: var(--green); cursor: pointer; }
+#filter-state { color: var(--dim); }
+#filter-state.on { color: var(--amber); }
+#filter-state a { color: var(--cyan); margin-left: 8px; }
 .tile.selected { border-color: var(--green2); box-shadow: 0 0 0 1px var(--green2), inset 0 0 40px rgba(0, 0, 0, .35); }
 .tile:focus-visible, .trio:focus-visible { outline: 1px dashed var(--green); outline-offset: 2px; }
 
@@ -225,7 +249,9 @@ main { flex: 1; display: block; }
   min-height: 0;
   overflow-y: auto;
   user-select: text;
-  overscroll-behavior: contain;
+  /* #325: no overscroll containment here. A tile scrolls its own output
+     while it has more to show; at its edge (or with nothing to scroll) the
+     wheel chains to the page, so the grid itself stays scrollable. */
   /* page theme -> feed theme (see /feed.js) */
   --feed-bg: var(--panel);
   --feed-fg: var(--text);
@@ -414,6 +440,18 @@ main { flex: 1; display: block; }
   </header>
 
   <main>
+    <form id="filter" role="search" aria-label="filter runs">
+      <label for="filter-key">filter</label>
+      <select id="filter-key" aria-label="filter by">
+        <option value="experiment">experiment</option>
+        <option value="suite">suite</option>
+        <option value="run">run id</option>
+        <option value="q">prompt text</option>
+      </select>
+      <input id="filter-val" type="text" autocomplete="off" spellcheck="false" placeholder="label, suite name, or comma-separated run ids">
+      <button type="submit">apply</button>
+      <span id="filter-state" aria-live="polite"></span>
+    </form>
     <div id="grid" role="group" aria-label="Agent terminal panes"></div>
     <div id="older" hidden><span id="older-note"></span><button id="older-btn" type="button">load older</button></div>
   </main>
@@ -601,6 +639,77 @@ function createTermPane(container, opts) {
     var qp = []; var STK = new URLSearchParams(location.search).get("stack") || ""; if (TOKEN) qp.push("token=" + encodeURIComponent(TOKEN)); if (STK) qp.push("stack=" + encodeURIComponent(STK)); var qs = qp.length ? "?" + qp.join("&") : ""; // token and selected desks stack ride along
     var links = document.querySelectorAll(".pagenav a");
     for (var i = 0; i < links.length; i++) links[i].href += qs;
+  })();
+
+  // ------- run filter (#326) -------
+  // Pure helpers (tested in tests/web-grid-filter.test.ts): which query params
+  // filter the grid, the /api/runs query they become, and the page URL with a
+  // filter swapped in or cleared (token and stack always ride along).
+  function filterKeys() {
+    return ["run", "experiment", "suite", "agent", "status", "q", "qin", "since", "until", "minCost", "maxCost"];
+  }
+
+  function filterQuery(search) {
+    var keys = filterKeys();
+    var qs = new URLSearchParams(search);
+    var out = new URLSearchParams();
+    for (var i = 0; i < keys.length; i++) {
+      var v = qs.get(keys[i]);
+      if (v !== null && v.trim() !== "") out.set(keys[i], v.trim());
+    }
+    return out.toString();
+  }
+
+  function unfilteredSearch(search) {
+    var keys = filterKeys();
+    var qs = new URLSearchParams(search);
+    for (var i = 0; i < keys.length; i++) qs.delete(keys[i]);
+    var s = qs.toString();
+    return s ? "?" + s : "";
+  }
+
+  function filteredSearch(search, key, value) {
+    var qs = new URLSearchParams(unfilteredSearch(search));
+    if (filterKeys().indexOf(key) >= 0 && String(value || "").trim() !== "") qs.set(key, String(value).trim());
+    var s = qs.toString();
+    return s ? "?" + s : "";
+  }
+
+  var FILTERQ = filterQuery(window.location.search);
+  var filterError = "";
+  var filterTotal = null;
+
+  var elFilter = document.getElementById("filter");
+  var elFilterKey = document.getElementById("filter-key");
+  var elFilterVal = document.getElementById("filter-val");
+  var elFilterState = document.getElementById("filter-state");
+
+  function renderFilterState() {
+    elFilterState.textContent = "";
+    elFilterState.classList.toggle("on", !!FILTERQ);
+    if (!FILTERQ) { elFilterState.textContent = "showing all runs"; return; }
+    var desc = decodeURIComponent(FILTERQ.replace(/\+/g, " ")).split("&").join(", ");
+    var n = filterTotal == null ? "" : " · " + filterTotal + (filterTotal === 1 ? " run" : " runs");
+    elFilterState.appendChild(document.createTextNode("showing only " + desc + n + (filterError ? " · " + filterError : "")));
+    var clear = document.createElement("a");
+    clear.id = "filter-clear";
+    clear.href = window.location.pathname + unfilteredSearch(window.location.search);
+    clear.textContent = "clear filter";
+    elFilterState.appendChild(clear);
+  }
+
+  (function initFilterForm() {
+    var qs = new URLSearchParams(window.location.search);
+    var opts = ["experiment", "suite", "run", "q"];
+    for (var i = 0; i < opts.length; i++) {
+      var v = qs.get(opts[i]);
+      if (v !== null && v.trim() !== "") { elFilterKey.value = opts[i]; elFilterVal.value = v.trim(); break; }
+    }
+    elFilter.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      window.location.href = window.location.pathname + filteredSearch(window.location.search, elFilterKey.value, elFilterVal.value);
+    });
+    renderFilterState();
   })();
 
   var grid = document.getElementById("grid");
@@ -1188,7 +1297,9 @@ function runCost(r) {
         grid.appendChild(emptyEl);
       }
       // #198: with a bounded list, older runs may exist outside --recent.
-      emptyEl.textContent = listMeta && listMeta.total > 0
+      emptyEl.textContent = FILTERQ
+        ? (filterError ? "filter error: " + filterError : "no runs match this filter yet: they appear here as they start")
+        : listMeta && listMeta.total > 0
         ? "no runs in the recent window: load older below"
         : "no runs recorded: start one with ach run …";
     } else if (emptyEl) {
@@ -1303,7 +1414,12 @@ function runCost(r) {
     sock.onmessage = function (ev) {
       var msg;
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
-      if (msg.type === "runs" && Array.isArray(msg.records)) applyRunList(msg);
+      if (msg.type === "runs" && Array.isArray(msg.records)) {
+        // #326: under a filter a push is only a "something changed" signal;
+        // the filtered list comes from /api/runs so older runs stay matched.
+        if (FILTERQ) scheduleFiltered();
+        else applyRunList(msg);
+      }
     };
     sock.onclose = function () {
       runsSock = null;
@@ -1345,10 +1461,57 @@ function runCost(r) {
 
   // ------- boot -------
 
+  // ------- filtered list (#326) -------
+
+  var filterBusy = false;
+  var filterDirty = false;
+  var filterLast = 0;
+  var filterTimer = null;
+
+  function refreshFiltered() {
+    if (filterBusy) { filterDirty = true; return; }
+    filterBusy = true;
+    filterLast = Date.now();
+    fetch("/api/runs?" + FILTERQ + "&order=newest&limit=1000", { headers: { accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (body) {
+          if (!r.ok) throw new Error(body && body.error ? body.error : "http " + r.status);
+          return body;
+        });
+      })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.records)) return;
+        filterError = "";
+        filterTotal = typeof data.total === "number" ? data.total : data.records.length;
+        applyRunList({ records: data.records });
+        renderFilterState();
+      })
+      .catch(function (err) {
+        filterError = err && err.message ? err.message : String(err);
+        renderFilterState();
+        applyRunList({ records: [] });
+      })
+      .then(function () {
+        filterBusy = false;
+        if (filterDirty) { filterDirty = false; scheduleFiltered(); }
+      });
+  }
+
+  function scheduleFiltered() {
+    if (filterBusy) { filterDirty = true; return; }
+    if (filterTimer) return;
+    var wait = Math.max(0, 1000 - (Date.now() - filterLast));
+    filterTimer = window.setTimeout(function () {
+      filterTimer = null;
+      refreshFiltered();
+    }, wait);
+  }
+
   function boot() {
     window.setInterval(tick, 1000);
     tick();
     connectRuns();
+    if (FILTERQ) { refreshFiltered(); return; }
     // initial snapshot over HTTP; the socket refreshes it on open + changes
     fetch("/api/runs", { headers: { accept: "application/json" } })
       .then(function (r) { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
