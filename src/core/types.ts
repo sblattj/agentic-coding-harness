@@ -1111,6 +1111,12 @@ export interface RunSpec {
    * the live /compare view. Absent on plain runs.
    */
   variant?: string;
+  /**
+   * Experiment label (`ach run --experiment`). Like `variant`, written on the
+   * run's FIRST registry record, so a live run is filterable by it
+   * (`/grid?experiment=`) before it settles (#326).
+   */
+  experiment?: string;
   model?: string;
   resume?: string;
   /** #204: persisted to RunRecord.parentRunId (desk engine per-turn runs). */
@@ -1202,6 +1208,7 @@ export const RunSpecSchema = z
     cwd: z.string().optional(),
     pr: z.union([z.number().int().positive(), z.literal("auto")]).optional(),
     variant: z.string().min(1).optional(),
+    experiment: z.string().min(1).optional(),
     model: z.string().optional(),
     resume: z.string().optional(),
     budget: z

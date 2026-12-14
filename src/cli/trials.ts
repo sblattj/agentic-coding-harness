@@ -198,6 +198,11 @@ export async function runOnce(opts: RunOnceOptions): Promise<TrialOutcome> {
   let result: RunResult;
   let iso: IsolatedWorkspace | undefined;
   let spec = opts.spec;
+  // #326: hand the experiment/variant labels to the driver so the run's first
+  // registry record carries them (a live run is filterable by experiment).
+  // The post-run annotate below still writes them, as before.
+  if (opts.labels?.experiment !== undefined && spec.experiment === undefined) spec = { ...spec, experiment: opts.labels.experiment };
+  if (opts.labels?.variant !== undefined && spec.variant === undefined) spec = { ...spec, variant: opts.labels.variant };
   if (opts.isolate !== undefined) {
     const runId = typeof spec.runId === "string" && spec.runId !== "" ? spec.runId : randomUUID();
     iso = prepareIsolation(runId, spec.cwd ?? process.cwd(), { ...opts.isolate, stateDir: opts.stateDir });

@@ -798,6 +798,10 @@ export function createDriver(options: DriverOptions): Driver {
             // #77: the agent profile and full option set, on the first write so
             // a run that fails or is aborted still carries it.
             ...(parsed.profile !== undefined ? { profile: parsed.profile } : {}),
+            // #326: the experiment/variant labels on the first write, so a
+            // filtered grid shows the run while it is still running.
+            ...(typeof parsed.experiment === 'string' && parsed.experiment !== '' ? { experiment: parsed.experiment } : {}),
+            ...(typeof parsed.variant === 'string' && parsed.variant !== '' ? { variant: parsed.variant } : {}),
             trace: runTrace,
           };
           applyRunRecordExtras();

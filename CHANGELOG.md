@@ -10,7 +10,7 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ### Added
 
-- `/grid` filters to one group of runs by URL, with a filter bar and a **clear filter** link (Fixes #326): `?experiment=<label>`, `?suite=<name>` (the `suite/<name>` experiment from `ach trial suite`), `?run=<runId>,...` (run or session ids), plus every existing `/api/runs` filter. The filtered list is fetched from `/api/runs`, so runs older than the recent window still show, and each live update refetches it, so the filter holds while runs start and finish. `/api/runs` gains the `run`, `experiment` and `suite` filter params.
+- `/grid` filters to one group of runs by URL, with a filter bar and a **clear filter** link (Fixes #326): `?experiment=<label>`, `?suite=<name>` (the `suite/<name>` experiment from `ach trial suite`), `?run=<runId>,...` (run or session ids), plus every existing `/api/runs` filter. The filtered list is fetched from `/api/runs`, so runs older than the recent window still show, and each live update refetches it, so the filter holds while runs start and finish. `/api/runs` gains the `run`, `experiment` and `suite` filter params. `ach run --experiment/--variant` (and every trial runner) now writes those labels on the run's first registry record, not only after it settles, so a run shows up under `?experiment=` while it is still running.
 
 ## [0.47.1] - 2026-12-08
 
