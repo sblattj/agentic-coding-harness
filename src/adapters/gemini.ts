@@ -374,6 +374,25 @@ export interface GeminiAdapterOptions {
 
 /** The ACP flag of gemini-cli 0.56.0 (`--experimental-acp` is its deprecated alias). */
 export const GEMINI_ACP_FLAG = '--acp';
+/** gemini-cli 0.56.0: trust the workspace for this run (sets GEMINI_CLI_TRUST_WORKSPACE). */
+export const GEMINI_TRUST_FLAG = '--skip-trust';
+/**
+ * gemini-cli 0.56.0 announces a `session/set_mode` switch as an
+ * agent_message_chunk `[MODE_UPDATE] <mode>` (seen in the real recording),
+ * not as reply text.
+ */
+const GEMINI_MODE_NOTICE = /^\[MODE_UPDATE\] \S+$/;
+
+function isGeminiModeNotice(n: unknown): boolean {
+  const u = (n as { params?: { update?: { sessionUpdate?: unknown; content?: { type?: unknown; text?: unknown } } } })?.params
+    ?.update;
+  return (
+    u?.sessionUpdate === 'agent_message_chunk' &&
+    u.content?.type === 'text' &&
+    typeof u.content.text === 'string' &&
+    GEMINI_MODE_NOTICE.test(u.content.text)
+  );
+}
 
 /**
  * SandboxPolicy.permissionMode -> gemini ACP mode id (`session/set_mode`).
@@ -448,6 +467,7 @@ export function createGeminiAcpNormalizer(): AcpNormalizer {
   let turnUsage = 0;
   return {
     push(n) {
+      if (isGeminiModeNotice(n)) return [];
       const out = base.push(n);
       turnUsage += out.filter((e) => e.type === 'usage').length;
       return out;
@@ -618,6 +638,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
         'stream-json',
         ...(spec.sandbox?.permissionMode === undefined ? ['--approval-mode', 'yolo'] : []),
         ...(spec.sandbox ? geminiSandboxArgs(spec.sandbox) : []),
+        ...(spec.gemini?.trustWorkspace === true ? [GEMINI_TRUST_FLAG] : []),
         ...modelArgs,
         ...this.#extraArgs,
         ...(spec.extraArgs ?? []),
@@ -660,7 +681,12 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
     return launchAcp(spec, {
       agent: 'gemini',
       command: this.#command,
-      args: [GEMINI_ACP_FLAG, ...(spec.model !== undefined ? ['-m', spec.model] : []), ...this.#extraArgs],
+      args: [
+        GEMINI_ACP_FLAG,
+        ...(spec.gemini?.trustWorkspace === true ? [GEMINI_TRUST_FLAG] : []),
+        ...(spec.model !== undefined ? ['-m', spec.model] : []),
+        ...this.#extraArgs,
+      ],
       ...(this.#spawnFn !== undefined ? { spawnFn: this.#spawnFn } : {}),
       ...(spec.gemini?.startupMs !== undefined ? { startupMs: spec.gemini.startupMs } : {}),
       ...(spec.gemini?.mcpServers !== undefined ? { mcpServers: spec.gemini.mcpServers as unknown as AcpMcpServer[] } : {}),

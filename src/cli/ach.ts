@@ -329,6 +329,7 @@ usage:
                          [--kiro-startup-ms MS] [--kiro-require-model-ack]
                          [--kiro-mcp-server '<json>']...
               gemini only: [--gemini-transport headless|acp] (default headless; acp runs gemini --acp)
+                           [--gemini-trust-workspace] (pass --skip-trust; needed for yolo in an untrusted folder)
               kiro-ide only: drives the Kiro IDE desktop app over CDP (no CLI, no token counts)
                          [--kiro-ide-cdp HOST:PORT] [--kiro-ide-port N] [--kiro-ide-bin PATH]
                          [--kiro-ide-user-data-dir DIR] [--kiro-ide-no-new-session]
@@ -868,14 +869,16 @@ function kiroConfigFromFlags(v: {
   return parsed.data;
 }
 
-/** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
 /** `--gemini-*` flags -> GeminiConfig (#329); undefined when no flag was given,
  *  so headless stays the default and nothing is implied. */
-export function geminiConfigFromFlags(v: { "gemini-transport"?: string }): GeminiConfig | undefined {
+export function geminiConfigFromFlags(v: { "gemini-transport"?: string; "gemini-trust-workspace"?: boolean }): GeminiConfig | undefined {
   const cfg: Record<string, unknown> = {};
   if (v["gemini-transport"] !== undefined) cfg.transport = v["gemini-transport"];
+  if (v["gemini-trust-workspace"] === true) cfg.trustWorkspace = true;
   return Object.keys(cfg).length > 0 ? (cfg as GeminiConfig) : undefined;
 }
+
+/** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
 
 export function kiroIdeConfigFromFlags(v: {
   "kiro-ide-cdp"?: string;
@@ -1041,6 +1044,7 @@ async function cmdRun(rest: string[]): Promise<number> {
       // other agents; the driver's RunSpecSchema validates the shape.
       // Gemini-only (#329): headless (default) or acp.
       "gemini-transport": { type: "string" },
+      "gemini-trust-workspace": { type: "boolean" },
       "kiro-transport": { type: "string" },
       "kiro-agent": { type: "string" },
       "kiro-engine": { type: "string" },

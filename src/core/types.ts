@@ -736,6 +736,12 @@ export interface GeminiConfig {
   mcpServers?: AcpMcpServer[];
   /** ACP only: per-phase startup budget in ms. Default 60_000. */
   startupMs?: number;
+  /**
+   * Both transports: pass `--skip-trust` (gemini trusts the workspace for this
+   * run). Off by default. gemini 0.56.0 has folder trust on: headless refuses
+   * an untrusted folder, and ACP refuses `session/set_mode yolo` there.
+   */
+  trustWorkspace?: boolean;
 }
 
 export const GeminiConfigSchema = z
@@ -743,6 +749,7 @@ export const GeminiConfigSchema = z
     transport: z.enum(["headless", "acp"]).optional(),
     mcpServers: z.array(AcpMcpServerSchema).optional(),
     startupMs: finitePositive("gemini.startupMs").optional(),
+    trustWorkspace: z.boolean().optional(),
   })
   .strict();
 

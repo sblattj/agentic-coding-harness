@@ -123,6 +123,10 @@ export const GEMINI_INPUT_SCHEMA = {
     },
     mcpServers: { type: "array", items: { type: "object" }, description: "ACP only: MCP servers forwarded to session/new" },
     startupMs: { type: "number", description: "ACP only: per-phase startup budget in ms (default 60000)" },
+    trustWorkspace: {
+      type: "boolean",
+      description: "Pass --skip-trust so gemini trusts the workspace for this run (default off; needed for yolo in an untrusted folder)",
+    },
   },
 } as const;
 
