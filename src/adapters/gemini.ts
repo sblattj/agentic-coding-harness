@@ -8,7 +8,10 @@ import type {
   AgentHandle as CoreAgentHandle,
   RunSpec as CoreRunSpec,
 } from '../core/types.js';
-import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, mcpConfigToken, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
 import type { SandboxPolicy } from '../core/types.js';
 import type { GeminiConfig } from '../core/types.js';
 import {
@@ -366,6 +369,13 @@ export interface GeminiAdapterOptions {
    * 'headless' (the default) or 'acp'. `RunSpec.gemini.transport` wins.
    */
   transport?: NonNullable<GeminiConfig['transport']>;
+
+  /**
+   * The OS-default gemini system settings file, used as the base when a run
+   * needs its own system settings (mcpConfig). Defaults to the platform path
+   * gemini reads; injectable so tests never depend on this machine.
+   */
+  systemSettingsPath?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -511,18 +521,19 @@ export function createGeminiAcpNormalizer(): AcpNormalizer {
 const ACP_UNSUPPORTED_SANDBOX = ['allowedTools', 'disallowedTools', 'mcpConfig'] as const;
 
 /**
- * SandboxPolicy → gemini CLI flags (issue #8): allowedTools →
- * `--allowed-tools <csv>`, disallowedTools → `--blocked-tools <csv>`,
- * permissionMode → `--approval-mode` ("ask"→"default", "dontAsk"→"yolo",
- * native spellings verbatim — replaces the adapter's default `yolo`),
- * mcpConfig → `--mcp-config` (prefer a string path; gemini documents a file
- * path there, an object is JSON-stringified inline). Pure; exported for
- * tests.
+ * SandboxPolicy → the gemini CLI flags that need no files (issue #8):
+ * allowedTools → `--allowed-tools <csv>`, permissionMode → `--approval-mode`
+ * ("ask"→"default", "dontAsk"→"yolo", native spellings verbatim; replaces
+ * the adapter's default `yolo`). Pure; exported for tests.
+ *
+ * disallowedTools and mcpConfig are NOT flags: gemini 0.56.0 rejects
+ * `--blocked-tools` and `--mcp-config` ("Unknown arguments", exit 1), so
+ * {@link prepareGeminiSandbox} turns them into a `--policy` deny file and a
+ * per-run system settings file.
  */
 export function geminiSandboxArgs(sandbox: SandboxPolicy): string[] {
   const args: string[] = [];
   if (sandbox.allowedTools?.length) args.push('--allowed-tools', sandbox.allowedTools.join(','));
-  if (sandbox.disallowedTools?.length) args.push('--blocked-tools', sandbox.disallowedTools.join(','));
   if (sandbox.permissionMode !== undefined) {
     const mode =
       sandbox.permissionMode === 'ask'
@@ -532,8 +543,152 @@ export function geminiSandboxArgs(sandbox: SandboxPolicy): string[] {
           : sandbox.permissionMode;
     args.push('--approval-mode', mode);
   }
-  if (sandbox.mcpConfig !== undefined) args.push('--mcp-config', mcpConfigToken(sandbox.mcpConfig));
   return args;
+}
+
+/** Where gemini looks for its system (override) settings file on each OS. */
+export function defaultGeminiSystemSettingsPath(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return '/Library/Application Support/GeminiCli/settings.json';
+  if (platform === 'win32') return 'C:\\ProgramData\\gemini-cli\\settings.json';
+  return '/etc/gemini-cli/settings.json';
+}
+
+/** TOML basic string; JSON's escapes are a subset TOML accepts. */
+const tomlString = (s: string): string => JSON.stringify(s);
+
+/**
+ * SandboxPolicy.disallowedTools → a gemini policy TOML of `deny` rules at
+ * priority 999. `--policy` files load in the User tier (4.999), above the
+ * built-in yolo allow-all (1.998) and `--allowed-tools` (4.3). A bare name is
+ * a `toolName`; `run_shell_command(<prefix>)` becomes a `commandPrefix` rule.
+ * Any other `name(arg)` throws: gemini has no matcher for it, and a rule that
+ * matches nothing would silently allow the tool. Pure; exported for tests.
+ */
+export function geminiPolicyToml(disallowedTools: readonly string[]): string {
+  const names: string[] = [];
+  const prefixes: string[] = [];
+  for (const entry of disallowedTools) {
+    const m = /^([^()]+)\((.*)\)$/s.exec(entry);
+    if (m === null) names.push(entry);
+    else if (m[1] === 'run_shell_command') prefixes.push(m[2]!);
+    else
+      throw new Error(
+        `gemini disallowedTools entry ${JSON.stringify(entry)}: only run_shell_command(<command prefix>) takes an argument; list the tool name alone`,
+      );
+  }
+  const rule = (match: string): string =>
+    `[[rule]]\n${match}\ndecision = "deny"\npriority = 999\ndenyMessage = "Blocked by the ach sandbox policy (disallowedTools)."\n`;
+  const rules: string[] = [];
+  if (names.length > 0) rules.push(rule(`toolName = [${names.map(tomlString).join(',')}]`));
+  for (const prefix of prefixes) rules.push(rule(`toolName = "run_shell_command"\ncommandPrefix = ${tomlString(prefix)}`));
+  return `# Written by ach for one gemini run (SandboxPolicy.disallowedTools).\n${rules.join('\n')}`;
+}
+
+function readJsonObject(file: string, what: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Error(`gemini ${what} ${file}: ${(err as Error).message}`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`gemini ${what} ${file}: must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function mcpServersOf(config: Record<string, unknown>, where: string): Record<string, unknown> {
+  const servers = config.mcpServers;
+  if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) {
+    throw new Error(`gemini mcpConfig ${where}: needs an "mcpServers" object`);
+  }
+  return servers as Record<string, unknown>;
+}
+
+export interface GeminiSandboxContext {
+  /** The env the child will see (process.env overlaid with the run's env). */
+  env: Record<string, string | undefined>;
+  /** Run cwd; a relative string mcpConfig resolves against it. */
+  cwd?: string;
+  /** OS-default system settings file (see {@link defaultGeminiSystemSettingsPath}). */
+  systemSettingsPath: string;
+}
+
+export interface GeminiSandboxPrep {
+  /** Extra argv (`--policy <file>` [+ the user policies dir]). */
+  args: string[];
+  /** Extra child env (GEMINI_CLI_SYSTEM_SETTINGS_PATH). */
+  env: Record<string, string>;
+  /** Removes the per-run scratch dir; safe to call more than once. */
+  cleanup: () => void;
+}
+
+/**
+ * The file-backed half of the gemini sandbox translation (gemini 0.56.0):
+ *
+ * - disallowedTools → a per-run `--policy` TOML ({@link geminiPolicyToml}).
+ *   Passing `--policy` makes gemini skip `~/.gemini/policies`
+ *   (`$GEMINI_CLI_HOME/.gemini/policies` when set), so when that dir exists it
+ *   is passed as a second `--policy` and the user's own rules still load.
+ * - mcpConfig (`{ mcpServers }` object, or a path to such a JSON file,
+ *   relative to cwd) → a per-run system settings file named by
+ *   GEMINI_CLI_SYSTEM_SETTINGS_PATH. gemini shallow-merges `mcpServers`
+ *   across settings layers, so user and project servers still load. The
+ *   system layer is the admin override file: an existing one (the path
+ *   already in env, else the OS default) is copied in whole, and its servers
+ *   win a name clash. An unreadable existing file throws rather than being
+ *   dropped.
+ *
+ * Files are written 0600 in a fresh temp dir; the caller runs `cleanup` when
+ * the run settles. Returns null when neither field is set.
+ */
+export function prepareGeminiSandbox(sandbox: SandboxPolicy, ctx: GeminiSandboxContext): GeminiSandboxPrep | null {
+  const blocked = sandbox.disallowedTools?.length ? sandbox.disallowedTools : undefined;
+  const mcp = sandbox.mcpConfig;
+  if (blocked === undefined && mcp === undefined) return null;
+
+  // Build every file's content first so a bad input throws before any write.
+  const policy = blocked !== undefined ? geminiPolicyToml(blocked) : undefined;
+  let settings: Record<string, unknown> | undefined;
+  if (mcp !== undefined) {
+    const ours =
+      typeof mcp === 'string'
+        ? mcpServersOf(readJsonObject(path.resolve(ctx.cwd ?? process.cwd(), mcp), 'mcpConfig'), mcp)
+        : mcpServersOf(mcp, '(inline)');
+    const basePath = ctx.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || ctx.systemSettingsPath;
+    const base = existsSync(basePath) && statSync(basePath).isFile() ? readJsonObject(basePath, 'system settings') : {};
+    const baseServers =
+      base.mcpServers !== null && typeof base.mcpServers === 'object' && !Array.isArray(base.mcpServers)
+        ? (base.mcpServers as Record<string, unknown>)
+        : {};
+    settings = { ...base, mcpServers: { ...ours, ...baseServers } };
+  }
+
+  const scratch = mkdtempSync(path.join(tmpdir(), 'ach-gemini-'));
+  const cleanup = (): void => rmSync(scratch, { recursive: true, force: true });
+  const write = (name: string, content: string): string => {
+    const file = path.join(scratch, name);
+    writeFileSync(file, content, { mode: 0o600 });
+    chmodSync(file, 0o600);
+    return file;
+  };
+  try {
+    const args: string[] = [];
+    const env: Record<string, string> = {};
+    if (policy !== undefined) {
+      args.push('--policy', write('ach-sandbox-policy.toml', policy));
+      const home = ctx.env.GEMINI_CLI_HOME || ctx.env.HOME || homedir();
+      const userPolicies = path.join(home, '.gemini', 'policies');
+      if (existsSync(userPolicies)) args.push('--policy', userPolicies);
+    }
+    if (settings !== undefined) {
+      env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = write('system-settings.json', `${JSON.stringify(settings, null, 2)}\n`);
+    }
+    return { args, env, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
 
 export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
@@ -544,6 +699,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
   #command: string;
   #spawnFn: SpawnFn | undefined;
   #extraArgs: string[];
+  #systemSettingsPath: string;
   #current: RunHandle | null = null;
 
   #transport: NonNullable<GeminiConfig['transport']>;
@@ -553,6 +709,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
     this.#spawnFn = options.spawnFn;
     this.#extraArgs = options.extraArgs ?? [];
     this.#transport = options.transport ?? 'headless';
+    this.#systemSettingsPath = options.systemSettingsPath ?? defaultGeminiSystemSettingsPath();
   }
 
   /** The lane `launch(spec)` takes: RunSpec.gemini.transport, else the adapter default (headless). */
@@ -560,7 +717,18 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
     return spec.gemini?.transport ?? this.#transport;
   }
 
+  /** Per-run policy/settings files for a sandbox; null when none are needed. */
+  #prepare(sandbox: SandboxPolicy | undefined, env: Record<string, string> | undefined, cwd: string | undefined): GeminiSandboxPrep | null {
+    if (sandbox === undefined) return null;
+    return prepareGeminiSandbox(sandbox, {
+      env: { ...process.env, ...env },
+      ...(cwd !== undefined ? { cwd } : {}),
+      systemSettingsPath: this.#systemSettingsPath,
+    });
+  }
+
   spawn(prompt: string, opts: RunOptions = {}): RunHandle {
+    const prep = this.#prepare(opts.sandbox, opts.env, opts.cwd);
     const spec: JsonlRunSpec = {
       command: this.#command,
       args: [
@@ -572,16 +740,18 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
         // geminiSandboxArgs (exactly one --approval-mode is emitted).
         ...(opts.sandbox?.permissionMode === undefined ? ['--approval-mode', 'yolo'] : []),
         ...(opts.sandbox ? geminiSandboxArgs(opts.sandbox) : []),
+        ...(prep?.args ?? []),
         ...this.#extraArgs,
       ],
       cwd: opts.cwd,
-      env: opts.env,
+      env: prep ? { ...opts.env, ...prep.env } : opts.env,
       scrubEnv: opts.sandbox?.scrubEnv,
     };
-    return this.#run(spec, opts.onOutput);
+    return this.#run(spec, opts.onOutput, parseGeminiLine, prep?.cleanup);
   }
 
   resume(sessionId: string, prompt: string, opts: RunOptions = {}): RunHandle {
+    const prep = this.#prepare(opts.sandbox, opts.env, opts.cwd);
     const spec: JsonlRunSpec = {
       command: this.#command,
       args: [
@@ -593,13 +763,14 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
         'stream-json',
         ...(opts.sandbox?.permissionMode === undefined ? ['--approval-mode', 'yolo'] : []),
         ...(opts.sandbox ? geminiSandboxArgs(opts.sandbox) : []),
+        ...(prep?.args ?? []),
         ...this.#extraArgs,
       ],
       cwd: opts.cwd,
-      env: opts.env,
+      env: prep ? { ...opts.env, ...prep.env } : opts.env,
       scrubEnv: opts.sandbox?.scrubEnv,
     };
-    return this.#run(spec, opts.onOutput);
+    return this.#run(spec, opts.onOutput, parseGeminiLine, prep?.cleanup);
   }
 
   /** Driver contract (src/core/driver.ts): launch one run for a RunSpec. */
@@ -628,6 +799,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
   async launch(spec: CoreRunSpec): Promise<CoreAgentHandle> {
     if (this.transportFor(spec) === 'acp') return this.#launchAcp(spec);
     const modelArgs = spec.model !== undefined ? ['-m', spec.model] : [];
+    const prep = this.#prepare(spec.sandbox, spec.env, spec.cwd);
     const jsonlSpec: JsonlRunSpec = {
       command: this.#command,
       args: [
@@ -639,12 +811,13 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
         ...(spec.sandbox?.permissionMode === undefined ? ['--approval-mode', 'yolo'] : []),
         ...(spec.sandbox ? geminiSandboxArgs(spec.sandbox) : []),
         ...(spec.gemini?.trustWorkspace === true ? [GEMINI_TRUST_FLAG] : []),
+        ...(prep?.args ?? []),
         ...modelArgs,
         ...this.#extraArgs,
         ...(spec.extraArgs ?? []),
       ],
       cwd: spec.cwd,
-      env: spec.env,
+      env: prep ? { ...spec.env, ...prep.env } : spec.env,
       scrubEnv: spec.sandbox?.scrubEnv,
     };
     // Events parsed from the terminal result line (#32 boundary tracking).
@@ -656,7 +829,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
       }
       return events;
     };
-    const handle = this.#run(jsonlSpec, takeOnOutput(spec), parseLine);
+    const handle = this.#run(jsonlSpec, takeOnOutput(spec), parseLine, prep?.cleanup);
     const calls = new GeminiModelCallTracker();
     return launchDriverHandle({
       agent: 'gemini',
@@ -704,10 +877,21 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
     spec: JsonlRunSpec,
     onOutput?: (chunk: string) => void,
     parseLine: (line: string) => CanonicalEvent[] = parseGeminiLine,
+    cleanup?: () => void,
   ): RunHandle {
-    const handle = runJsonlCli({ spec, parseLine, spawnFn: this.#spawnFn, onOutput });
+    let raw: RunHandle;
+    try {
+      raw = runJsonlCli({ spec, parseLine, spawnFn: this.#spawnFn, onOutput });
+    } catch (err) {
+      cleanup?.();
+      throw err;
+    }
+    // The per-run policy/settings files go once the run settles; wait()
+    // resolves only after they are removed.
+    const settled = cleanup === undefined ? raw.wait() : raw.wait().finally(cleanup);
+    const handle: RunHandle = cleanup === undefined ? raw : { ...raw, wait: () => settled };
     this.#current = handle;
-    void handle.wait().finally(() => {
+    void settled.finally(() => {
       if (this.#current === handle) this.#current = null;
     });
     return handle;

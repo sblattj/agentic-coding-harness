@@ -21,7 +21,8 @@
 //
 // MCP: the `desks` server (desksMcpDef) plus spec.mcpServers entries for the
 // names in spec.mcps are written to <stateDir>/desks/<stack>/mcp/<name>.json
-// and handed to the adapter as sandbox.mcpConfig (claude/gemini: --mcp-config).
+// and handed to the adapter as sandbox.mcpConfig (claude: --mcp-config;
+// gemini: a per-run system settings file, see prepareGeminiSandbox).
 // claude also gets `--strict-mcp-config` so the user's global MCPs never load
 // into a desk turn, and runs on the DEFAULT claude config (see claudeAdapter
 // below) so keychain logins work and `--resume` finds the previous turn.

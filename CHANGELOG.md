@@ -12,6 +12,10 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 - opencode can run over the generic ACP client (#329): `ach run --agent opencode --opencode-transport acp`, `RunSpec.opencode.transport: 'acp'` or `new OpenCodeAdapter({ transport: 'acp' })` runs `opencode acp` through `launchAcp`, with the model set by `session/set_config_option` and resume by `session/resume`. Headless `opencode run` stays the default. Checked against a real opencode 1.19.0 recording, which sends turn usage on the prompt result and no `token_usage`; parity notes and gaps are in `docs/ACP.md`.
 - Copilot over ACP (#329): `ach run --agent copilot --copilot-transport acp` (RunSpec and MCP `copilot: { transport: 'acp' }`, config `copilotTransport`) runs `copilot --acp` through `launchAcp`; headless stays the default. Usage comes from Copilot's `session.usage_checkpoint` event through the same AIU pricing as headless (`extra.aiuSource: 'acp-checkpoint'`), plan and autopilot go over `session/set_mode`, permission requests are answered like headless, and resume uses `session/load`. Tested on a real copilot 1.0.94 recording. `launchAcp` gains an optional `decorate` hook. See `docs/ACP.md` "Copilot over ACP".
 
+### Fixed
+
+- Sandboxed headless gemini runs start again on gemini 0.56.0 (Fixes #330). The adapter passed `--blocked-tools` (`disallowedTools`) and `--mcp-config` (`mcpConfig`), which 0.56.0 rejects with "Unknown arguments" and exit 1. Tool blocking is now a per-run `--policy` TOML of deny rules (priority 999, above yolo's allow-all; `run_shell_command(<prefix>)` maps to `commandPrefix`), passed with `~/.gemini/policies` when that dir exists so the user's own rules still load. MCP servers go into a per-run system settings file named by `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, built on top of any existing system settings file. Both files are 0600 and removed when the run ends. A string `mcpConfig` is now read by ach (relative to the run's cwd) and must hold an `mcpServers` object.
+
 ## [0.48.0] - 2026-12-13
 
 ### Fixed

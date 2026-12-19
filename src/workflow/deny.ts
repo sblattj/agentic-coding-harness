@@ -105,7 +105,7 @@ export function planDeny(host: Member["host"], deny: string[], context: DenyCont
       const unsupported = tools.find((tool) => !geminiTools.has(tool));
       if (unsupported !== undefined) return blocked(unsupported);
       // Current Gemini CLI uses tools.exclude in settings, and the native MCP
-      // allowlist flag. Its old --blocked-tools flag isn't universally present.
+      // allowlist flag. gemini 0.56.0 rejects the old --blocked-tools flag.
       return {
         args: ["--allowed-mcp-server-names=ach-workflow-no-server"],
         sandbox: { permissionMode: "plan" },
