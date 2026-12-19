@@ -99,15 +99,17 @@ stream-json`) stays the default until parity is proven.
 
 | Choose ACP with | |
 |---|---|
-| RunSpec | `gemini: { transport: 'acp' }` (also `mcpServers`, `startupMs`) |
-| CLI | `ach run --agent gemini --gemini-transport acp "<prompt>"` |
+| RunSpec | `gemini: { transport: 'acp' }` (also `mcpServers`, `startupMs`, `trustWorkspace`) |
+| CLI | `ach run --agent gemini --gemini-transport acp [--gemini-trust-workspace] "<prompt>"` |
 | MCP | `gemini: { transport: 'acp' }` on `harness_run` / `harness_run_async` |
 | Library | `new GeminiAdapter({ transport: 'acp' })` (a RunSpec `gemini.transport` overrides it) |
 
-Checked against the installed gemini-cli 0.56.0 (`gemini --help`, one recorded session,
-`tests/fixtures/gemini/acp-prompt-0.56.0.jsonl`):
+Checked against the installed gemini-cli 0.56.0 (`gemini --help` and three recorded sessions in
+`tests/fixtures/gemini/`: `acp-prompt-0.56.0.jsonl` (plain prompt),
+`acp-yolo-model-0.56.0.jsonl` (`--skip-trust -m`, `set_mode yolo`, prompt) and
+`acp-set-mode-untrusted-0.56.0.jsonl` (`set_mode yolo` refused in an untrusted folder)):
 
-- **Argv**: `gemini --acp [-m <model>] [adapter extraArgs] [spec.extraArgs]`. `--acp` is the
+- **Argv**: `gemini --acp [--skip-trust] [-m <model>] [adapter extraArgs] [spec.extraArgs]`. `--acp` is the
   current flag; `--experimental-acp` is its deprecated alias. The model rides on `-m`, as on the
   headless lane.
 - **Handshake**: `initialize` advertises `loadSession: true` and no `sessionCapabilities.resume`,
@@ -118,6 +120,16 @@ Checked against the installed gemini-cli 0.56.0 (`gemini --help`, one recorded s
   denies permission requests by default. To match headless (`--approval-mode yolo`), the lane
   sends `session/set_mode` before the prompt: unset or `dontAsk` -> `yolo`, `ask` -> `default`,
   `auto_edit` -> `autoEdit`, `plan` -> `plan` (the ids `session/new` advertises).
+- **Folder trust**: gemini 0.56.0 has folder trust on by default. In a folder it does not trust,
+  it refuses `session/set_mode yolo` (and `autoEdit`) with `-32603` and
+  `data.details: "Cannot enable privileged approval modes in an untrusted folder."`, so the run
+  fails in phase `session/set_mode` with that reason. Headless refuses an untrusted folder
+  outright. `gemini.trustWorkspace: true` (`--gemini-trust-workspace`) passes `--skip-trust` on
+  both lanes; it is off by default, so the harness never trusts a folder on its own. A folder
+  the user already trusted in gemini needs nothing.
+- **Mode notice**: after `session/set_mode`, gemini sends an `agent_message_chunk` with the
+  text `[MODE_UPDATE] yolo` rather than a `current_mode_update`. The gemini normalizer drops it,
+  so it never lands in the run's text.
 - **Token tap**: gemini sends **no** `token_usage` update, even when the client advertises
   `session.tokenUsage`, and no `usage` on the prompt result. It reports
   `_meta.quota.token_count {input_tokens, output_tokens}` plus `model_usage[]` on the
@@ -139,17 +151,18 @@ Checked against the installed gemini-cli 0.56.0 (`gemini --help`, one recorded s
 - **Tokens**: no cached-input or thought split (both `null`; headless `stats.models` has them),
   no `durationMs`. Whether `_meta.quota` counts one turn or the session so far is unverified (the
   recording has one turn).
-- **Cost**: the run's usage prices as model `unknown` (cost not computed). `houseEventToCore`
-  (`src/adapters/shared.ts`) passes no model to `toCoreTokenRecord`, so `extra.model` never
-  reaches the pricer. This is in the shared base and affects every `launchAcp` host.
+- **Cost**: the usage record's model is `extra.model` (`houseEventToCore` in
+  `src/adapters/shared.ts`), so a single-model turn prices. A turn where `model_usage` lists
+  several models has no single model and still prices as `unknown`.
 - **Sandbox**: `sandbox.allowedTools`, `disallowedTools` and `mcpConfig` have no ACP equivalent;
   `validateProfile` refuses them on this lane rather than dropping them.
 - **No model-call boundaries** (`model_call_start/end`, which the headless lane derives) and no
   stdout tap (`onOutput`).
-- **Unverified on the real CLI**: the `session/set_mode` reply, `-m` in ACP mode,
-  `session/load` replay, tool calls and permission requests. The replay agent answers
-  `session/set_mode` and `session/load` synthetically (marked in
-  `tests/fixtures/gemini/acp-replay-agent.ts`).
+- **Unverified on the real CLI**: `session/load` replay, tool calls and permission requests;
+  the replay agent answers `session/load` synthetically (marked in
+  `tests/fixtures/gemini/acp-replay-agent.ts`). `-m` with `--acp` is accepted, but the
+  recording asked for the model gemini picks by default, so it does not show `-m` changing the
+  model.
 - **Auth errors surface late**: a missing or rejected key is not seen at `initialize` or
   `session/new`; the first `session/prompt` fails with a 401, as one `error` event in phase
   `session/prompt`.
