@@ -742,12 +742,23 @@ tools does not stall on an approval prompt, and you do not hand-assemble `--extr
   A deny list blocks only the tools it names: on copilot, excluding `view` and `bash` still leaves
   `read_bash`, `grep` and `glob`, which can read files, so prefer an `--allowed-tools` list to confine a run.
 - `--mcp-config <path|json>`: given once. A value starting with `{` is parsed as inline JSON,
-  anything else is a file path passed verbatim.
+  anything else is a file path passed verbatim. For gemini, ach reads the file itself (relative
+  to the run's cwd) and needs an `mcpServers` object in it.
+
+gemini 0.56.0 has no `--blocked-tools` or `--mcp-config` flag (it exits 1 on "Unknown
+arguments"), so ach writes both into per-run files it removes when the run ends:
+`--disallowed-tools` becomes a `--policy` TOML of `deny` rules at priority 999 (User tier, so it
+beats yolo's allow-all and `--allowed-tools`; `run_shell_command(<prefix>)` becomes a
+`commandPrefix` rule, any other `name(arg)` is an error). Passing `--policy` makes gemini skip
+`~/.gemini/policies`, so ach passes that dir as a second `--policy` when it exists.
+`--mcp-config` servers go into a system settings file named by `GEMINI_CLI_SYSTEM_SETTINGS_PATH`;
+gemini merges `mcpServers` across settings layers, so your own servers still load. An existing
+system settings file is copied in whole and its servers win a name clash.
 
 | Agent | `--permission-mode` | `--allowed-tools` | `--disallowed-tools` | `--mcp-config` |
 |---|---|---|---|---|
 | claude | yes | yes | yes | yes |
-| gemini | yes | yes | yes | yes |
+| gemini | yes | yes | yes (a per-run `--policy` file of deny rules) | yes (a per-run system settings file, `GEMINI_CLI_SYSTEM_SETTINGS_PATH`) |
 | codex | yes | no | no | no |
 | agy | `dontAsk` (`--dangerously-skip-permissions`), `ask` (agy's default review), `accept-edits`/`auto`/`plan` (`--mode`) | no (no allow-list flag) | no | no (servers live in `~/.gemini/config/mcp_config.json`) |
 | kiro | no | yes (becomes `--kiro-tools`; `--kiro-tools` wins) | no | no (use `--kiro-mcp-server`) |

@@ -326,11 +326,12 @@ describe('sandbox policy — codex translation', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Gemini: --allowed-tools / --blocked-tools / --approval-mode / --mcp-config
+// Gemini: --allowed-tools / --approval-mode (disallowedTools and mcpConfig
+// become files: tests/gemini-headless-flags.test.ts)
 // ---------------------------------------------------------------------------
 
 describe('sandbox policy — gemini translation', () => {
-  it('geminiSandboxArgs maps allow/deny lists, approval mode, and mcp config (pure)', () => {
+  it('geminiSandboxArgs maps the allow list and approval mode; deny list and mcp config are not flags (pure)', () => {
     assert.deepEqual(
       geminiSandboxArgs({
         allowedTools: ['read_file', 'google_web_search'],
@@ -340,15 +341,13 @@ describe('sandbox policy — gemini translation', () => {
       [
         '--allowed-tools',
         'read_file,google_web_search',
-        '--blocked-tools',
-        'run_shell_command',
         '--approval-mode',
         'default',
       ],
     );
     assert.deepEqual(geminiSandboxArgs({ permissionMode: 'dontAsk' }), ['--approval-mode', 'yolo']);
     assert.deepEqual(geminiSandboxArgs({ permissionMode: 'auto' }), ['--approval-mode', 'auto']);
-    assert.deepEqual(geminiSandboxArgs({ mcpConfig: '/tmp/mcp.json' }), ['--mcp-config', '/tmp/mcp.json']);
+    assert.deepEqual(geminiSandboxArgs({ mcpConfig: '/tmp/mcp.json' }), []);
   });
 
   it('launch() emits exactly one --approval-mode; permissionMode replaces the default yolo', async () => {

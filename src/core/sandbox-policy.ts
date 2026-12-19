@@ -68,7 +68,8 @@ export const SandboxInputSchema = SandboxShapeSchema.transform((v, ctx): Sandbox
 /**
  * Which CLI-exposed policy fields each launchable agent honors (read from the
  * adapters, see SandboxPolicy doc in src/core/types.ts):
- * claude, gemini + copilot all four (claudeSandboxArgs, geminiSandboxArgs); codex
+ * claude, gemini + copilot all four (claudeSandboxArgs; geminiSandboxArgs plus
+ * prepareGeminiSandbox's policy and settings files); codex
  * permissionMode only (codexSandboxArgs); kiro allowedTools only, folded into
  * kiro.tools (applySandboxToKiroSpec); prime allowedTools only (primeSandboxArgs;
  * prime also warns for the rest itself through validateProfile, so it is

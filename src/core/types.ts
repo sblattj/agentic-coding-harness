@@ -574,12 +574,14 @@ export type AdapterExit = "success" | "error" | "timeout" | "aborted" | "cancell
  *   "dontAsk"→"never", other values verbatim). allowedTools/disallowedTools/
  *   mcpConfig have no `codex exec` flags — omitted (use extraArgs, e.g.
  *   `-c sandbox_mode=...`).
- * - gemini: allowedTools → `--allowed-tools <csv>`; disallowedTools →
- *   `--blocked-tools <csv>`; permissionMode → `--approval-mode`
- *   ("ask"→"default", "dontAsk"→"yolo", other values verbatim; replaces the
- *   adapter's default `yolo`); mcpConfig → `--mcp-config` (prefer a string
- *   file path — gemini documents a path there, unlike claude's inline JSON);
- *   scrubEnv → env scrub below.
+ * - gemini: allowedTools → `--allowed-tools <csv>`; permissionMode →
+ *   `--approval-mode` ("ask"→"default", "dontAsk"→"yolo", other values
+ *   verbatim; replaces the adapter's default `yolo`). gemini 0.56.0 has no
+ *   `--blocked-tools` or `--mcp-config` flag, so disallowedTools → a per-run
+ *   `--policy` TOML of deny rules, and mcpConfig (`{mcpServers}` object or a
+ *   path to one, read by ach) → a per-run system settings file named by
+ *   GEMINI_CLI_SYSTEM_SETTINGS_PATH (prepareGeminiSandbox); scrubEnv → env
+ *   scrub below.
  * - opencode: `opencode run` has no CLI flags for any policy field — all
  *   omitted (use extraArgs, e.g. `--config permission.edit=deny`); scrubEnv
  *   still applies.

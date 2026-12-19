@@ -4,6 +4,10 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- Sandboxed headless gemini runs start again on gemini 0.56.0. The adapter passed `--blocked-tools` (`disallowedTools`) and `--mcp-config` (`mcpConfig`), which 0.56.0 rejects with "Unknown arguments" and exit 1. Tool blocking is now a per-run `--policy` TOML of deny rules (priority 999, above yolo's allow-all; `run_shell_command(<prefix>)` maps to `commandPrefix`), passed with `~/.gemini/policies` when that dir exists so the user's own rules still load. MCP servers go into a per-run system settings file named by `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, built on top of any existing system settings file. Both files are 0600 and removed when the run ends. A string `mcpConfig` is now read by ach (relative to the run's cwd) and must hold an `mcpServers` object.
+
 ## [0.48.0] - 2026-12-13
 
 ### Fixed
