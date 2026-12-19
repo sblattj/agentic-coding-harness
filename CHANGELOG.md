@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-19
+
 ### Fixed
 
 - Kiro over ACP keeps the last streamed message whole on a slow host (Fixes #340). `launchKiroAcp` emitted the prompt result, which flushes the open text segment, before its update pump had normalized the updates the client queued ahead of the `session/prompt` response, so "Let me " + "look." came out as two messages. It now lets the pump settle first, the same fix 0.49.0 made in `launchAcp` (#329).
