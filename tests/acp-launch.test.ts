@@ -52,7 +52,7 @@ async function run(
   scenario: string,
   spec: Partial<RunSpec> = {},
   opts: Partial<LaunchAcpOptions> = {},
-  during?: (handle: AgentHandle) => void,
+  during?: (handle: AgentHandle, h: Harness) => void,
 ): Promise<{ events: AgentEvent[]; status: string; handle: AgentHandle; h: Harness }> {
   const h = harness(scenario);
   const handle = await launchAcp({ prompt: 'hello', cwd: REPO_ROOT, ...spec } as RunSpec, {
@@ -67,7 +67,7 @@ async function run(
   const draining = (async () => {
     for await (const e of handle.attach()) events.push(e);
   })();
-  during?.(handle);
+  during?.(handle, h);
   await draining;
   const status = await handle.wait();
   return { events, status, handle, h };
@@ -134,8 +134,16 @@ describe('launchAcp', () => {
   });
 
   it('abort sends session/cancel and the run ends aborted', async () => {
-    const { status, h } = await run('slow-prompt', {}, {}, (handle) => {
-      setTimeout(() => handle.abort(), 150);
+    // Abort once the agent has the prompt: a fixed 150ms timer raced the
+    // handshake on slow CI runners, so the abort sometimes came before there
+    // was a session to cancel. (handle.sessionId is no signal: it falls back
+    // to a generated id from the start.)
+    const { status, h } = await run('slow-prompt', {}, {}, (handle, harness) => {
+      const poll = setInterval(() => {
+        if (!methods(harness.log).includes('session/prompt')) return;
+        clearInterval(poll);
+        handle.abort();
+      }, 10);
     });
     assert.equal(status, 'aborted');
     assert.ok(methods(h.log).includes('session/cancel'));
