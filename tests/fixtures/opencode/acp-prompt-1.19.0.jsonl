@@ -1,0 +1,19 @@
+# REAL recording: `opencode acp` from opencode 1.19.0, one session, prompt 'reply with the word ok'.
+# Recorded 2026-12-19 by a throwaway stdio client advertising clientCapabilities.session.tokenUsage.
+# Scrubbed: cwd rewritten to /tmp/acp-probe/ws; session/new configOptions trimmed to two public
+# model ids (the live list had 784, from the recording machine's provider config) and the two
+# built-in modes (build, plan); available_commands_update trimmed to the built-ins init and review
+# (the live list carried the machine's installed skills). All other content is unchanged (re-serialized compact).
+# Observed: NO token_usage update even though tokenUsage was advertised; usage arrives as
+# usage_update (context used/size, cost) plus `usage` on the session/prompt result.
+# Format: `# ` comments, `>> ` client lines, other lines are the agent's stdout.
+>> {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"tokenUsage":{}}},"clientInfo":{"name":"agent-harness-probe","version":"0.0.1"}}}
+{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"close":{},"fork":{},"list":{},"resume":{}}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"agentInfo":{"name":"OpenCode","version":"1.19.0"}}}
+>> {"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp/acp-probe/ws","mcpServers":[]}}
+{"jsonrpc":"2.0","id":1,"result":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-sonnet-5-5","options":[{"value":"anthropic/claude-sonnet-5-5","name":"Anthropic/Claude Sonnet 5.5"},{"value":"openai/gpt-5","name":"OpenAI/GPT-5"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+>> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I","prompt":[{"type":"text","text":"reply with the word ok"}]}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"init","description":"guided AGENTS.md setup"},{"name":"review","description":"review changes [commit|branch|pr], defaults to uncommitted"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_28c50a93e0010Z0SFvYZMMzvY6","content":{"type":"text","text":"ok"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I","update":{"sessionUpdate":"usage_update","used":77581,"size":208000,"cost":{"amount":0,"currency":"USD"}}}}
+{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":77581,"outputTokens":5,"totalTokens":77586},"_meta":{}}}
+>> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_d73af5711ffeXj9K18tnjACb6I"}}
