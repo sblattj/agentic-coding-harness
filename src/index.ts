@@ -27,6 +27,7 @@ export {
   type CanonicalTokenRecord,
   type ExitStatus,
   type KiroConfig,
+  type CopilotConfig,
   type KiroEffective,
   type NormalizedUsageTokens,
   type ReportedUsageCost,

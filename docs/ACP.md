@@ -127,8 +127,17 @@ tokens only, cost `n/a`, never estimated from tokens.
 Gaps and UNVERIFIED:
 
 - UNVERIFIED with `--acp`: whether `--model`, `--allow-all-tools`, `--available-tools`,
-  `--excluded-tools`, `--additional-mcp-config` and `--reasoning-effort` take effect. All exist in
-  1.0.94 `--help` and are verified for headless; the recording passed none of them.
+  `--excluded-tools`, `--additional-mcp-config` and `--reasoning-effort` take effect. All are
+  verified for headless, and a handshake-only probe of 1.0.94 (`initialize`, no session, no
+  prompt) accepted `--acp --no-auto-update --model M --allow-all-tools --available-tools=...
+  --excluded-tools=... --reasoning-effort low` while rejecting an unknown flag; the recorded
+  session passed none of them.
+- UNVERIFIED: resume. The recording is one fresh session, and the replay agent's `session/load`
+  answer is synthetic. Two open questions: whether a loaded session's first checkpoint includes
+  the totals from before the resume (if it restarts at zero, subtracting the `session.shutdown`
+  baseline under-bills), and whether Copilot replays history as `session/update` notifications
+  during `session/load`, as the ACP spec expects. `launchAcp` starts its notification pump before
+  the session opens, so replayed chunks would show up as this run's messages.
 - UNVERIFIED: the checkpoint is treated as cumulative for the session (the last one wins, never
   summed), inferred from its `accountingSnapshot` matching the cumulative shutdown summary. One
   recorded turn cannot prove it.
