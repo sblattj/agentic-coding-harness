@@ -8,6 +8,7 @@ import {
   AGENTS,
   EFFORT_LEVELS,
   KiroConfigSchema,
+  CopilotConfigSchema,
   KiroIdeConfigSchema,
   type AdapterCapabilities,
   type RunSpec as CoreRunSpec,
@@ -54,6 +55,7 @@ export const RunArgsSchema = z.object({
   idleMs: z.number().positive().optional(),
   extraArgs: z.array(z.string()).optional(),
   kiro: KiroConfigSchema.optional(),
+  copilot: CopilotConfigSchema.optional(),
   kiroIde: KiroIdeConfigSchema.optional(),
   /** #106: run in a hermetic temp copy of cwd (src/core/hermetic.ts). */
   hermetic: z.boolean().optional(),
@@ -104,6 +106,21 @@ export const KIRO_IDE_INPUT_SCHEMA = {
     bin: { type: "string", description: "Kiro IDE executable (default per platform)" },
     userDataDir: { type: "string", description: "--user-data-dir profile (default ~/.local/state/ach-kiro-ide/profile)" },
     newSession: { type: "boolean", description: "Start a fresh chat session before the prompt (default true)" },
+  },
+} as const;
+
+/** JSON Schema for the `copilot` tool param, shared by harness_run and
+ *  harness_run_async. */
+export const COPILOT_INPUT_SCHEMA = {
+  type: "object",
+  description: "Copilot-specific run configuration (ignored by other agents)",
+  additionalProperties: false,
+  properties: {
+    transport: {
+      type: "string",
+      enum: ["headless", "acp"],
+      description: "Transport: headless JSON output mode (default) or `copilot --acp` over the ACP JSON-RPC protocol",
+    },
   },
 } as const;
 
@@ -232,6 +249,7 @@ export function toRunSpec(
       : {}),
     ...(a.extraArgs !== undefined ? { extraArgs: extraArgsAllowed } : {}),
     ...(a.kiro !== undefined ? { kiro: a.kiro } : {}),
+    ...(a.copilot !== undefined ? { copilot: a.copilot } : {}),
     ...(a.kiroIde !== undefined ? { kiroIde: a.kiroIde } : {}),
     ...(a.sandbox !== undefined ? { sandbox: a.sandbox } : {}),
   };
@@ -274,6 +292,7 @@ export function registerRunTools(
         idleMs: { type: "number", description: "Abort the run if no agent events arrive for this many milliseconds" },
         extraArgs: { type: "array", items: { type: "string" }, description: "Extra CLI args appended verbatim" },
         kiro: KIRO_INPUT_SCHEMA,
+        copilot: COPILOT_INPUT_SCHEMA,
         kiroIde: KIRO_IDE_INPUT_SCHEMA,
         sandbox: SANDBOX_INPUT_SCHEMA,
         hermetic: {

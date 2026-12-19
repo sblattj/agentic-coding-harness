@@ -385,7 +385,7 @@ describe('argv, sandbox and stderr classification', () => {
 
   it('is registered: AGENTS, capabilities', () => {
     assert.ok(AGENTS.includes('copilot'));
-    assert.deepEqual(COPILOT_CAPABILITIES, { headless: true, streaming: true, resume: true, acp: false, tmuxFallback: false });
+    assert.deepEqual(COPILOT_CAPABILITIES, { headless: true, streaming: true, resume: true, acp: true, tmuxFallback: false });
   });
 });
 

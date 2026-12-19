@@ -226,6 +226,13 @@
             "number"
           ]
         },
+        "copilotTransport": {
+          "description": "ach run --copilot-transport",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
         "kiroTransport": {
           "description": "ach run --kiro-transport",
           "type": [
@@ -1447,6 +1454,13 @@
           },
           "evidenceDir": {
             "description": "ach run --evidence-dir",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "copilotTransport": {
+            "description": "ach run --copilot-transport",
             "type": [
               "string",
               "number"

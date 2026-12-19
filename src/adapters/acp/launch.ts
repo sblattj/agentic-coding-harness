@@ -54,6 +54,11 @@ export interface LaunchAcpOptions {
   resumeMethod?: AcpResumeMethod;
   /** Replace the default normalizer (a host with vendor notices). */
   normalizer?: AcpNormalizer;
+  /**
+   * Last touch on each core event before it is queued (a host that stamps the
+   * model on usage rows, or marks them final accounting). Return null to drop.
+   */
+  decorate?: (event: CoreAgentEvent, house: HouseEventLike) => CoreAgentEvent | null;
 }
 
 /** ACP stop reasons that are NOT a failure of the run. */
@@ -99,7 +104,8 @@ export async function launchAcp(spec: RunSpec, opts: LaunchAcpOptions): Promise<
   const emit = (events: HouseEventLike[]): void => {
     for (const house of events) {
       const core = houseEventToCore(agent, house);
-      if (core) queue.push(core);
+      const out = core && opts.decorate ? opts.decorate(core, house) : core;
+      if (out) queue.push(out);
     }
   };
 

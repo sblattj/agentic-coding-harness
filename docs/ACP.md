@@ -67,7 +67,8 @@ const handle = await launchAcp(spec, {
   agent: 'myhost',          // stamped on every event, used in error text
   command: 'myhost-cli',
   args: ['acp'],            // host argv that starts its ACP server; spec.extraArgs is appended
-  // optional: onPermission, startupMs, clientCapabilities, mcpServers, mode, model, resumeMethod
+  // optional: onPermission, startupMs, clientCapabilities, mcpServers, mode, model,
+  // resumeMethod, normalizer, decorate (last touch on each core event, e.g. a model stamp)
 });
 ```
 
@@ -81,6 +82,63 @@ failure. A failed handshake is exactly one `error` event
 `session/set_model` when it lists models, else the run fails in phase `session/set_model`. A host
 that picks its model on argv leaves it unset.
 
+## Copilot over ACP
+
+`ach run --agent copilot --copilot-transport acp` (RunSpec `copilot: { transport: 'acp' }`, MCP
+`copilot: { transport: 'acp' }`) runs `copilot --acp --no-auto-update` through `launchAcp`
+(`src/adapters/copilot-acp.ts`). Headless (`--prompt --output-format json`) stays the default; no
+flag, or `--copilot-transport headless`, runs exactly as before.
+
+Recorded against copilot 1.0.94 (the version `--no-auto-update` runs, and what the ACP
+`agentInfo.version` reports): `tests/fixtures/copilot/acp-prompt-1.0.94.jsonl`, one scrubbed real
+session with a trivial prompt.
+
+What the client sends:
+
+- `initialize` with fs and terminal off, `session.tokenUsage` on, and Copilot's
+  `_meta['github.com/copilot']` block: `interactive: false` and the session events
+  `assistant.turn_start`, `assistant.idle`, `session.idle`, `session.usage_checkpoint`.
+- argv: `--model M` (the session offers no model option or model list, so `session/set_model` is
+  never called), and the headless tool flags (`--allow-all-tools`, `--available-tools`,
+  `--excluded-tools`, `--additional-mcp-config`). `spec.extraArgs` is appended, so effort's
+  `--reasoning-effort` rides along.
+- `permissionMode` `plan` or `autopilot` goes over `session/set_mode` with Copilot's mode ids,
+  which are ACP URLs (`https://agentclientprotocol.com/protocol/session-modes#plan`).
+- Resume: `session/load` (the agent advertises `loadSession`, not `sessionCapabilities.resume`).
+
+Token tap: 1.0.94 sends no `token_usage` update even with `session.tokenUsage` on. Usage comes
+from the vendor notification `github.com/copilot/sessionEvent` type `session.usage_checkpoint`,
+whose `accountingSnapshot` has the shape of the headless usage summary (`totalNanoAiu`,
+`modelMetrics`). It goes through the same `copilotUsageEvents` as headless, so an ACP record
+matches a headless one: AIU cost at 1 AIU = $0.01, `vendorMetered`, `extra.aiuSource:
+'acp-checkpoint'`, the model on the record, `finalAccounting: true`. Usage is emitted once, at
+the end of the run. The prompt-result `usage` is only the fallback when no checkpoint arrived:
+tokens only, cost `n/a`, never estimated from tokens.
+
+| | headless | ACP |
+|---|---|---|
+| Permission prompts | none: every mode but plan/interactive pre-approves all tools | answered over `session/request_permission`: allow once where headless would pass `--allow-all-tools`, cancelled in plan and interactive |
+| Mode | `--mode=` on argv | `session/set_mode` (plan, autopilot); `interactive` is not an ACP session mode |
+| Context window | not reported | `usage_update` becomes a `context` step (used, size) |
+| Usage and cost | `--usage-output-file` or `events.jsonl` `session.shutdown` after exit | `session.usage_checkpoint` during the run, emitted at the end |
+| Resume baseline | the prior `session.shutdown` in `events.jsonl` is subtracted | the same file, read before launch |
+| Events | Copilot's JSON stream | the shared ACP normalizer (message chunks, tool calls, plans) plus vendor notifications as steps |
+
+Gaps and UNVERIFIED:
+
+- UNVERIFIED with `--acp`: whether `--model`, `--allow-all-tools`, `--available-tools`,
+  `--excluded-tools`, `--additional-mcp-config` and `--reasoning-effort` take effect. All exist in
+  1.0.94 `--help` and are verified for headless; the recording passed none of them.
+- UNVERIFIED: the checkpoint is treated as cumulative for the session (the last one wins, never
+  summed), inferred from its `accountingSnapshot` matching the cumulative shutdown summary. One
+  recorded turn cannot prove it.
+- 1.0.94 has no `copilot help acp` topic; the `_meta` events are documented in 1.0.117's help and
+  were emitted by 1.0.94 in the recording.
+- No per-model-call usage (no `token_usage`), so a usd cap still only warns at the end, the same
+  as headless.
+- MCP servers go on argv (`--additional-mcp-config`), not ACP `mcpServers`; the `allow_all` config
+  option is not set.
+
 ## Tests
 
 - `tests/fixtures/acp/fake-acp-agent.ts`: a fake agent over stdio speaking only standard ACP v1,
@@ -91,3 +149,6 @@ that picks its model on argv leaves it unset.
 - `tests/acp-client.test.ts` also drives the bare `AcpClient` against the REAL kiro-cli 2.21.2
   recording (`tests/fixtures/kiro/acp-prompt-2.21.2.jsonl`).
 - `tests/kiro-on-acp-client.test.ts` proves Kiro runs through the generic client.
+- `tests/copilot-acp.test.ts` runs the copilot adapter over ACP against the REAL copilot 1.0.94
+  recording, replayed by `tests/fixtures/copilot/fake-copilot-acp.ts` (plus SYNTHETIC edits of
+  it: no checkpoint, two checkpoints, a permission request).
