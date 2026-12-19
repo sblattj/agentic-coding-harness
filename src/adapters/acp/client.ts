@@ -535,7 +535,17 @@ export class AcpClient {
     if (err) {
       // Agents put the real reason in `data` behind a generic message, e.g.
       // `Internal error` + `Failed to start session: Session not found: <id>`.
-      const data = typeof err.data === 'string' && err.data !== '' ? `: ${err.data}` : '';
+      // gemini-cli sends an object: `data: { details: "..." }`.
+      const d = err.data as { details?: unknown; message?: unknown } | undefined;
+      const detail =
+        typeof err.data === 'string'
+          ? err.data
+          : typeof d?.details === 'string'
+            ? d.details
+            : typeof d?.message === 'string'
+              ? d.message
+              : '';
+      const data = detail !== '' ? `: ${detail}` : '';
       pending.reject(
         this.#makeError(
           pending.phase,

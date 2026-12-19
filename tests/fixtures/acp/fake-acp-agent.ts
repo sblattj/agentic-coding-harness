@@ -194,6 +194,10 @@ async function prompt(id: unknown, sid: string): Promise<void> {
     case 'prompt-error':
       respondError(id, -32603, 'Internal error', 'model quota exhausted');
       return;
+    case 'prompt-error-details':
+      // gemini-cli 0.56.0 shape (real recording): data is an object with `details`.
+      respondError(id, -32603, 'Internal error', { details: 'Cannot enable privileged approval modes in an untrusted folder.' });
+      return;
     default: {
       const s = step('session/prompt');
       for (const n of s.notifications) {

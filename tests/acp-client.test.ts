@@ -158,6 +158,19 @@ describe('AcpClient: new session and prompt', () => {
       return true;
     });
   });
+
+  it('an object data detail ({details}, as gemini-cli 0.56.0 sends) reaches the message too', async () => {
+    const client = makeClient('prompt-error-details');
+    const { sessionId } = await client.openSession({ cwd: REPO_ROOT });
+    await assert.rejects(client.prompt(sessionId, 'x'), (err: unknown) => {
+      assert.ok(err instanceof AcpError);
+      assert.match(
+        err.message,
+        /session\/prompt failed: Internal error: Cannot enable privileged approval modes in an untrusted folder\. \(code -32603\)/,
+      );
+      return true;
+    });
+  });
 });
 
 describe('AcpClient: resume', () => {
