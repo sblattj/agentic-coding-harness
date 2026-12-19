@@ -723,6 +723,22 @@ export const KiroConfigSchema = z
   })
   .strict();
 
+/**
+ * opencode-specific run configuration (RunSpec.opencode, #329).
+ * `transport: 'acp'` runs `opencode acp` through the generic ACP client
+ * (src/adapters/opencode-acp.ts); 'headless' (`opencode run --format json`)
+ * is the default and stays so until ACP parity is proven (docs/ACP.md).
+ */
+export interface OpencodeConfig {
+  transport?: "headless" | "acp";
+}
+
+export const OpencodeConfigSchema = z
+  .object({
+    transport: z.enum(["headless", "acp"]).optional(),
+  })
+  .strict();
+
 /** Kiro IDE (desktop app over CDP) run configuration (RunSpec.kiroIde, issue #110). */
 export interface KiroIdeConfig {
   /** Attach to an already-running IDE at host:port instead of launching one. */
@@ -1165,6 +1181,8 @@ export interface RunSpec {
   effort?: EffortLevel;
   /** Kiro-specific configuration (ignored by other adapters). */
   kiro?: KiroConfig;
+  /** opencode configuration (ignored by other adapters). */
+  opencode?: OpencodeConfig;
   /** Kiro IDE (CDP) configuration (ignored by other adapters). */
   kiroIde?: KiroIdeConfig;
   /**
@@ -1242,6 +1260,7 @@ export const RunSpecSchema = z
     outputDir: z.string().optional(),
     effort: z.enum(EFFORT_LEVELS, { error: `effort must be one of ${EFFORT_LEVELS.join("|")}` }).optional(),
     kiro: KiroConfigSchema.optional(),
+    opencode: OpencodeConfigSchema.optional(),
     kiroIde: KiroIdeConfigSchema.optional(),
     attachments: z.array(z.string()).optional(),
     attachmentsMaxBytes: z.number().int().positive().optional(),
