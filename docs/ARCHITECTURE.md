@@ -40,9 +40,14 @@ Three driving lanes, in strict preference order:
    (`adapters/agy.ts`), Claude `--output-format stream-json`
    (via the transcript tap until `adapters/claude.ts` lands). Lessons from running agents under
    Harbor apply: headless is the only lane that is reproducible, diffable, and parallelizable.
-2. **ACP (emerging universal layer).** ACP-speaking agents collapse into one adapter — one event
-   parser, one token tap. The capability flag tracks which CLIs are ready; new agent support
-   checks ACP first.
+2. **ACP (universal layer, `adapters/acp/`).** ACP-speaking agents collapse into one adapter:
+   `AcpClient` (transport and session lifecycle: `initialize`, `session/new`, `session/load`,
+   `session/resume`, `session/set_mode`, `session/prompt`, `session/cancel`, permission
+   requests), one update parser and token tap (`acp/updates.ts`), one normalizer
+   (`acp/normalize.ts`) and one launch path, `launchAcp(spec, {agent, command, args})`. Kiro's
+   ACP transport is a subclass (`KiroAcpClient extends AcpClient`) that keeps only its argv,
+   trust policy and handshake checks. The capability flag tracks which CLIs are ready; new agent
+   support checks ACP first. Details: [`docs/ACP.md`](ACP.md).
 3. **tmux fallback lane (implemented, `monitors/tmux-driver.ts`).** For TUI-only situations:
    `TmuxDriver` starts a detached session, sends the task with `send-keys -l` + a discrete Enter
    (the claude-squad mid-paste-submit lesson), captures the pane, and pipes raw output to a log.
@@ -236,6 +241,7 @@ mismatch, never fabricated zeros):
 | Transcript files | Claude Code transcripts tailed byte-exactly by offset (`cli/lib.ts extractClaudeRecordFromLine`; `cli/ach.ts watch` grows-only over `~/.claude/projects/**/*.jsonl`) | `src/cli/lib.ts` |
 | Agent SQLite | opencode's local store via `statsFromDb` (stub: schema probe returns `[]` until the real mapping lands; `bun:sqlite` readonly) | `src/adapters/opencode.ts` |
 | kiro MITM | `KiroAdapter.launch()` auto-starts `mitmdump` with the inline EventStream addon (default: on when `mitmdump` is on PATH — probe cached; explicit `mitm` option overrides), pins mitmdump to `127.0.0.1` and lets it pick its own port (`-p 0`, so concurrent `ach` processes can never collide on a probed port), parses the REAL bound port from mitmdump's "proxy listening at host:port" line before handing the child `HTTPS_PROXY` (fail closed: an early exit, bind error or 8 s silence means no `tapEnv` and a `[warn] kiro: MITM tap skipped` line), routes kiro-cli through `HTTPS_PROXY`/`SSL_CERT_FILE` (`tapEnv`; `SSL_CERT_FILE` is a per-tap bundle of system roots plus the tap CA, removed on tap stop), scopes interception to the metered hosts with `--allow-hosts` (`codewhisperer.*.amazonaws.com`, `runtime.*.kiro.dev`, extendable via `ACH_KIRO_TAP_HOSTS`) so other HTTPS from the agent's shell tools is tunneled raw to its origin, and interleaves the tap's records with stdout events; metering credits land in `extra.credits` (metering units, **not USD** — never priced), token counts stay on the stdout usage events (a frame with no `tokenUsage` object, as on kiro-cli 2.28.0, yields a record flagged `extra.tokensAvailable === false`, never fabricated zeros; `contextUsageEvent` frames supply `contextUsagePercentage`). Parser handles both the pre-2.10 `tokenUsage` wire shape and the 2.21 AWS EventStream frames. Degrades gracefully (stderr warning, untapped run) when `mitmdump` is missing or the tap fails to start | `src/monitors/kiro-mitm.ts`, `src/adapters/kiro.ts` |
+| ACP updates | the UNSTABLE `token_usage` update (one model call: cached input subtracted from ACP's inclusive `inputTokens`, `thoughtTokens` as reasoning), a `usage` object on the prompt result only when the turn sent no `token_usage`; `usage_update` is context window plus cumulative cost, kept as a step and never summed | `src/adapters/acp/updates.ts`, `src/adapters/acp/normalize.ts` |
 | LiteLLM proxy `[planned]` | model-agnostic spend ledger for calls routed through it | — |
 
 Rule: **tap one layer per run.** Others are reconciliation sources, never additive

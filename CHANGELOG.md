@@ -4,6 +4,10 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Added
+
+- A host-agnostic ACP adapter in `src/adapters/acp/` (#329): `AcpClient` covers `initialize`, `session/new`, `session/load`, `session/resume`, `session/set_mode`, `session/set_config_option`, `session/prompt`, streamed updates, tool calls, permission requests and `session/cancel`, with a raw wire tap; `parseSessionUpdate` and a token tap read the UNSTABLE `token_usage` update, `usage_update` and prompt-result usage; `createAcpNormalizer` and `launchAcp(spec, {agent, command, args})` give any ACP host a `RunSpec` to `AgentHandle` path. Kiro's ACP client now extends `AcpClient`, with behavior unchanged. See `docs/ACP.md`.
+
 ## [0.48.0] - 2026-12-13
 
 ### Fixed

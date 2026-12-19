@@ -242,7 +242,7 @@ ToolHive/vMCP aggregator that does not implement DCR. Remedy: remove or scope th
 per-run `mcpServers` set instead of relying on the global config.
 
 This classifier runs on the **headless** transport only (`src/adapters/kiro.ts` `onStderrLine`).
-The ACP transport (`src/adapters/kiro-acp.ts`) keeps stderr only as a bounded ring buffer for
+The ACP transport (`src/adapters/kiro-acp.ts` on the generic `src/adapters/acp/client.ts`) keeps stderr only as a bounded ring buffer for
 error diagnostics (`stderrTail()`); it has no per-line hook that turns stderr into events, so
 there is nothing to wire the classifier into today.
 

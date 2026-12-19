@@ -1391,6 +1391,8 @@ Precedence: per-run flag > env default > built-in default. Claude enforces its t
 - [Archive and retention](docs/ARCHIVE.md), [doctor](docs/doctor.md), [packaging and release](docs/PACKAGING.md).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — adapter pattern (headless / ACP / tmux lanes),
   token taps, canonical token record, ATIF, OTel transport, state manifests, data-flow diagram.
+- [`docs/ACP.md`](docs/ACP.md): the generic ACP adapter (`AcpClient`, `launchAcp`), protocol
+  coverage, token tap, and how a host wires to it.
 - [`docs/TOKEN-COUNTING.md`](docs/TOKEN-COUNTING.md) — per-agent usage field reference,
   double-counting traps, cost formula.
 - [`docs/MCP.md`](docs/MCP.md) — MCP server: client configs (opencode, Claude Code), tool

@@ -1,35 +1,54 @@
 /**
- * Kiro ACP transport client.
+ * Kiro ACP client: `kiro-cli acp` on the generic ACP transport (#329).
  *
- * `kiro-cli acp` speaks newline-delimited JSON-RPC 2.0 on stdio — NOT the
- * Content-Length framing used by LSP. Measured against kiro-cli 2.21.2
- * (2026-09-12); the recorded traffic lives in
- * `tests/fixtures/kiro/acp-handshake-2.21.2.jsonl` and `…/acp-prompt-2.21.2.jsonl`.
+ * The transport (spawn, framing, routing, deadlines, shutdown, session
+ * methods) lives in ./acp/client.ts and is shared by every ACP host. This file
+ * keeps only what is Kiro's: argv, the tool-trust permission policy, and the
+ * handshake that proves the requested agent, model and effort were honoured
+ * (including engine v3 selection over `session/set_config_option`).
  *
- * Two facts drive the shape of this module:
+ * Measured against kiro-cli 2.21.2 (2026-09-12); the recorded traffic lives in
+ * `tests/fixtures/kiro/acp-handshake-2.21.2.jsonl` and `.../acp-prompt-2.21.2.jsonl`.
+ * Two facts drive the shape of the transport:
  *   1. `initialize` returns NOTHING unless `params` carries `clientInfo` AND
  *      `clientCapabilities.terminal`. Without them the agent is silent forever,
  *      so every startup phase needs a deadline that names itself.
  *   2. `-v` makes the binary write log lines to STDOUT, which would corrupt the
  *      JSON-RPC stream. This module never passes it.
  *
- * This file is transport only: it does not normalize events and it does not
- * know about `KiroAdapter`.
+ * It does not normalize events and it does not know about `KiroAdapter`.
  */
 
-import { VERSION } from '../version.ts';
 import {
-  ABORT_DRAIN_MS,
-  defaultSpawnFn,
-  EventQueue,
-  LineAssembler,
-  scrubEnvVars,
-  signalChildTree,
-  SPAWN_IN_OWN_GROUP,
-  trackChildGroup,
-  type ChildProcessLike,
-  type SpawnFn,
-} from './shared.ts';
+  AcpClient,
+  AcpError,
+  type AcpClientOptions,
+  type AcpConfigOption,
+  type AcpInitializeResult,
+  type AcpMcpServer,
+  type AcpMode,
+  type AcpModel,
+  type AcpNewSessionResult,
+  type AcpNotification,
+  type AcpPermissionOutcome,
+  type AcpPhase,
+  type OnPermissionFn,
+} from './acp/client.ts';
+
+export {
+  denyAllPermissions,
+  type AcpConfigOption,
+  type AcpInitializeResult,
+  type AcpLoadSessionResult,
+  type AcpMcpServer,
+  type AcpMode,
+  type AcpModel,
+  type AcpNewSessionResult,
+  type AcpNotification,
+  type AcpPermissionOutcome,
+  type AcpPromptResult,
+  type OnPermissionFn,
+} from './acp/client.ts';
 
 // ---------------------------------------------------------------------------
 // Arg building
@@ -81,119 +100,21 @@ export function buildKiroAcpArgs(cfg: KiroAcpArgsConfig = {}): string[] {
   return args;
 }
 
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 
-export type KiroAcpPhase =
-  | 'spawn'
-  | 'initialize'
-  | 'session/new'
-  /** `session/load` on `--resume` (#117): a load that errors or kills the child is fatal here. */
-  | 'session/load'
-  | 'session/set_model'
-  /** Engine v3 (#127): agent (mode), model and effort are config options. */
-  | 'session/set_config_option'
-  | 'session/prompt'
-  /** Not a request phase: the MCP-startup gate in kiro-acp-launch.ts (PLAN § ACP client). */
-  | 'mcp';
+/** The generic phases; `session/load` covers `--resume` (#117), `session/set_config_option` engine v3 (#127). */
+export type KiroAcpPhase = AcpPhase;
 
-export class KiroAcpError extends Error {
-  readonly phase: KiroAcpPhase;
-  readonly stderrTail: string;
-  readonly cause?: unknown;
-
+/** An `AcpError` with Kiro's `kiro acp [phase]:` prefix. */
+export class KiroAcpError extends AcpError {
   constructor(phase: KiroAcpPhase, message: string, stderrTail = '', cause?: unknown) {
-    super(`kiro acp [${phase}]: ${message}`);
+    super(phase, message, stderrTail, cause, 'kiro acp');
     this.name = 'KiroAcpError';
-    this.phase = phase;
-    this.stderrTail = stderrTail;
-    this.cause = cause;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Protocol shapes (structural; the agent adds vendor fields we pass through)
-// ---------------------------------------------------------------------------
-
-export interface AcpMcpServer {
-  name: string;
-  [k: string]: unknown;
-}
-
-export interface AcpMode {
-  id: string;
-  name?: string;
-  description?: string;
-  [k: string]: unknown;
-}
-
-export interface AcpModel {
-  modelId: string;
-  name?: string;
-  description?: string;
-  [k: string]: unknown;
-}
-
-/**
- * A session config option (ACP `configOptions`). Engine v3 (kiro-cli 2.29.0)
- * exposes `mode` (agent), `model` and, for models that support it,
- * `effortLevel` as `select` options.
- */
-export interface AcpConfigOption {
-  id: string;
-  type?: string;
-  name?: string;
-  currentValue?: unknown;
-  options?: Array<{ value: unknown; name?: string; [k: string]: unknown }>;
-  [k: string]: unknown;
-}
-
-export interface AcpNewSessionResult {
-  sessionId: string;
-  modes?: { currentModeId?: string; availableModes?: AcpMode[] };
-  models?: { currentModelId?: string; availableModels?: AcpModel[] };
-  configOptions?: AcpConfigOption[];
-  [k: string]: unknown;
-}
-
-/**
- * `session/load` result. Measured on kiro-cli 2.21.2 (2026-10-07): the same
- * `modes` / `models` blocks as `session/new`, but no `sessionId` (the caller
- * named it).
- */
-export type AcpLoadSessionResult = Omit<AcpNewSessionResult, 'sessionId'>;
-
-export interface AcpInitializeResult {
-  protocolVersion?: number;
-  agentCapabilities?: { loadSession?: boolean; [k: string]: unknown };
-  agentInfo?: { name?: string; version?: string; [k: string]: unknown };
-  [k: string]: unknown;
-}
-
-export interface AcpPromptResult {
-  stopReason?: string;
-  [k: string]: unknown;
-}
-
-/** Anything the agent pushes at us without an id, plus our own `__client_request` records. */
-export interface AcpNotification {
-  method: string;
-  params: unknown;
-}
-
-export interface AcpPermissionOutcome {
-  outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' };
-}
-
-export type OnPermissionFn = (params: unknown) => Promise<AcpPermissionOutcome>;
-
-/**
- * Default permission policy: DENY. We never auto-select an allow option — a
- * transport that silently broadens tool access defeats the point of the
- * `tools` trust policy.
- */
-export const denyAllPermissions: OnPermissionFn = async () => ({ outcome: { outcome: 'cancelled' } });
 
 /**
  * Permission policy derived from the `kiro.tools` trust setting, for engines
@@ -299,488 +220,21 @@ export interface HandshakeOptions {
   resume?: string;
 }
 
-export interface KiroAcpClientOptions {
+export type KiroAcpClientOptions = Omit<AcpClientOptions, 'command' | 'label' | 'makeError'> & {
+  /** Default `kiro-cli`. */
   command?: string;
-  args: string[];
-  cwd?: string;
-  env?: Record<string, string>;
-  /**
-   * SandboxPolicy.scrubEnv (issue #8): scrub provider credential/config-dir
-   * env vars from the merged child env before spawn (`true` = known set,
-   * string array = exactly those names).
-   */
-  scrubEnv?: boolean | string[];
-  spawnFn?: SpawnFn;
-  /** Per-phase deadline for initialize/session/new/session/set_model. Measured initialize ≈ 15 s. */
-  startupMs?: number;
-  clientInfo?: { name: string; version: string };
-  onPermission?: OnPermissionFn;
-  /** stdin-end → SIGTERM grace. */
-  termGraceMs?: number;
-  /** SIGTERM → SIGKILL grace. */
-  killGraceMs?: number;
-  /** Bounded stderr ring buffer size, in lines. */
-  stderrLines?: number;
-}
+};
 
-const FS_TERMINAL_METHODS = /^(fs\/|terminal\/)/;
 const MCP_NOTICE_METHODS = /^_kiro\.dev\/(mcp|webTools)\//;
 
-interface Pending {
-  phase: KiroAcpPhase;
-  method: string;
-  resolve: (value: unknown) => void;
-  reject: (err: unknown) => void;
-  timer: NodeJS.Timeout | null;
-}
-
-export class KiroAcpClient {
-  readonly #command: string;
-  readonly #args: string[];
-  readonly #cwd: string | undefined;
-  readonly #env: Record<string, string> | undefined;
-  readonly #scrubEnv: boolean | string[] | undefined;
-  readonly #spawnFn: SpawnFn;
-  readonly #startupMs: number;
-  readonly #clientInfo: { name: string; version: string };
-  readonly #onPermission: OnPermissionFn;
-  readonly #termGraceMs: number;
-  readonly #killGraceMs: number;
-  readonly #stderrLines: number;
-
-  #child: (ChildProcessLike & { pid?: number }) | null = null;
-  #nextId = 0;
-  #pending = new Map<number, Pending>();
-  #stderrRing: string[] = [];
-  #exited = false;
-  #closePromise: Promise<number | null> | null = null;
-  #untrackGroup: () => void = () => {};
-  #exitWaiters: Array<(code: number | null) => void> = [];
-  /** Session whose history replay is being swallowed while its `session/load` is in flight. */
-  #replaySession: string | null = null;
-  #replayed = 0;
-
-  pid: number | undefined;
-  exitCode: number | null = null;
-  /** Every agent→client message that is not a response: notifications and `__client_request` records. */
-  readonly notifications = new EventQueue<AcpNotification>();
-
+export class KiroAcpClient extends AcpClient {
   constructor(opts: KiroAcpClientOptions) {
-    this.#command = opts.command ?? 'kiro-cli';
-    this.#args = opts.args;
-    this.#cwd = opts.cwd;
-    this.#env = opts.env;
-    this.#scrubEnv = opts.scrubEnv;
-    this.#spawnFn = opts.spawnFn ?? defaultSpawnFn;
-    this.#startupMs = opts.startupMs ?? 60_000;
-    this.#clientInfo = opts.clientInfo ?? { name: 'agentic-coding-harness', version: VERSION };
-    this.#onPermission = opts.onPermission ?? denyAllPermissions;
-    this.#termGraceMs = opts.termGraceMs ?? 2_000;
-    this.#killGraceMs = opts.killGraceMs ?? 3_000;
-    this.#stderrLines = opts.stderrLines ?? 200;
-  }
-
-  /** Last lines the child wrote to stderr (bounded ring buffer). */
-  stderrTail(lines = 20): string {
-    return this.#stderrRing.slice(-lines).join('\n');
-  }
-
-  /** True once the child has exited (or failed to spawn). */
-  get exited(): boolean {
-    return this.#exited;
-  }
-
-  // -------------------------------------------------------------------------
-  // Lifecycle
-  // -------------------------------------------------------------------------
-
-  start(): void {
-    if (this.#child) return;
-    let child: ChildProcessLike & { pid?: number };
-    try {
-      child = this.#spawnFn(this.#command, this.#args, {
-        cwd: this.#cwd,
-        env: scrubEnvVars(
-          this.#env ? { ...process.env, ...this.#env } : process.env,
-          this.#scrubEnv,
-        ),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // Own process group, so close() reaches every process kiro-cli starts
-        // (see SPAWN_IN_OWN_GROUP in ./shared.ts).
-        detached: SPAWN_IN_OWN_GROUP,
-      }) as ChildProcessLike & { pid?: number };
-    } catch (err) {
-      throw new KiroAcpError('spawn', `failed to spawn ${this.#command}`, '', err);
-    }
-    this.#child = child;
-    this.pid = child.pid;
-    // Forward the host's terminal signals to the group until the child exits.
-    this.#untrackGroup = trackChildGroup(child.pid);
-
-    const stdout = new LineAssembler();
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      for (const line of stdout.push(chunk)) this.#onLine(line);
+    super({
+      ...opts,
+      command: opts.command ?? 'kiro-cli',
+      label: 'kiro acp',
+      makeError: (phase, message, stderrTail, cause) => new KiroAcpError(phase, message, stderrTail, cause),
     });
-    child.stdout?.on('end', () => {
-      for (const line of stdout.flush()) this.#onLine(line);
-    });
-
-    const stderr = new LineAssembler();
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      for (const line of stderr.push(chunk)) this.#pushStderr(line);
-    });
-
-    child.once('error', (err: Error) => {
-      this.#pushStderr(`spawn error: ${err.message}`);
-      this.#onExit(null);
-    });
-    child.once('close', (code: number | null) => {
-      this.#onExit(code);
-    });
-  }
-
-  #pushStderr(line: string): void {
-    this.#stderrRing.push(line);
-    if (this.#stderrRing.length > this.#stderrLines) {
-      this.#stderrRing.splice(0, this.#stderrRing.length - this.#stderrLines);
-    }
-  }
-
-  #onExit(code: number | null): void {
-    if (this.#exited) return;
-    this.#exited = true;
-    this.#untrackGroup();
-    this.exitCode = code;
-    for (const [, p] of this.#pending) {
-      if (p.timer) clearTimeout(p.timer);
-      p.reject(
-        new KiroAcpError(
-          p.phase,
-          `child exited (code ${code ?? 'null'}) with ${p.method} in flight`,
-          this.stderrTail(),
-        ),
-      );
-    }
-    this.#pending.clear();
-    this.notifications.close();
-    const waiters = this.#exitWaiters;
-    this.#exitWaiters = [];
-    for (const w of waiters) w(code);
-  }
-
-  #waitForExit(): Promise<number | null> {
-    if (this.#exited) return Promise.resolve(this.exitCode);
-    return new Promise((resolve) => this.#exitWaiters.push(resolve));
-  }
-
-  /**
-   * stdin end → wait `termGraceMs` → SIGTERM → wait `killGraceMs` → SIGKILL,
-   * each signal to the child's whole process group. Resolves once the child
-   * has exited, or `ABORT_DRAIN_MS` after the SIGKILL if a process outside the
-   * group still holds its stdio. Idempotent.
-   */
-  close(): Promise<number | null> {
-    if (this.#closePromise) return this.#closePromise;
-    this.#closePromise = this.#doClose();
-    return this.#closePromise;
-  }
-
-  async #doClose(): Promise<number | null> {
-    const child = this.#child;
-    if (!child) return this.exitCode;
-    if (this.#exited) return this.exitCode;
-    try {
-      child.stdin?.end();
-    } catch {
-      /* already closed */
-    }
-    if (await this.#raceExit(this.#termGraceMs)) return this.exitCode;
-    // TERM, then KILL, to the whole group, whether or not the direct child is
-    // still alive: a launcher that exits can leave a worker holding the pipes.
-    signalChildTree(child, 'SIGTERM');
-    if (await this.#raceExit(this.#killGraceMs)) {
-      signalChildTree(child, 'SIGKILL'); // reap what is left in the group
-      return this.exitCode;
-    }
-    signalChildTree(child, 'SIGKILL');
-    if (await this.#raceExit(ABORT_DRAIN_MS)) return this.exitCode;
-    // A process outside the group still holds the stdio pipes, so 'close'
-    // may never come: stop reading and settle instead of hanging.
-    try {
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-    } catch {
-      /* best effort */
-    }
-    this.#pushStderr(`harness: ${this.#command} stdio still open ${ABORT_DRAIN_MS}ms after SIGKILL (a process outside its group holds it); stopped reading`);
-    this.#onExit(null);
-    return this.exitCode;
-  }
-
-  /** Resolves true if the child exited within `ms`. */
-  #raceExit(ms: number): Promise<boolean> {
-    if (this.#exited) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(this.#exited), ms);
-      timer.unref?.();
-      void this.#waitForExit().then(() => {
-        clearTimeout(timer);
-        resolve(true);
-      });
-    });
-  }
-
-  // -------------------------------------------------------------------------
-  // Wire
-  // -------------------------------------------------------------------------
-
-  #write(msg: unknown): void {
-    const child = this.#child;
-    if (!child || this.#exited) return;
-    child.stdin?.write(`${JSON.stringify(msg)}\n`);
-  }
-
-  #onLine(line: string): void {
-    const text = line.trim();
-    if (!text) return;
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // Not JSON-RPC. `-v` would put log lines here; we never pass it, but a
-      // stray line must not kill the transport — keep it as diagnostics.
-      this.#pushStderr(`non-json stdout: ${text.slice(0, 400)}`);
-      return;
-    }
-    const hasId = msg.id !== undefined && msg.id !== null;
-    if (hasId && typeof msg.method === 'string') {
-      void this.#onClientRequest(msg.id as number | string, msg.method, msg.params);
-      return;
-    }
-    if (hasId) {
-      this.#onResponse(msg);
-      return;
-    }
-    if (typeof msg.method === 'string') {
-      if (
-        this.#replaySession !== null &&
-        msg.method === 'session/update' &&
-        (msg.params as { sessionId?: unknown } | undefined)?.sessionId === this.#replaySession
-      ) {
-        // History replay of a session being loaded: not this run's output.
-        this.#replayed++;
-        return;
-      }
-      this.notifications.push({ method: msg.method, params: msg.params });
-    }
-  }
-
-  #onResponse(msg: Record<string, unknown>): void {
-    const id = Number(msg.id);
-    const pending = this.#pending.get(id);
-    if (!pending) return;
-    this.#pending.delete(id);
-    if (pending.timer) clearTimeout(pending.timer);
-    const err = msg.error as { code?: number; message?: string; data?: unknown } | undefined;
-    if (err) {
-      // kiro puts the real reason in `data` behind a generic message, e.g.
-      // `Internal error` + `Failed to start session: Session not found: <id>`.
-      const data = typeof err.data === 'string' && err.data !== '' ? `: ${err.data}` : '';
-      pending.reject(
-        new KiroAcpError(
-          pending.phase,
-          `${pending.method} failed: ${err.message ?? 'unknown error'}${data} (code ${err.code ?? '?'})`,
-          this.stderrTail(),
-          err,
-        ),
-      );
-      return;
-    }
-    pending.resolve(msg.result);
-  }
-
-  /**
-   * Agent→client requests. We advertise `fs:false` and `terminal:false`, so
-   * those are answered `-32601`; permission requests go through the injected
-   * policy, whose default denies. Everything is surfaced on `notifications` as
-   * `__client_request` so the run evidence shows what was asked and answered.
-   */
-  async #onClientRequest(id: number | string, method: string, params: unknown): Promise<void> {
-    let answered: unknown;
-    if (method === 'session/request_permission') {
-      let outcome: AcpPermissionOutcome;
-      try {
-        outcome = await this.#onPermission(params);
-      } catch {
-        outcome = { outcome: { outcome: 'cancelled' } };
-      }
-      answered = outcome;
-      this.#write({ jsonrpc: '2.0', id, result: outcome });
-    } else if (FS_TERMINAL_METHODS.test(method)) {
-      const error = {
-        code: -32601,
-        message: `Method not found: ${method} (client advertises fs:false, terminal:false)`,
-      };
-      answered = { error };
-      this.#write({ jsonrpc: '2.0', id, error });
-    } else {
-      const error = { code: -32601, message: `Method not found: ${method}` };
-      answered = { error };
-      this.#write({ jsonrpc: '2.0', id, error });
-    }
-    this.notifications.push({ method: '__client_request', params: { method, params, answered } });
-  }
-
-  #request<T>(method: string, params: unknown, phase: KiroAcpPhase, deadlineMs: number | null): Promise<T> {
-    if (!this.#child) this.start();
-    if (this.#exited) {
-      return Promise.reject(
-        new KiroAcpError(phase, `child already exited (code ${this.exitCode ?? 'null'})`, this.stderrTail()),
-      );
-    }
-    const id = this.#nextId++;
-    return new Promise<T>((resolve, reject) => {
-      const entry: Pending = {
-        phase,
-        method,
-        resolve: resolve as (v: unknown) => void,
-        reject,
-        timer: null,
-      };
-      if (deadlineMs !== null) {
-        const timer = setTimeout(() => {
-          this.#pending.delete(id);
-          // A stalled startup phase owns the child: tear it down before we
-          // report, so a timeout can never leak a live kiro-cli.
-          void this.close().then(() => {
-            reject(
-              new KiroAcpError(
-                phase,
-                `${method} did not respond within ${deadlineMs}ms`,
-                this.stderrTail(),
-              ),
-            );
-          });
-        }, deadlineMs);
-        timer.unref?.();
-        entry.timer = timer;
-      }
-      this.#pending.set(id, entry);
-      this.#write({ jsonrpc: '2.0', id, method, params });
-    });
-  }
-
-  // -------------------------------------------------------------------------
-  // Protocol methods
-  // -------------------------------------------------------------------------
-
-  /**
-   * `initialize` — `clientInfo` and `clientCapabilities.terminal` are MANDATORY
-   * on 2.21.2: omit either and the agent never answers.
-   */
-  initialize(): Promise<AcpInitializeResult> {
-    return this.#request<AcpInitializeResult>(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-        },
-        clientInfo: this.#clientInfo,
-      },
-      'initialize',
-      this.#startupMs,
-    );
-  }
-
-  newSession(opts: { cwd: string; mcpServers?: AcpMcpServer[] }): Promise<AcpNewSessionResult> {
-    return this.#request<AcpNewSessionResult>(
-      'session/new',
-      { cwd: opts.cwd, mcpServers: opts.mcpServers ?? [] },
-      'session/new',
-      this.#startupMs,
-    );
-  }
-
-  /**
-   * `session/load` — the agent advertises `agentCapabilities.loadSession:true`.
-   *
-   * `cwd` is ALWAYS sent. kiro-cli 2.21.2 and 2.28.0 answer a `session/load`
-   * without `cwd` by exiting 0 with no response and no stderr (#117), so it
-   * falls back to the spawn cwd and then to this process's cwd, the same
-   * directory the child was spawned in.
-   *
-   * While the request is in flight kiro replays the session's history as
-   * `session/update` notifications for `sessionId`; those are swallowed (and
-   * counted in `replayedCount`) so a resumed run never re-emits old turns.
-   */
-  async loadSession(
-    sessionId: string,
-    opts: { cwd?: string; mcpServers?: AcpMcpServer[] } = {},
-  ): Promise<AcpLoadSessionResult> {
-    this.#replaySession = sessionId;
-    try {
-      const result = await this.#request<AcpLoadSessionResult | null>(
-        'session/load',
-        { sessionId, cwd: opts.cwd ?? this.#cwd ?? process.cwd(), mcpServers: opts.mcpServers ?? [] },
-        'session/load',
-        this.#startupMs,
-      );
-      return result ?? {};
-    } finally {
-      this.#replaySession = null;
-    }
-  }
-
-  /** Number of history `session/update` notifications swallowed by `loadSession`. */
-  get replayedCount(): number {
-    return this.#replayed;
-  }
-
-  /**
-   * `session/set_config_option` (engine v3). Answers `{configOptions}` with the
-   * session's options after the change. v3 does not reject unknown values: an
-   * unknown mode is ignored and an unknown model id is stored verbatim, so the
-   * caller must verify the returned options.
-   */
-  async setConfigOption(sessionId: string, configId: string, value: string): Promise<AcpConfigOption[]> {
-    const result = await this.#request<{ configOptions?: AcpConfigOption[] } | null>(
-      'session/set_config_option',
-      { sessionId, configId, value },
-      'session/set_config_option',
-      this.#startupMs,
-    );
-    return Array.isArray(result?.configOptions) ? result.configOptions : [];
-  }
-
-  setModel(sessionId: string, modelId: string): Promise<unknown> {
-    return this.#request<unknown>(
-      'session/set_model',
-      { sessionId, modelId },
-      'session/set_model',
-      this.#startupMs,
-    );
-  }
-
-  /**
-   * No deadline: the driver's wall/idle budgets own prompt duration. A prompt
-   * that never returns is a driver timeout, not a transport one.
-   */
-  prompt(sessionId: string, text: string): Promise<AcpPromptResult> {
-    return this.#request<AcpPromptResult>(
-      'session/prompt',
-      { sessionId, prompt: [{ type: 'text', text }] },
-      'session/prompt',
-      null,
-    );
-  }
-
-  /** Cancellation is a notification, not a request — there is no response. */
-  cancel(sessionId: string): void {
-    this.#write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
   }
 
   // -------------------------------------------------------------------------
@@ -809,7 +263,7 @@ export class KiroAcpClient {
         }
       }
     };
-    const unwatch = this.#watchNotifications(watch);
+    const unwatch = this.observe(watch);
     const t0 = Date.now();
     const resume = opts.resume !== undefined && opts.resume !== '' ? opts.resume : undefined;
     const sessionPhase: KiroAcpPhase = resume !== undefined ? 'session/load' : 'session/new';
@@ -838,7 +292,7 @@ export class KiroAcpClient {
         session = await this.newSession({ cwd: opts.cwd, mcpServers: opts.mcpServers });
         newSessionMs = Date.now() - newStart;
       }
-      if (this.#exited) {
+      if (this.exited) {
         // Safety net (#117): a session the child cannot keep alive must fail
         // HERE, naming the session phase, not later as a prompt to a dead child.
         throw new KiroAcpError(
@@ -916,7 +370,7 @@ export class KiroAcpClient {
         currentEffort: null,
         mcpNotices,
         resumed: resume !== undefined,
-        replayedUpdates: this.#replayed,
+        replayedUpdates: this.replayedCount,
         durationsMs: {
           initialize: initializeMs,
           newSession: newSessionMs,
@@ -981,13 +435,13 @@ export class KiroAcpClient {
           options = p.options;
           return;
         }
-        if (Date.now() >= deadline || this.#exited) return;
+        if (Date.now() >= deadline || this.exited) return;
         await new Promise((r) => setTimeout(r, 25));
       }
     };
     const seqNow = (): number => ctx.pushed()?.seq ?? 0;
-    const catalogWaitMs = Math.min(this.#startupMs, 15_000);
-    const effortWaitMs = Math.min(this.#startupMs, 2_000);
+    const catalogWaitMs = Math.min(this.startupMs, 15_000);
+    const effortWaitMs = Math.min(this.startupMs, 2_000);
     let setConfigMs = 0;
     let setModelMs = 0;
 
@@ -1107,7 +561,7 @@ export class KiroAcpClient {
       currentEffort: current('effortLevel'),
       mcpNotices: ctx.mcpNotices,
       resumed: ctx.resumed,
-      replayedUpdates: this.#replayed,
+      replayedUpdates: this.replayedCount,
       durationsMs: {
         initialize: ctx.initializeMs,
         newSession: ctx.newSessionMs,
@@ -1116,23 +570,6 @@ export class KiroAcpClient {
         setConfig: setConfigMs,
         total: Date.now() - ctx.t0,
       },
-    };
-  }
-
-  /**
-   * Tee the notification stream without consuming it: the EventQueue has a
-   * single consumer (the driver), so the handshake observes via a side channel
-   * installed around `push`.
-   */
-  #watchNotifications(fn: (n: AcpNotification) => void): () => void {
-    const queue = this.notifications as unknown as { push(...events: AcpNotification[]): void };
-    const original = queue.push.bind(queue);
-    queue.push = (...events: AcpNotification[]): void => {
-      for (const e of events) fn(e);
-      original(...events);
-    };
-    return () => {
-      queue.push = original as typeof queue.push;
     };
   }
 }
