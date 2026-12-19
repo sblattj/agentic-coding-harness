@@ -139,6 +139,9 @@ Checked against the installed gemini-cli 0.56.0 (`gemini --help`, one recorded s
 - **Tokens**: no cached-input or thought split (both `null`; headless `stats.models` has them),
   no `durationMs`. Whether `_meta.quota` counts one turn or the session so far is unverified (the
   recording has one turn).
+- **Cost**: the run's usage prices as model `unknown` (cost not computed). `houseEventToCore`
+  (`src/adapters/shared.ts`) passes no model to `toCoreTokenRecord`, so `extra.model` never
+  reaches the pricer. This is in the shared base and affects every `launchAcp` host.
 - **Sandbox**: `sandbox.allowedTools`, `disallowedTools` and `mcpConfig` have no ACP equivalent;
   `validateProfile` refuses them on this lane rather than dropping them.
 - **No model-call boundaries** (`model_call_start/end`, which the headless lane derives) and no
