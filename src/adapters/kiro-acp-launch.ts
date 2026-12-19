@@ -202,6 +202,13 @@ export async function launchKiroAcp(
       emitNormalized(n);
     }
   })();
+  // Resolves once the pump has handled everything queued so far. The pump
+  // takes buffered items through microtasks only, so after one macrotask turn
+  // an empty queue means every queued update went through the normalizer.
+  const settlePump = async (): Promise<void> => {
+    do await new Promise<void>((r) => setImmediate(r));
+    while (client.notifications.size > 0);
+  };
 
   void (async () => {
     let exitCode = 1;
@@ -252,6 +259,11 @@ export async function launchKiroAcp(
       }
 
       const result = await client.prompt(sessionId, spec.prompt);
+      // The client queues every update the agent sent before this response,
+      // but the response resolves first. Let the pump take them all before
+      // the prompt result flushes the text segment, or a slow host splits one
+      // message ("Let me " + "look.") around it (#340).
+      await settlePump();
       emitNormalized({ kind: 'promptResult', result });
       const stop = typeof result.stopReason === 'string' ? result.stopReason : '';
       exitCode = stop === '' || NON_ERROR_STOP_REASONS.has(stop) ? 0 : 1;
