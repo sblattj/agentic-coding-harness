@@ -8,7 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { McpServer } from "./contract.ts";
-import { EFFORT_INPUT_SCHEMA, GEMINI_INPUT_SCHEMA, KIRO_IDE_INPUT_SCHEMA, KIRO_INPUT_SCHEMA, RunArgsSchema, SANDBOX_INPUT_SCHEMA, sandboxResultParts } from "./tools-run.ts";
+import { COPILOT_INPUT_SCHEMA, EFFORT_INPUT_SCHEMA, GEMINI_INPUT_SCHEMA, KIRO_IDE_INPUT_SCHEMA, KIRO_INPUT_SCHEMA, RunArgsSchema, SANDBOX_INPUT_SCHEMA, sandboxResultParts } from "./tools-run.ts";
 import type { RunSpec as CoreRunSpec } from "../core/types.ts";
 import { createDriver, defaultAdapters } from "../core/driver.ts";
 import { configuredCapturePolicy } from "../cli/config.ts";
@@ -82,6 +82,7 @@ export function toSpec(a: RunArgs, runId: string, extraArgsOverride?: string[]):
       : {}),
     ...(extraArgs !== undefined ? { extraArgs } : {}),
     ...(a.kiro !== undefined ? { kiro: a.kiro } : {}),
+    ...(a.copilot !== undefined ? { copilot: a.copilot } : {}),
     ...(a.kiroIde !== undefined ? { kiroIde: a.kiroIde } : {}),
     ...(a.gemini !== undefined ? { gemini: a.gemini } : {}),
     ...(a.sandbox !== undefined ? { sandbox: a.sandbox } : {}),
@@ -139,6 +140,7 @@ export function registerJobTools(
         idleMs: { type: "number", description: "Abort the run if no agent events arrive for this many milliseconds" },
         extraArgs: { type: "array", items: { type: "string" }, description: "Extra CLI args appended verbatim" },
         kiro: KIRO_INPUT_SCHEMA,
+        copilot: COPILOT_INPUT_SCHEMA,
         kiroIde: KIRO_IDE_INPUT_SCHEMA,
         gemini: GEMINI_INPUT_SCHEMA,
         sandbox: SANDBOX_INPUT_SCHEMA,

@@ -764,6 +764,22 @@ export interface OpencodeConfig {
 }
 
 export const OpencodeConfigSchema = z
+
+  .object({
+    transport: z.enum(["headless", "acp"]).optional(),
+  })
+  .strict();
+
+/**
+ * GitHub Copilot CLI run configuration (RunSpec.copilot, #329). See docs/ACP.md
+ * "Copilot over ACP" for what each transport gives.
+ */
+export interface CopilotConfig {
+  /** Transport: 'headless' (`copilot --prompt --output-format json`) or 'acp' (`copilot --acp`). Default 'headless'. */
+  transport?: "headless" | "acp";
+}
+
+export const CopilotConfigSchema = z
   .object({
     transport: z.enum(["headless", "acp"]).optional(),
   })
@@ -1217,6 +1233,8 @@ export interface RunSpec {
   kiroIde?: KiroIdeConfig;
   /** Gemini configuration (ignored by other adapters): transport lane choice (#329). */
   gemini?: GeminiConfig;
+  /** Copilot CLI configuration (ignored by other adapters). */
+  copilot?: CopilotConfig;
   /**
    * Typed sandbox/permission policy translated per adapter (issue #8). See
    * SandboxPolicy for the field-by-field adapter mapping; scrubEnv applies
@@ -1295,6 +1313,7 @@ export const RunSpecSchema = z
     opencode: OpencodeConfigSchema.optional(),
     kiroIde: KiroIdeConfigSchema.optional(),
     gemini: GeminiConfigSchema.optional(),
+    copilot: CopilotConfigSchema.optional(),
     attachments: z.array(z.string()).optional(),
     attachmentsMaxBytes: z.number().int().positive().optional(),
     sandbox: SandboxPolicySchema.optional(),

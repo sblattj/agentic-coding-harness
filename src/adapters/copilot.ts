@@ -22,6 +22,7 @@ import {
   type SpawnFn,
 } from './shared.ts';
 import { homeDir } from '../core/home.ts';
+import { launchCopilotAcp } from './copilot-acp.ts';
 
 /**
  * GitHub Copilot CLI (`copilot`, npm `@github/copilot`). Headless runs use
@@ -39,8 +40,9 @@ export const COPILOT_CAPABILITIES: AdapterCapabilities = {
   headless: true,
   streaming: true,
   resume: true,
-  // `copilot --acp` exists, but this adapter drives the JSON output mode.
-  acp: false,
+  // Opt-in: RunSpec.copilot.transport 'acp' runs `copilot --acp` through the
+  // generic ACP client (./copilot-acp.ts); headless JSON mode stays the default.
+  acp: true,
   tmuxFallback: false,
 };
 
@@ -227,7 +229,7 @@ export function inlineNanoAiu(evt: unknown): number | null {
 }
 
 /** How a run's AIU figure was obtained. */
-export type CopilotUsageSource = 'events.jsonl' | 'usage-output-file' | 'stdout-inline';
+export type CopilotUsageSource = 'events.jsonl' | 'usage-output-file' | 'stdout-inline' | 'acp-checkpoint';
 
 /** House usage event plus the model that produced it (patched onto the core record). */
 type CopilotUsageEvent = Extract<CanonicalEvent, { type: 'usage' }> & { model?: string };
@@ -747,6 +749,14 @@ export class CopilotAdapter implements AgentAdapter, CoreAgentAdapter {
 
   /** Driver contract (src/core/driver.ts): launch one run for a RunSpec. */
   async launch(spec: CoreRunSpec): Promise<CoreAgentHandle> {
+    if (spec.copilot?.transport === 'acp') {
+      return launchCopilotAcp(spec, {
+        command: this.#command,
+        ...(this.#spawnFn !== undefined ? { spawnFn: this.#spawnFn } : {}),
+        extraArgs: this.#extraArgs,
+        ...(this.#env !== undefined ? { env: this.#env } : {}),
+      });
+    }
     const { handle } = this.#start(
       spec.prompt,
       {

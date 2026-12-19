@@ -8,6 +8,7 @@ import {
   AGENTS,
   EFFORT_LEVELS,
   KiroConfigSchema,
+  CopilotConfigSchema,
   KiroIdeConfigSchema,
   GeminiConfigSchema,
   type AdapterCapabilities,
@@ -55,6 +56,7 @@ export const RunArgsSchema = z.object({
   idleMs: z.number().positive().optional(),
   extraArgs: z.array(z.string()).optional(),
   kiro: KiroConfigSchema.optional(),
+  copilot: CopilotConfigSchema.optional(),
   kiroIde: KiroIdeConfigSchema.optional(),
   /** #329: gemini transport lane choice (headless default). */
   gemini: GeminiConfigSchema.optional(),
@@ -126,6 +128,21 @@ export const GEMINI_INPUT_SCHEMA = {
     trustWorkspace: {
       type: "boolean",
       description: "Pass --skip-trust so gemini trusts the workspace for this run (default off; needed for yolo in an untrusted folder)",
+    },
+  },
+} as const;
+
+/** JSON Schema for the `copilot` tool param, shared by harness_run and
+ *  harness_run_async. */
+export const COPILOT_INPUT_SCHEMA = {
+  type: "object",
+  description: "Copilot-specific run configuration (ignored by other agents)",
+  additionalProperties: false,
+  properties: {
+    transport: {
+      type: "string",
+      enum: ["headless", "acp"],
+      description: "Transport: headless JSON output mode (default) or `copilot --acp` over the ACP JSON-RPC protocol",
     },
   },
 } as const;
@@ -255,6 +272,7 @@ export function toRunSpec(
       : {}),
     ...(a.extraArgs !== undefined ? { extraArgs: extraArgsAllowed } : {}),
     ...(a.kiro !== undefined ? { kiro: a.kiro } : {}),
+    ...(a.copilot !== undefined ? { copilot: a.copilot } : {}),
     ...(a.kiroIde !== undefined ? { kiroIde: a.kiroIde } : {}),
     ...(a.gemini !== undefined ? { gemini: a.gemini } : {}),
     ...(a.sandbox !== undefined ? { sandbox: a.sandbox } : {}),
@@ -298,6 +316,7 @@ export function registerRunTools(
         idleMs: { type: "number", description: "Abort the run if no agent events arrive for this many milliseconds" },
         extraArgs: { type: "array", items: { type: "string" }, description: "Extra CLI args appended verbatim" },
         kiro: KIRO_INPUT_SCHEMA,
+        copilot: COPILOT_INPUT_SCHEMA,
         kiroIde: KIRO_IDE_INPUT_SCHEMA,
         gemini: GEMINI_INPUT_SCHEMA,
         sandbox: SANDBOX_INPUT_SCHEMA,

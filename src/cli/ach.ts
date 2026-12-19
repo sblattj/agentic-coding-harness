@@ -25,6 +25,8 @@ import {
   isKnownAgent,
   KiroConfigSchema,
   OpencodeConfigSchema,
+  CopilotConfigSchema,
+  type CopilotConfig,
   KiroIdeConfigSchema,
   type AcpMcpServer,
   type AgentEvent,
@@ -334,6 +336,8 @@ usage:
                          [--kiro-mcp-server '<json>']...
               gemini only: [--gemini-transport headless|acp] (default headless; acp runs gemini --acp)
                            [--gemini-trust-workspace] (pass --skip-trust; needed for yolo in an untrusted folder)
+              copilot only: [--copilot-transport headless|acp] (default headless; acp runs
+                            copilot --acp through the generic ACP client, docs/ACP.md)
               kiro-ide only: drives the Kiro IDE desktop app over CDP (no CLI, no token counts)
                          [--kiro-ide-cdp HOST:PORT] [--kiro-ide-port N] [--kiro-ide-bin PATH]
                          [--kiro-ide-user-data-dir DIR] [--kiro-ide-no-new-session]
@@ -895,6 +899,16 @@ export function opencodeConfigFromFlags(v: { "opencode-transport"?: string }): O
   return parsed.data;
 }
 
+/** `--copilot-*` flags → CopilotConfig (undefined when no flag was given). */
+export function copilotConfigFromFlags(v: { "copilot-transport"?: string }): CopilotConfig | undefined {
+  if (v["copilot-transport"] === undefined) return undefined;
+  const parsed = CopilotConfigSchema.safeParse({ transport: v["copilot-transport"] });
+  if (!parsed.success) {
+    throw new HarnessError(`invalid --copilot-transport '${v["copilot-transport"]}': expected headless|acp`, "USAGE");
+  }
+  return parsed.data;
+}
+
 /** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
 
 export function kiroIdeConfigFromFlags(v: {
@@ -939,6 +953,7 @@ type RunSpecFlagValues = Parameters<typeof alertFlagsToBudget>[0] &
   Parameters<typeof sandboxFromFlags>[0] &
   Parameters<typeof kiroConfigFromFlags>[0] &
   Parameters<typeof opencodeConfigFromFlags>[0] &
+  Parameters<typeof copilotConfigFromFlags>[0] &
   Parameters<typeof kiroIdeConfigFromFlags>[0] &
   Parameters<typeof geminiConfigFromFlags>[0] & {
     model?: string;
@@ -1003,6 +1018,7 @@ function runSpecFromFlags(
     ...(agent === "opencode" ? { opencode: opencodeConfigFromFlags(values) } : {}),
     ...(agent === "kiro-ide" ? { kiroIde: kiroIdeConfigFromFlags(values) } : {}),
     ...(agent === "gemini" && geminiConfigFromFlags(values) !== undefined ? { gemini: geminiConfigFromFlags(values) } : {}),
+    ...(agent === "copilot" ? { copilot: copilotConfigFromFlags(values) } : {}),
     ...(variant !== undefined ? { variant } : {}),
   };
   return { spec, budget, sandbox };
@@ -1061,6 +1077,8 @@ async function cmdRun(rest: string[]): Promise<number> {
       "evidence-dir": { type: "string" },
       // opencode-only (src/core/types.ts OpencodeConfig, #329): headless|acp.
       "opencode-transport": { type: "string" },
+      // Copilot-only (src/core/types.ts CopilotConfig): headless|acp lane.
+      "copilot-transport": { type: "string" },
       // Kiro-only typed config (src/core/types.ts KiroConfig). Ignored for
       // other agents; the driver's RunSpecSchema validates the shape.
       // Gemini-only (#329): headless (default) or acp.
