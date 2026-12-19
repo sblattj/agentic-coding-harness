@@ -191,6 +191,11 @@ export class EventQueue<T = CanonicalEvent> implements AsyncIterable<T> {
     wake?.();
   }
 
+  /** Events pushed and not yet taken by a consumer. */
+  get size(): number {
+    return this.#state.buffered.length;
+  }
+
   /** Stop accepting events; consumers may still drain what was buffered. */
   close(): void {
     const s = this.#state;

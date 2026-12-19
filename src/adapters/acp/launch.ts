@@ -113,6 +113,13 @@ export async function launchAcp(spec: RunSpec, opts: LaunchAcpOptions): Promise<
   const pump = (async () => {
     for await (const n of client.notifications) emit(normalizer.push(n));
   })();
+  // Resolves once the pump has handled everything queued so far. The pump
+  // takes buffered items through microtasks only, so after one macrotask turn
+  // an empty queue means every queued update went through the normalizer.
+  const settlePump = async (): Promise<void> => {
+    do await new Promise<void>((r) => setImmediate(r));
+    while (client.notifications.size > 0);
+  };
 
   void (async () => {
     let exitCode = 1;
@@ -148,6 +155,11 @@ export async function launchAcp(spec: RunSpec, opts: LaunchAcpOptions): Promise<
       if (aborted) return;
 
       const result = await client.prompt(sessionId, spec.prompt);
+      // The client queues every update the agent sent before this response,
+      // but the response resolves first. Let the pump take them all before
+      // the prompt result drains the text buffer, or a slow host splits one
+      // message ("Let me " + "look.") around it.
+      await settlePump();
       emit(normalizer.promptResult(result));
       const stop = typeof result.stopReason === 'string' ? result.stopReason : '';
       exitCode = stop === '' || NON_ERROR_STOP_REASONS.has(stop) ? 0 : 1;
