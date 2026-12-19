@@ -30,6 +30,7 @@ export const SCENARIOS = [
   'mcp-fail',
   'crash-mid-prompt',
   'slow-prompt',
+  'burst-prompt',
   'ignore-sigterm',
   'fs-request',
   'load-not-found',
@@ -356,6 +357,22 @@ async function handle(req: Json): Promise<void> {
           stopReason: 'end_turn',
           _probe: { read: readAnswer.error, terminal: termAnswer.error },
         });
+        return;
+      }
+      if (scenario === 'burst-prompt') {
+        // A slow host reads the agent's last updates and its session/prompt
+        // response in ONE stdout chunk, so the client resolves the prompt in
+        // the same tick it queues them (#340).
+        const chunk = (text: string): Json => ({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+          },
+        });
+        const lines = [chunk('Let me '), chunk('look.'), { jsonrpc: '2.0', result: { stopReason: 'end_turn' }, id }];
+        process.stdout.write(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
         return;
       }
       if (scenario === 'slow-prompt') {

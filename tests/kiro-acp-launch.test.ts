@@ -150,6 +150,24 @@ describe('launchKiroAcp — happy path', () => {
     assert.match(evidence.configHash, /^[0-9a-f]{64}$/);
   });
 
+  it('keeps the last message whole when its updates and the prompt response land in one chunk (#340)', async () => {
+    // Run several times: before the fix the split depended on tick order.
+    for (let i = 0; i < 5; i++) {
+      const { events, status } = await run('burst-prompt');
+      assert.equal(status, 'success');
+      assert.deepEqual(errors(events), []);
+      const texts = events
+        .filter((e) => e.type === 'message')
+        .map((e) => (e as { content?: string }).content);
+      assert.deepEqual(texts, ['Let me look.'], `run ${i}: the message was split`);
+      // The message goes out before the prompt result's runFinished step.
+      const msgAt = events.findIndex((e) => e.type === 'message');
+      const finishAt = events.findIndex((e) => JSON.stringify(e).includes('runFinished'));
+      assert.ok(finishAt >= 0, 'expected a runFinished step');
+      assert.ok(msgAt < finishAt, `run ${i}: message at ${msgAt} came after runFinished at ${finishAt}`);
+    }
+  });
+
   it('appends spec.extraArgs verbatim after the built flags', async () => {
     const { h, status } = await run('ok', {
       kiro: { transport: 'acp', tools: 'none' },
