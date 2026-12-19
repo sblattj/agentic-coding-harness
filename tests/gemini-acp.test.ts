@@ -248,13 +248,18 @@ describe('gemini on ACP against the REAL gemini-cli 0.56.0 recording', () => {
     assert.equal(typeof make, 'function');
     const n = make!();
     n.session('s1');
-    n.push({
+    const pushed = n.push({
       method: 'session/update',
-      params: { sessionId: 's1', update: { sessionUpdate: 'token_usage', inputTokens: 10, outputTokens: 2 } },
+      params: {
+        sessionId: 's1',
+        update: { sessionUpdate: 'token_usage', model: 'm', usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } },
+      },
     });
     const out = n.promptResult(recordedPrompt);
-    const all = [...out, ...n.flush()].filter((e: { type: string }) => e.type === 'usage');
-    assert.equal(all.length, 0);
+    const usage = [...pushed, ...out, ...n.flush()].filter((e: { type: string }) => e.type === 'usage');
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0].tokens.inputTokens, 10);
+    assert.notEqual(usage[0].tokens.extra?.usageSource, '_meta.quota');
   });
 
   it('-m model rides on argv (gemini selects its model there); spec.extraArgs are appended', async () => {

@@ -30,6 +30,7 @@ import {
   type EffortLevel,
   type KiroConfig,
   type KiroIdeConfig,
+  type GeminiConfig,
   type RunResult,
   type RunSpec,
   type RunProfileInfo,
@@ -327,6 +328,7 @@ usage:
                          [--kiro-effort E] (same argv as --effort E) [--kiro-tools all|none|a,b] [--kiro-require-mcp-startup]
                          [--kiro-startup-ms MS] [--kiro-require-model-ack]
                          [--kiro-mcp-server '<json>']...
+              gemini only: [--gemini-transport headless|acp] (default headless; acp runs gemini --acp)
               kiro-ide only: drives the Kiro IDE desktop app over CDP (no CLI, no token counts)
                          [--kiro-ide-cdp HOST:PORT] [--kiro-ide-port N] [--kiro-ide-bin PATH]
                          [--kiro-ide-user-data-dir DIR] [--kiro-ide-no-new-session]
@@ -867,6 +869,14 @@ function kiroConfigFromFlags(v: {
 }
 
 /** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
+/** `--gemini-*` flags -> GeminiConfig (#329); undefined when no flag was given,
+ *  so headless stays the default and nothing is implied. */
+export function geminiConfigFromFlags(v: { "gemini-transport"?: string }): GeminiConfig | undefined {
+  const cfg: Record<string, unknown> = {};
+  if (v["gemini-transport"] !== undefined) cfg.transport = v["gemini-transport"];
+  return Object.keys(cfg).length > 0 ? (cfg as GeminiConfig) : undefined;
+}
+
 export function kiroIdeConfigFromFlags(v: {
   "kiro-ide-cdp"?: string;
   "kiro-ide-port"?: string;
@@ -908,7 +918,8 @@ function parseRunPr(raw: string): number | "auto" {
 type RunSpecFlagValues = Parameters<typeof alertFlagsToBudget>[0] &
   Parameters<typeof sandboxFromFlags>[0] &
   Parameters<typeof kiroConfigFromFlags>[0] &
-  Parameters<typeof kiroIdeConfigFromFlags>[0] & {
+  Parameters<typeof kiroIdeConfigFromFlags>[0] &
+  Parameters<typeof geminiConfigFromFlags>[0] & {
     model?: string;
     effort?: string;
     resume?: string;
@@ -969,6 +980,7 @@ function runSpecFromFlags(
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(agent === "kiro" ? { kiro: kiroConfigFromFlags(values) } : {}),
     ...(agent === "kiro-ide" ? { kiroIde: kiroIdeConfigFromFlags(values) } : {}),
+    ...(agent === "gemini" && geminiConfigFromFlags(values) !== undefined ? { gemini: geminiConfigFromFlags(values) } : {}),
     ...(variant !== undefined ? { variant } : {}),
   };
   return { spec, budget, sandbox };
@@ -1027,6 +1039,8 @@ async function cmdRun(rest: string[]): Promise<number> {
       "evidence-dir": { type: "string" },
       // Kiro-only typed config (src/core/types.ts KiroConfig). Ignored for
       // other agents; the driver's RunSpecSchema validates the shape.
+      // Gemini-only (#329): headless (default) or acp.
+      "gemini-transport": { type: "string" },
       "kiro-transport": { type: "string" },
       "kiro-agent": { type: "string" },
       "kiro-engine": { type: "string" },

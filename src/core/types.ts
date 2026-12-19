@@ -723,6 +723,29 @@ export const KiroConfigSchema = z
   })
   .strict();
 
+/**
+ * Gemini-specific run configuration (RunSpec.gemini, #329). The transport is
+ * a per-host lane choice: 'headless' (`gemini -p ... --output-format
+ * stream-json`, the default) or 'acp' (`gemini --acp` over the generic ACP
+ * client, src/adapters/acp/). See docs/ACP.md, Gemini.
+ */
+export interface GeminiConfig {
+  /** Transport: 'headless' (default) or 'acp'. */
+  transport?: "headless" | "acp";
+  /** ACP only: MCP servers forwarded to session/new. */
+  mcpServers?: AcpMcpServer[];
+  /** ACP only: per-phase startup budget in ms. Default 60_000. */
+  startupMs?: number;
+}
+
+export const GeminiConfigSchema = z
+  .object({
+    transport: z.enum(["headless", "acp"]).optional(),
+    mcpServers: z.array(AcpMcpServerSchema).optional(),
+    startupMs: finitePositive("gemini.startupMs").optional(),
+  })
+  .strict();
+
 /** Kiro IDE (desktop app over CDP) run configuration (RunSpec.kiroIde, issue #110). */
 export interface KiroIdeConfig {
   /** Attach to an already-running IDE at host:port instead of launching one. */
@@ -1167,6 +1190,8 @@ export interface RunSpec {
   kiro?: KiroConfig;
   /** Kiro IDE (CDP) configuration (ignored by other adapters). */
   kiroIde?: KiroIdeConfig;
+  /** Gemini configuration (ignored by other adapters): transport lane choice (#329). */
+  gemini?: GeminiConfig;
   /**
    * Typed sandbox/permission policy translated per adapter (issue #8). See
    * SandboxPolicy for the field-by-field adapter mapping; scrubEnv applies
@@ -1243,6 +1268,7 @@ export const RunSpecSchema = z
     effort: z.enum(EFFORT_LEVELS, { error: `effort must be one of ${EFFORT_LEVELS.join("|")}` }).optional(),
     kiro: KiroConfigSchema.optional(),
     kiroIde: KiroIdeConfigSchema.optional(),
+    gemini: GeminiConfigSchema.optional(),
     attachments: z.array(z.string()).optional(),
     attachmentsMaxBytes: z.number().int().positive().optional(),
     sandbox: SandboxPolicySchema.optional(),

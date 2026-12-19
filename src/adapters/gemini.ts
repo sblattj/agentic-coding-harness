@@ -10,6 +10,15 @@ import type {
 } from '../core/types.js';
 import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, mcpConfigToken, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
 import type { SandboxPolicy } from '../core/types.js';
+import type { GeminiConfig } from '../core/types.js';
+import {
+  acpTokensToRecord,
+  createAcpNormalizer,
+  launchAcp,
+  type AcpMcpServer,
+  type AcpNormalizer,
+  type AcpPromptResult,
+} from './acp/index.ts';
 
 export const GEMINI_CAPABILITIES: AdapterCapabilities = {
   headless: true,
@@ -352,7 +361,134 @@ export interface GeminiAdapterOptions {
   /** Injectable spawn factory for tests. */
   spawnFn?: SpawnFn;
   extraArgs?: string[];
+  /**
+   * Default transport for `launch()` when the RunSpec names none (#329):
+   * 'headless' (the default) or 'acp'. `RunSpec.gemini.transport` wins.
+   */
+  transport?: NonNullable<GeminiConfig['transport']>;
 }
+
+// ---------------------------------------------------------------------------
+// ACP lane (#329): `gemini --acp` over the generic client (./acp/)
+// ---------------------------------------------------------------------------
+
+/** The ACP flag of gemini-cli 0.56.0 (`--experimental-acp` is its deprecated alias). */
+export const GEMINI_ACP_FLAG = '--acp';
+
+/**
+ * SandboxPolicy.permissionMode -> gemini ACP mode id (`session/set_mode`).
+ * Same policy as the headless lane's `--approval-mode` (unset -> yolo,
+ * ask -> default, dontAsk -> yolo), spelled with the ids gemini 0.56.0
+ * advertises on session/new: default, autoEdit, yolo, plan. An unknown value
+ * is passed through so the agent, not this table, rejects it.
+ */
+export function geminiAcpMode(permissionMode: string | undefined): string {
+  switch (permissionMode) {
+    case undefined:
+    case 'dontAsk':
+    case 'yolo':
+      return 'yolo';
+    case 'ask':
+    case 'default':
+      return 'default';
+    case 'auto_edit':
+    case 'autoEdit':
+      return 'autoEdit';
+    default:
+      return permissionMode;
+  }
+}
+
+const quotaNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** One `model_usage` entry of gemini's `_meta.quota`. */
+export interface GeminiAcpModelUsage {
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+/**
+ * Gemini's token report over ACP: gemini-cli 0.56.0 sends no `token_usage`
+ * update (even with `session.tokenUsage` advertised) and no `usage` on the
+ * prompt result; it puts `_meta.quota.token_count {input_tokens,
+ * output_tokens}` plus `model_usage[]` on the `session/prompt` result. No
+ * cached or thought split is reported, so those stay null.
+ */
+export function geminiQuotaUsage(result: unknown): {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  perModel: GeminiAcpModelUsage[];
+} | null {
+  if (!isRecord(result) || !isRecord(result._meta) || !isRecord(result._meta.quota)) return null;
+  const quota = result._meta.quota;
+  const count = isRecord(quota.token_count) ? quota.token_count : {};
+  const perModel: GeminiAcpModelUsage[] = [];
+  if (Array.isArray(quota.model_usage)) {
+    for (const m of quota.model_usage) {
+      if (!isRecord(m) || typeof m.model !== 'string') continue;
+      const c = isRecord(m.token_count) ? m.token_count : {};
+      perModel.push({ model: m.model, inputTokens: quotaNum(c.input_tokens), outputTokens: quotaNum(c.output_tokens) });
+    }
+  }
+  const inputTokens = quotaNum(count.input_tokens);
+  const outputTokens = quotaNum(count.output_tokens);
+  if (inputTokens === null && outputTokens === null && perModel.length === 0) return null;
+  return { inputTokens, outputTokens, perModel };
+}
+
+/**
+ * The generic ACP normalizer plus gemini's `_meta.quota` token tap. A turn
+ * that already produced usage (a `token_usage` update or a prompt-result
+ * `usage`) ignores the quota, so nothing is counted twice.
+ */
+export function createGeminiAcpNormalizer(): AcpNormalizer {
+  const base = createAcpNormalizer();
+  let turnUsage = 0;
+  return {
+    push(n) {
+      const out = base.push(n);
+      turnUsage += out.filter((e) => e.type === 'usage').length;
+      return out;
+    },
+    session: (id) => base.session(id),
+    promptResult(res: AcpPromptResult) {
+      const out = base.promptResult(res);
+      const seen = turnUsage + out.filter((e) => e.type === 'usage').length;
+      turnUsage = 0;
+      if (seen > 0) return out;
+      const quota = geminiQuotaUsage(res);
+      if (quota === null) return out;
+      const model = quota.perModel.length === 1 ? quota.perModel[0]!.model : null;
+      const tokens = acpTokensToRecord(
+        {
+          inputTokens: quota.inputTokens,
+          outputTokens: quota.outputTokens,
+          totalTokens:
+            quota.inputTokens !== null && quota.outputTokens !== null ? quota.inputTokens + quota.outputTokens : null,
+          thoughtTokens: null,
+          cachedReadTokens: null,
+          cachedWriteTokens: null,
+        },
+        { model },
+      );
+      tokens.extra.usageSource = '_meta.quota';
+      tokens.extra.perModel = quota.perModel;
+      // Usage before the turn's closing promptResult step, as the generic normalizer orders it.
+      const at = out.findIndex((e) => e.type === 'step');
+      const usage = { type: 'usage' as const, tokens };
+      if (at === -1) out.push(usage);
+      else out.splice(at, 0, usage);
+      return out;
+    },
+    flush: () => base.flush(),
+    state: () => base.state(),
+  };
+}
+
+/** SandboxPolicy fields the headless lane maps to argv and the ACP lane cannot honour. */
+const ACP_UNSUPPORTED_SANDBOX = ['allowedTools', 'disallowedTools', 'mcpConfig'] as const;
 
 /**
  * SandboxPolicy → gemini CLI flags (issue #8): allowedTools →
@@ -390,10 +526,18 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
   #extraArgs: string[];
   #current: RunHandle | null = null;
 
+  #transport: NonNullable<GeminiConfig['transport']>;
+
   constructor(options: GeminiAdapterOptions = {}) {
     this.#command = options.command ?? 'gemini';
     this.#spawnFn = options.spawnFn;
     this.#extraArgs = options.extraArgs ?? [];
+    this.#transport = options.transport ?? 'headless';
+  }
+
+  /** The lane `launch(spec)` takes: RunSpec.gemini.transport, else the adapter default (headless). */
+  transportFor(spec: Pick<CoreRunSpec, 'gemini'>): NonNullable<GeminiConfig['transport']> {
+    return spec.gemini?.transport ?? this.#transport;
   }
 
   spawn(prompt: string, opts: RunOptions = {}): RunHandle {
@@ -444,10 +588,25 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
    * surface (`-m <model>`, `-r <sessionId>`) must be sane CLI tokens.
    */
   validateProfile(spec: CoreRunSpec): AdapterProfileCheck {
-    return validateCliSessionProfile(spec);
+    const check = validateCliSessionProfile(spec);
+    if (this.transportFor(spec) !== 'acp') return check;
+    // The ACP lane has no argv for these: refuse rather than drop them silently.
+    for (const field of ACP_UNSUPPORTED_SANDBOX) {
+      if (spec.sandbox?.[field] === undefined) continue;
+      check.errors.push({
+        field: `sandbox.${field}`,
+        message:
+          field === 'mcpConfig'
+            ? 'not supported on gemini.transport acp: pass MCP servers as gemini.mcpServers (session/new)'
+            : 'not supported on gemini.transport acp (headless --allowed-tools/--blocked-tools only)',
+      });
+    }
+    check.ok = check.errors.length === 0;
+    return check;
   }
 
   async launch(spec: CoreRunSpec): Promise<CoreAgentHandle> {
+    if (this.transportFor(spec) === 'acp') return this.#launchAcp(spec);
     const modelArgs = spec.model !== undefined ? ['-m', spec.model] : [];
     const jsonlSpec: JsonlRunSpec = {
       command: this.#command,
@@ -488,6 +647,25 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
       exit: handle.wait(),
       abort: () => handle.abort(),
       fallbackSessionId: spec.resume,
+    });
+  }
+
+  /**
+   * ACP lane (#329): `gemini --acp [-m model] [adapter extraArgs]` (spec.extraArgs
+   * appended by launchAcp), approval through `session/set_mode`, resume through
+   * `session/load` (gemini advertises loadSession, not session/resume), tokens
+   * from the prompt result's `_meta.quota`.
+   */
+  #launchAcp(spec: CoreRunSpec): Promise<CoreAgentHandle> {
+    return launchAcp(spec, {
+      agent: 'gemini',
+      command: this.#command,
+      args: [GEMINI_ACP_FLAG, ...(spec.model !== undefined ? ['-m', spec.model] : []), ...this.#extraArgs],
+      ...(this.#spawnFn !== undefined ? { spawnFn: this.#spawnFn } : {}),
+      ...(spec.gemini?.startupMs !== undefined ? { startupMs: spec.gemini.startupMs } : {}),
+      ...(spec.gemini?.mcpServers !== undefined ? { mcpServers: spec.gemini.mcpServers as unknown as AcpMcpServer[] } : {}),
+      mode: geminiAcpMode(spec.sandbox?.permissionMode),
+      normalizer: createGeminiAcpNormalizer(),
     });
   }
 

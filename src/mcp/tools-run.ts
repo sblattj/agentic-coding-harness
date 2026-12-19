@@ -9,6 +9,7 @@ import {
   EFFORT_LEVELS,
   KiroConfigSchema,
   KiroIdeConfigSchema,
+  GeminiConfigSchema,
   type AdapterCapabilities,
   type RunSpec as CoreRunSpec,
 } from "../core/types.ts";
@@ -55,6 +56,8 @@ export const RunArgsSchema = z.object({
   extraArgs: z.array(z.string()).optional(),
   kiro: KiroConfigSchema.optional(),
   kiroIde: KiroIdeConfigSchema.optional(),
+  /** #329: gemini transport lane choice (headless default). */
+  gemini: GeminiConfigSchema.optional(),
   /** #106: run in a hermetic temp copy of cwd (src/core/hermetic.ts). */
   hermetic: z.boolean().optional(),
   /** #13: typed sandbox policy, the same four fields as the `ach run` flags. */
@@ -104,6 +107,22 @@ export const KIRO_IDE_INPUT_SCHEMA = {
     bin: { type: "string", description: "Kiro IDE executable (default per platform)" },
     userDataDir: { type: "string", description: "--user-data-dir profile (default ~/.local/state/ach-kiro-ide/profile)" },
     newSession: { type: "boolean", description: "Start a fresh chat session before the prompt (default true)" },
+  },
+} as const;
+
+/** JSON Schema for the `gemini` tool param (#329), shared by harness_run and harness_run_async. */
+export const GEMINI_INPUT_SCHEMA = {
+  type: "object",
+  description: "Gemini-specific run configuration (ignored by other agents)",
+  additionalProperties: false,
+  properties: {
+    transport: {
+      type: "string",
+      enum: ["headless", "acp"],
+      description: "Transport: headless `gemini -p` stream-json (default) or `gemini --acp` over the generic ACP client",
+    },
+    mcpServers: { type: "array", items: { type: "object" }, description: "ACP only: MCP servers forwarded to session/new" },
+    startupMs: { type: "number", description: "ACP only: per-phase startup budget in ms (default 60000)" },
   },
 } as const;
 
@@ -233,6 +252,7 @@ export function toRunSpec(
     ...(a.extraArgs !== undefined ? { extraArgs: extraArgsAllowed } : {}),
     ...(a.kiro !== undefined ? { kiro: a.kiro } : {}),
     ...(a.kiroIde !== undefined ? { kiroIde: a.kiroIde } : {}),
+    ...(a.gemini !== undefined ? { gemini: a.gemini } : {}),
     ...(a.sandbox !== undefined ? { sandbox: a.sandbox } : {}),
   };
 }
@@ -275,6 +295,7 @@ export function registerRunTools(
         extraArgs: { type: "array", items: { type: "string" }, description: "Extra CLI args appended verbatim" },
         kiro: KIRO_INPUT_SCHEMA,
         kiroIde: KIRO_IDE_INPUT_SCHEMA,
+        gemini: GEMINI_INPUT_SCHEMA,
         sandbox: SANDBOX_INPUT_SCHEMA,
         hermetic: {
           type: "boolean",

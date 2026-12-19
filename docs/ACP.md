@@ -91,3 +91,64 @@ that picks its model on argv leaves it unset.
 - `tests/acp-client.test.ts` also drives the bare `AcpClient` against the REAL kiro-cli 2.21.2
   recording (`tests/fixtures/kiro/acp-prompt-2.21.2.jsonl`).
 - `tests/kiro-on-acp-client.test.ts` proves Kiro runs through the generic client.
+
+## Gemini
+
+Gemini runs on `launchAcp` as a per-host lane choice; headless (`gemini -p ... --output-format
+stream-json`) stays the default until parity is proven.
+
+| Choose ACP with | |
+|---|---|
+| RunSpec | `gemini: { transport: 'acp' }` (also `mcpServers`, `startupMs`) |
+| CLI | `ach run --agent gemini --gemini-transport acp "<prompt>"` |
+| MCP | `gemini: { transport: 'acp' }` on `harness_run` / `harness_run_async` |
+| Library | `new GeminiAdapter({ transport: 'acp' })` (a RunSpec `gemini.transport` overrides it) |
+
+Checked against the installed gemini-cli 0.56.0 (`gemini --help`, one recorded session,
+`tests/fixtures/gemini/acp-prompt-0.56.0.jsonl`):
+
+- **Argv**: `gemini --acp [-m <model>] [adapter extraArgs] [spec.extraArgs]`. `--acp` is the
+  current flag; `--experimental-acp` is its deprecated alias. The model rides on `-m`, as on the
+  headless lane.
+- **Handshake**: `initialize` advertises `loadSession: true` and no `sessionCapabilities.resume`,
+  so `spec.resume` goes through `session/load`. It lists four `authMethods`
+  (`oauth-personal`, `gemini-api-key`, `vertex-ai`, `gateway`); the harness never sends
+  `authenticate`, so gemini uses whatever auth its own settings select.
+- **Approval**: `session/new` starts in mode `default` (prompts for approval), and the client
+  denies permission requests by default. To match headless (`--approval-mode yolo`), the lane
+  sends `session/set_mode` before the prompt: unset or `dontAsk` -> `yolo`, `ask` -> `default`,
+  `auto_edit` -> `autoEdit`, `plan` -> `plan` (the ids `session/new` advertises).
+- **Token tap**: gemini sends **no** `token_usage` update, even when the client advertises
+  `session.tokenUsage`, and no `usage` on the prompt result. It reports
+  `_meta.quota.token_count {input_tokens, output_tokens}` plus `model_usage[]` on the
+  `session/prompt` result. `createGeminiAcpNormalizer()` maps that to one `usage` event
+  (`extra.usageSource: '_meta.quota'`, `extra.perModel`, `extra.model` when one model ran), and
+  only when the turn produced no other usage.
+
+### What ACP gives over headless
+
+- A live session the client controls: `session/cancel` instead of SIGTERM, mode changes
+  confirmed by the agent, and `session/load` by id.
+- MCP servers passed per session on `session/new` (`gemini.mcpServers`) instead of a settings file.
+- Typed streaming updates (message chunks, tool calls with status, plans) through the shared
+  normalizer.
+- The agent's own advertised model list on `session/new`.
+
+### Gaps and what one recording does not prove
+
+- **Tokens**: no cached-input or thought split (both `null`; headless `stats.models` has them),
+  no `durationMs`. Whether `_meta.quota` counts one turn or the session so far is unverified (the
+  recording has one turn).
+- **Sandbox**: `sandbox.allowedTools`, `disallowedTools` and `mcpConfig` have no ACP equivalent;
+  `validateProfile` refuses them on this lane rather than dropping them.
+- **No model-call boundaries** (`model_call_start/end`, which the headless lane derives) and no
+  stdout tap (`onOutput`).
+- **Unverified on the real CLI**: the `session/set_mode` reply, `-m` in ACP mode,
+  `session/load` replay, tool calls and permission requests. The replay agent answers
+  `session/set_mode` and `session/load` synthetically (marked in
+  `tests/fixtures/gemini/acp-replay-agent.ts`).
+- **Auth errors surface late**: a missing or rejected key is not seen at `initialize` or
+  `session/new`; the first `session/prompt` fails with a 401, as one `error` event in phase
+  `session/prompt`.
+
+Tests: `tests/gemini-acp.test.ts` drives the adapter against the replay of the real recording.
