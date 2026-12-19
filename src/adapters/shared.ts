@@ -780,10 +780,13 @@ export function houseEventToCore(agent: string, event: HouseEventLike): CoreAgen
     case 'usage': {
       const ext = event as { type: 'usage'; tokens: HouseTokens; cost?: number | null };
       const costUsd = ext.cost ?? undefined;
+      // A producer that knows the model puts it on the sidecar (the ACP token
+      // tap: extra.model); without it the record prices as 'unknown'.
+      const model = typeof ext.tokens.extra?.model === 'string' && ext.tokens.extra.model !== '' ? ext.tokens.extra.model : undefined;
       return {
         type: 'usage',
         agent,
-        usage: toCoreTokenRecord(agent, ext.tokens, { costUsd }),
+        usage: toCoreTokenRecord(agent, ext.tokens, { costUsd, ...(model !== undefined ? { model } : {}) }),
         data: ext.tokens.raw,
         timestamp,
       };

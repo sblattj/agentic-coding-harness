@@ -93,6 +93,8 @@ describe('launchAcp', () => {
     assert.equal(usage.length, 1);
     assert.equal(usage[0]!.usage.inputTokens, 100);
     assert.equal(usage[0]!.usage.extra?.source, 'acp');
+    // The model the token_usage update names is the record's model, so the run prices (not 'unknown').
+    assert.equal(usage[0]!.usage.model, 'fake-model-1');
   });
 
   it('appends spec.extraArgs after the host args', async () => {
