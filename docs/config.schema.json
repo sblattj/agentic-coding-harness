@@ -226,12 +226,30 @@
             "number"
           ]
         },
+        "opencodeTransport": {
+          "description": "ach run --opencode-transport",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
         "copilotTransport": {
           "description": "ach run --copilot-transport",
           "type": [
             "string",
             "number"
           ]
+        },
+        "geminiTransport": {
+          "description": "ach run --gemini-transport",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "geminiTrustWorkspace": {
+          "description": "ach run --gemini-trust-workspace",
+          "type": "boolean"
         },
         "kiroTransport": {
           "description": "ach run --kiro-transport",
@@ -1459,12 +1477,30 @@
               "number"
             ]
           },
+          "opencodeTransport": {
+            "description": "ach run --opencode-transport",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
           "copilotTransport": {
             "description": "ach run --copilot-transport",
             "type": [
               "string",
               "number"
             ]
+          },
+          "geminiTransport": {
+            "description": "ach run --gemini-transport",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "geminiTrustWorkspace": {
+            "description": "ach run --gemini-trust-workspace",
+            "type": "boolean"
           },
           "kiroTransport": {
             "description": "ach run --kiro-transport",
