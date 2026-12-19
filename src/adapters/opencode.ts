@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
+import { launchOpencodeAcp } from './opencode-acp.ts';
 import type { AdapterCapabilities, CanonicalEvent, CanonicalTokenRecord, RunOptions } from './types.ts';
 import type {
   AdapterProfileCheck,
@@ -402,6 +403,12 @@ export interface OpenCodeAdapterOptions {
   spawnFn?: SpawnFn;
   /** Injectable fetch for the server path (tests). */
   fetchImpl?: typeof fetch;
+  /**
+   * Transport for `launch()` when the RunSpec has no `opencode.transport`
+   * (#329): 'headless' (default, `opencode run --format json`) or 'acp'
+   * (`opencode acp` through the generic ACP client, ./opencode-acp.ts).
+   */
+  transport?: 'headless' | 'acp';
 }
 
 /**
@@ -414,6 +421,9 @@ export interface OpenCodeAdapterOptions {
  * post message, map the returned parts to the same canonical events.
  * Resume: `-s <sessionId>` or `-c` (continue last session) from
  * OpencodeRunSpec.resume / the house resume() method.
+ * ACP path (#329, opt-in): RunSpec.opencode.transport = 'acp' or the
+ * `transport` adapter option runs `opencode acp` through the generic ACP
+ * client (./opencode-acp.ts).
  */
 export class OpenCodeAdapter implements CoreAgentAdapter {
   readonly id = 'opencode';
@@ -427,6 +437,7 @@ export class OpenCodeAdapter implements CoreAgentAdapter {
   #serverPollMs: number;
   #spawnFn: SpawnFn | undefined;
   #fetchImpl: typeof fetch;
+  #transport: 'headless' | 'acp';
   #current: { abort(): void } | null = null;
 
   constructor(options: OpenCodeAdapterOptions = {}) {
@@ -437,6 +448,7 @@ export class OpenCodeAdapter implements CoreAgentAdapter {
     this.#serverPollMs = options.serverPollMs ?? 500;
     this.#spawnFn = options.spawnFn;
     this.#fetchImpl = options.fetchImpl ?? fetch;
+    this.#transport = options.transport ?? 'headless';
   }
 
   /** House-style spawn: prompt string + run options. */
@@ -469,6 +481,14 @@ export class OpenCodeAdapter implements CoreAgentAdapter {
 
   /** Driver contract (src/core/driver.ts): launch one run for a RunSpec. */
   async launch(spec: CoreRunSpec): Promise<CoreAgentHandle> {
+    // Per-run choice first, then the adapter's; headless is the default (#329).
+    const transport = spec.opencode?.transport ?? this.#transport;
+    if (transport === 'acp') {
+      return launchOpencodeAcp(spec, {
+        command: this.#command,
+        ...(this.#spawnFn !== undefined ? { spawnFn: this.#spawnFn } : {}),
+      });
+    }
     const task: OpencodeRunSpec = {
       prompt: spec.prompt,
       ...(spec.model !== undefined ? { model: spec.model } : {}),

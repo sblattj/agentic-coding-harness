@@ -3,7 +3,7 @@
 `src/adapters/acp/` is the host-agnostic [Agent Client Protocol](https://agentclientprotocol.com)
 layer (#329): one transport, one update parser, one token tap, one normalizer and one launch
 path for every ACP-speaking CLI. Kiro runs on it today (`KiroAcpClient extends AcpClient`);
-other hosts wire to `launchAcp`.
+other hosts wire to `launchAcp`, opencode as an opt-in transport (below).
 
 ACP is newline-delimited JSON-RPC 2.0 over the agent's stdio. Shapes here follow the ACP v1
 schema (`schema/v1/schema.json`, crate 1.39.0) and, where marked UNSTABLE, its unstable
@@ -81,6 +81,49 @@ failure. A failed handshake is exactly one `error` event
 `session/set_model` when it lists models, else the run fails in phase `session/set_model`. A host
 that picks its model on argv leaves it unset.
 
+## Hosts on the generic client
+
+### opencode (opt-in)
+
+`ach run --agent opencode --opencode-transport acp` (or `RunSpec.opencode.transport: 'acp'`, or
+`new OpenCodeAdapter({ transport: 'acp' })`; the spec wins over the adapter option) runs
+`opencode acp` through `launchAcp` (`src/adapters/opencode-acp.ts`). Headless
+`opencode run --format json` stays the default until parity is proven.
+
+Checked against the real opencode 1.19.0 (`tests/fixtures/opencode/acp-prompt-1.19.0.jsonl`, one
+recorded turn, scrubbed):
+
+- argv is just `opencode acp`: the subcommand takes no model, session or prompt flags (only
+  `--cwd`, `--port`, `--hostname`, `--log-level`, `--print-logs`, `--pure`, `--mdns*`, `--cors`),
+  so `spec.extraArgs` lands after `acp`.
+- `initialize` advertises `loadSession`, `sessionCapabilities` `resume`, `list`, `fork`, `close`,
+  MCP over http and sse, and one auth method (`opencode auth login`).
+- `session/new` answers `configOptions` only (`model`, a `provider/model` select, and `mode`:
+  `build`, `plan` and any custom agents), no `modes` or `models` fields. `spec.model` goes through
+  `session/set_config_option {configId: 'model'}`.
+- `spec.resume` goes through `session/resume`.
+- Tokens: the client asks for UNSTABLE `session.tokenUsage`, but 1.19.0 sends no `token_usage`.
+  It sends `usage_update` (context `used`/`size` and `cost`) and `usage` on the `session/prompt`
+  result (`inputTokens`, `outputTokens`, `totalTokens`), which becomes the turn's one `usage`
+  event.
+
+| | headless (`opencode run --format json`) | ACP (`opencode acp`) |
+|---|---|---|
+| Session id | from the first event | from `session/new`, before the prompt |
+| Resume | `-s <id>` | `session/resume` |
+| Model | `--model` on argv | `session/set_config_option`, offered list visible up front |
+| Tokens | per step, with cache read/write and reasoning | per turn total only; no cache or reasoning split |
+| Context window | not reported | `usage_update` `used`/`size` per turn |
+| Cost | per step | cumulative `usage_update.cost` |
+| Permissions | the CLI's own config | `session/request_permission` to the client (denied by default) |
+| Cancel | kill the process | `session/cancel`, then staged shutdown |
+
+Gaps before ACP can become the default: the turn usage has no cache or reasoning split, so cached
+input counts as plain input; `set_config_option` is not checked against the returned
+`currentValue`; `preferServer` (the `opencode serve` path) does not apply; tool calls and
+permission prompts are covered by the generic client's fake agent but not yet by an opencode
+recording.
+
 ## Tests
 
 - `tests/fixtures/acp/fake-acp-agent.ts`: a fake agent over stdio speaking only standard ACP v1,
@@ -91,6 +134,8 @@ that picks its model on argv leaves it unset.
 - `tests/acp-client.test.ts` also drives the bare `AcpClient` against the REAL kiro-cli 2.21.2
   recording (`tests/fixtures/kiro/acp-prompt-2.21.2.jsonl`).
 - `tests/kiro-on-acp-client.test.ts` proves Kiro runs through the generic client.
+- `tests/opencode-acp.test.ts` runs `OpenCodeAdapter` over ACP against
+  `tests/fixtures/opencode/fake-opencode-acp.ts`, which replays the REAL opencode 1.19.0 recording.
 
 ## Gemini
 

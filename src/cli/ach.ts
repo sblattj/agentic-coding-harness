@@ -24,11 +24,13 @@ import {
   HarnessError,
   isKnownAgent,
   KiroConfigSchema,
+  OpencodeConfigSchema,
   KiroIdeConfigSchema,
   type AcpMcpServer,
   type AgentEvent,
   type EffortLevel,
   type KiroConfig,
+  type OpencodeConfig,
   type KiroIdeConfig,
   type GeminiConfig,
   type RunResult,
@@ -324,6 +326,8 @@ usage:
                     env AGENTIC_CODING_HARNESS_NULL_EXIT=error|timeout|budget_exceeded
                     forces that exitStatus; AGENTIC_CODING_HARNESS_NULL_TURNS=N sets
                     the scripted turn count (default 1)
+              opencode only: [--opencode-transport headless|acp] (default headless; acp runs
+                             opencode acp through the generic ACP client, docs/ACP.md)
               kiro only: [--kiro-transport headless|acp] [--kiro-agent A] [--kiro-engine v1|v2|v3]
                          [--kiro-effort E] (same argv as --effort E) [--kiro-tools all|none|a,b] [--kiro-require-mcp-startup]
                          [--kiro-startup-ms MS] [--kiro-require-model-ack]
@@ -878,6 +882,19 @@ export function geminiConfigFromFlags(v: { "gemini-transport"?: string; "gemini-
   return Object.keys(cfg).length > 0 ? (cfg as GeminiConfig) : undefined;
 }
 
+/** `--opencode-*` flags → OpencodeConfig (undefined when no flag was given,
+ *  so headless stays the default, #329). */
+export function opencodeConfigFromFlags(v: { "opencode-transport"?: string }): OpencodeConfig | undefined {
+  const cfg: Record<string, unknown> = {};
+  if (v["opencode-transport"] !== undefined) cfg.transport = v["opencode-transport"];
+  if (Object.keys(cfg).length === 0) return undefined;
+  const parsed = OpencodeConfigSchema.safeParse(cfg);
+  if (!parsed.success) {
+    throw new HarnessError(`invalid --opencode-* flags: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`, "USAGE");
+  }
+  return parsed.data;
+}
+
 /** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
 
 export function kiroIdeConfigFromFlags(v: {
@@ -921,6 +938,7 @@ function parseRunPr(raw: string): number | "auto" {
 type RunSpecFlagValues = Parameters<typeof alertFlagsToBudget>[0] &
   Parameters<typeof sandboxFromFlags>[0] &
   Parameters<typeof kiroConfigFromFlags>[0] &
+  Parameters<typeof opencodeConfigFromFlags>[0] &
   Parameters<typeof kiroIdeConfigFromFlags>[0] &
   Parameters<typeof geminiConfigFromFlags>[0] & {
     model?: string;
@@ -982,6 +1000,7 @@ function runSpecFromFlags(
     ...(extraArgs !== undefined ? { extraArgs } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(agent === "kiro" ? { kiro: kiroConfigFromFlags(values) } : {}),
+    ...(agent === "opencode" ? { opencode: opencodeConfigFromFlags(values) } : {}),
     ...(agent === "kiro-ide" ? { kiroIde: kiroIdeConfigFromFlags(values) } : {}),
     ...(agent === "gemini" && geminiConfigFromFlags(values) !== undefined ? { gemini: geminiConfigFromFlags(values) } : {}),
     ...(variant !== undefined ? { variant } : {}),
@@ -1040,6 +1059,8 @@ async function cmdRun(rest: string[]): Promise<number> {
       "disallowed-tools": { type: "string", multiple: true },
       "mcp-config": { type: "string", multiple: true },
       "evidence-dir": { type: "string" },
+      // opencode-only (src/core/types.ts OpencodeConfig, #329): headless|acp.
+      "opencode-transport": { type: "string" },
       // Kiro-only typed config (src/core/types.ts KiroConfig). Ignored for
       // other agents; the driver's RunSpecSchema validates the shape.
       // Gemini-only (#329): headless (default) or acp.
