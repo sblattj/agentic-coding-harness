@@ -723,6 +723,21 @@ export const KiroConfigSchema = z
   })
   .strict();
 
+/**
+ * GitHub Copilot CLI run configuration (RunSpec.copilot, #329). See docs/ACP.md
+ * "Copilot over ACP" for what each transport gives.
+ */
+export interface CopilotConfig {
+  /** Transport: 'headless' (`copilot --prompt --output-format json`) or 'acp' (`copilot --acp`). Default 'headless'. */
+  transport?: "headless" | "acp";
+}
+
+export const CopilotConfigSchema = z
+  .object({
+    transport: z.enum(["headless", "acp"]).optional(),
+  })
+  .strict();
+
 /** Kiro IDE (desktop app over CDP) run configuration (RunSpec.kiroIde, issue #110). */
 export interface KiroIdeConfig {
   /** Attach to an already-running IDE at host:port instead of launching one. */
@@ -1167,6 +1182,8 @@ export interface RunSpec {
   kiro?: KiroConfig;
   /** Kiro IDE (CDP) configuration (ignored by other adapters). */
   kiroIde?: KiroIdeConfig;
+  /** Copilot CLI configuration (ignored by other adapters). */
+  copilot?: CopilotConfig;
   /**
    * Typed sandbox/permission policy translated per adapter (issue #8). See
    * SandboxPolicy for the field-by-field adapter mapping; scrubEnv applies
@@ -1243,6 +1260,7 @@ export const RunSpecSchema = z
     effort: z.enum(EFFORT_LEVELS, { error: `effort must be one of ${EFFORT_LEVELS.join("|")}` }).optional(),
     kiro: KiroConfigSchema.optional(),
     kiroIde: KiroIdeConfigSchema.optional(),
+    copilot: CopilotConfigSchema.optional(),
     attachments: z.array(z.string()).optional(),
     attachmentsMaxBytes: z.number().int().positive().optional(),
     sandbox: SandboxPolicySchema.optional(),

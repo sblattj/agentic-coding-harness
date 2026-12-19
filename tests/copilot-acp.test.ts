@@ -14,6 +14,8 @@ import { describe, it } from 'node:test';
 import { COPILOT_CAPABILITIES, CopilotAdapter } from '../src/adapters/copilot.ts';
 import { RunSpecSchema, type AgentEvent, type RunSpec } from '../src/core/types.ts';
 import type { ChildProcessLike, SpawnFn } from '../src/adapters/shared.ts';
+import { copilotConfigFromFlags } from '../src/cli/ach.ts';
+import { COPILOT_INPUT_SCHEMA, RunArgsSchema } from '../src/mcp/tools-run.ts';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = join(HERE, '..');
@@ -113,6 +115,19 @@ describe('copilot transport selection', () => {
     assert.equal(RunSpecSchema.safeParse({ ...base, copilot: { transport: 'tmux' } }).success, false);
     const parsed = RunSpecSchema.parse({ ...base, copilot: { transport: 'acp' } }) as RunSpec & { copilot?: unknown };
     assert.deepEqual(parsed.copilot, { transport: 'acp' }, 'the driver keeps the field');
+  });
+
+  it('--copilot-transport maps to RunSpec.copilot; no flag leaves it unset; a bad value is a usage error', () => {
+    assert.equal(copilotConfigFromFlags({}), undefined);
+    assert.deepEqual(copilotConfigFromFlags({ 'copilot-transport': 'acp' }), { transport: 'acp' });
+    assert.deepEqual(copilotConfigFromFlags({ 'copilot-transport': 'headless' }), { transport: 'headless' });
+    assert.throws(() => copilotConfigFromFlags({ 'copilot-transport': 'tmux' }), /copilot-transport/);
+  });
+
+  it('MCP run args accept copilot.transport and advertise it in the tool schema', () => {
+    assert.equal(RunArgsSchema.safeParse({ agent: 'copilot', prompt: 'p', copilot: { transport: 'acp' } }).success, true);
+    assert.equal(RunArgsSchema.safeParse({ agent: 'copilot', prompt: 'p', copilot: { transport: 'x' } }).success, false);
+    assert.deepEqual(COPILOT_INPUT_SCHEMA.properties.transport.enum, ['headless', 'acp']);
   });
 
   it('capabilities advertise acp (opt-in lane)', () => {

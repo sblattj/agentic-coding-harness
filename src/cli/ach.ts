@@ -24,6 +24,8 @@ import {
   HarnessError,
   isKnownAgent,
   KiroConfigSchema,
+  CopilotConfigSchema,
+  type CopilotConfig,
   KiroIdeConfigSchema,
   type AcpMcpServer,
   type AgentEvent,
@@ -327,6 +329,8 @@ usage:
                          [--kiro-effort E] (same argv as --effort E) [--kiro-tools all|none|a,b] [--kiro-require-mcp-startup]
                          [--kiro-startup-ms MS] [--kiro-require-model-ack]
                          [--kiro-mcp-server '<json>']...
+              copilot only: [--copilot-transport headless|acp] (default headless; acp runs
+                            copilot --acp through the generic ACP client, docs/ACP.md)
               kiro-ide only: drives the Kiro IDE desktop app over CDP (no CLI, no token counts)
                          [--kiro-ide-cdp HOST:PORT] [--kiro-ide-port N] [--kiro-ide-bin PATH]
                          [--kiro-ide-user-data-dir DIR] [--kiro-ide-no-new-session]
@@ -866,6 +870,16 @@ function kiroConfigFromFlags(v: {
   return parsed.data;
 }
 
+/** `--copilot-*` flags → CopilotConfig (undefined when no flag was given). */
+export function copilotConfigFromFlags(v: { "copilot-transport"?: string }): CopilotConfig | undefined {
+  if (v["copilot-transport"] === undefined) return undefined;
+  const parsed = CopilotConfigSchema.safeParse({ transport: v["copilot-transport"] });
+  if (!parsed.success) {
+    throw new HarnessError(`invalid --copilot-transport '${v["copilot-transport"]}': expected headless|acp`, "USAGE");
+  }
+  return parsed.data;
+}
+
 /** `--kiro-ide-*` flags → KiroIdeConfig (undefined when no flag was given). */
 export function kiroIdeConfigFromFlags(v: {
   "kiro-ide-cdp"?: string;
@@ -908,6 +922,7 @@ function parseRunPr(raw: string): number | "auto" {
 type RunSpecFlagValues = Parameters<typeof alertFlagsToBudget>[0] &
   Parameters<typeof sandboxFromFlags>[0] &
   Parameters<typeof kiroConfigFromFlags>[0] &
+  Parameters<typeof copilotConfigFromFlags>[0] &
   Parameters<typeof kiroIdeConfigFromFlags>[0] & {
     model?: string;
     effort?: string;
@@ -969,6 +984,7 @@ function runSpecFromFlags(
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(agent === "kiro" ? { kiro: kiroConfigFromFlags(values) } : {}),
     ...(agent === "kiro-ide" ? { kiroIde: kiroIdeConfigFromFlags(values) } : {}),
+    ...(agent === "copilot" ? { copilot: copilotConfigFromFlags(values) } : {}),
     ...(variant !== undefined ? { variant } : {}),
   };
   return { spec, budget, sandbox };
@@ -1025,6 +1041,8 @@ async function cmdRun(rest: string[]): Promise<number> {
       "disallowed-tools": { type: "string", multiple: true },
       "mcp-config": { type: "string", multiple: true },
       "evidence-dir": { type: "string" },
+      // Copilot-only (src/core/types.ts CopilotConfig): headless|acp lane.
+      "copilot-transport": { type: "string" },
       // Kiro-only typed config (src/core/types.ts KiroConfig). Ignored for
       // other agents; the driver's RunSpecSchema validates the shape.
       "kiro-transport": { type: "string" },

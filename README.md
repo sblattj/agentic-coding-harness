@@ -200,6 +200,8 @@ $ ach emit --format langfuse --input …       # post spans to Langfuse / OTel /
   still show: ach never estimates a Copilot cost from token math. `--resume SID` bills only the resumed
   run's share of the cumulative session. See [docs/transcript-adapters.md](docs/transcript-adapters.md)
   for where the telemetry lives and what is verified. No vendor quota source.
+  `--copilot-transport acp` runs `copilot --acp` through the generic ACP client instead (opt-in;
+  headless stays the default); see [docs/ACP.md](docs/ACP.md) "Copilot over ACP".
 - **Cursor CLI agent** — `ach run --agent cursor` drives `cursor-agent --print --output-format stream-json
   --trust --force -- <prompt>` (binary override: `CURSOR_AGENT_BIN`; `--resume <chatId>` continues a chat).
   **Auth prerequisite:** `cursor-agent login` or `CURSOR_API_KEY`. Before launching, ach runs
