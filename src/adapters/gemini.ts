@@ -789,7 +789,7 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
         message:
           field === 'mcpConfig'
             ? 'not supported on gemini.transport acp: pass MCP servers as gemini.mcpServers (session/new)'
-            : 'not supported on gemini.transport acp (headless --allowed-tools/--blocked-tools only)',
+            : 'not supported on gemini.transport acp (the headless lane maps it to --allowed-tools or a --policy deny file)',
       });
     }
     check.ok = check.errors.length === 0;

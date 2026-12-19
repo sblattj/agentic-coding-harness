@@ -31,6 +31,7 @@ export const SCENARIOS = [
   'silent-initialize',
   'prompt-usage',
   'prompt-error',
+  'prompt-error-details',
 ] as const;
 export type FakeAcpAgentScenario = (typeof SCENARIOS)[number];
 
