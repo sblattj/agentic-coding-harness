@@ -1,0 +1,21 @@
+# SYNTHETIC, hand-written from the Agent Client Protocol schema v1 (crate 1.39.0:
+# schema/v1/schema.json and schema.unstable.json). NOT a recording of any CLI.
+# It carries the standard session updates no recorded fixture in this repo has:
+# plan, usage_update (stable) and token_usage (UNSTABLE). Format: `# ` comments,
+# `>> ` the client request that opens a step, then the agent's lines for it.
+>> {"jsonrpc":"2.0","id":0,"method":"initialize"}
+{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false}},"agentInfo":{"name":"fake-acp-agent","version":"9.9.9"},"authMethods":[]}}
+>> {"jsonrpc":"2.0","id":1,"method":"session/new"}
+{"jsonrpc":"2.0","id":1,"result":{"sessionId":"sess-synth-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}}
+>> {"jsonrpc":"2.0","id":2,"method":"session/prompt"}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Reading the file first."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"plan","entries":[{"content":"Read README.md","priority":"high","status":"in_progress"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Let me "}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"look."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read README.md","kind":"read","status":"pending","locations":[{"path":"README.md"}],"rawInput":{"path":"README.md"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawOutput":{"content":"# demo"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"token_usage","model":"fake-model-1","usage":{"totalTokens":1350,"inputTokens":1200,"outputTokens":150,"thoughtTokens":40,"cachedReadTokens":1000,"cachedWriteTokens":100}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is a demo README."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-synth-1","update":{"sessionUpdate":"usage_update","used":5200,"size":200000,"cost":{"amount":0.0123,"currency":"USD"}}}}
+{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}
