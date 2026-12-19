@@ -14,7 +14,9 @@
  *
  * Exits 3 when no client line arrives within 5 s.
  *
- * Env: GEMINI_REPLAY_STDIN_LOG appends every client line and, first, one
+ * Env: GEMINI_REPLAY_FIXTURE picks another recording in this directory by
+ * file name (a recorded `session/set_mode` reply, success or error, wins over
+ * the synthetic one). GEMINI_REPLAY_STDIN_LOG appends every client line and, first, one
  * `{"argv":[...]}` line with this process's argv after the script path.
  */
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -25,7 +27,7 @@ import { dirname, join } from 'node:path';
 type Msg = Record<string, any>;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = join(HERE, 'acp-prompt-0.56.0.jsonl');
+const FIXTURE = join(HERE, process.env.GEMINI_REPLAY_FIXTURE ?? 'acp-prompt-0.56.0.jsonl');
 const LOG = process.env.GEMINI_REPLAY_STDIN_LOG;
 
 interface Reply {

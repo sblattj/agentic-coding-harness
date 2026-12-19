@@ -47,7 +47,7 @@ interface Spawned {
 }
 
 /** spawnFn that records the argv the adapter asked for and runs the replay agent instead. */
-function replaySpawn(): Spawned {
+function replaySpawn(fixture?: string): Spawned {
   const log = join(TMP, `stdin-${Math.random().toString(36).slice(2)}.log`);
   const s: Spawned = { command: '', argv: [], log, spawnFn: () => ({}) as ChildProcessLike };
   s.spawnFn = (command, args, opts) => {
@@ -56,7 +56,7 @@ function replaySpawn(): Spawned {
     const child = spawn(process.execPath, isBun ? [REPLAY] : ['--import', 'tsx', REPLAY], {
       ...opts,
       cwd: REPO_ROOT,
-      env: { ...process.env, GEMINI_REPLAY_STDIN_LOG: log },
+      env: { ...process.env, GEMINI_REPLAY_STDIN_LOG: log, ...(fixture !== undefined ? { GEMINI_REPLAY_FIXTURE: fixture } : {}) },
       shell: false,
     });
     return child as unknown as ChildProcessLike;
@@ -102,8 +102,8 @@ async function drain(handle: AgentHandle): Promise<{ events: AgentEvent[]; statu
 
 const ofType = (events: AgentEvent[], t: string): AgentEvent[] => events.filter((e) => e.type === t);
 
-async function runAcp(spec: Partial<RunSpec> = {}, adapterOpts: Record<string, unknown> = {}) {
-  const s = replaySpawn();
+async function runAcp(spec: Partial<RunSpec> = {}, adapterOpts: Record<string, unknown> = {}, fixture?: string) {
+  const s = replaySpawn(fixture);
   const adapter = new gemini.GeminiAdapter({ spawnFn: s.spawnFn, ...adapterOpts } as gemini.GeminiAdapterOptions);
   const handle = await adapter.launch({
     prompt: 'reply with the word ok',
@@ -285,5 +285,80 @@ describe('gemini on ACP against the REAL gemini-cli 0.56.0 recording', () => {
     assert.ok(check.errors.some((e) => e.field === 'sandbox.allowedTools'));
     const headless = adapter.validateProfile({ prompt: 'x', sandbox: { allowedTools: ['read_file'] } } as RunSpec);
     assert.equal(headless.ok, true);
+  });
+});
+
+const YOLO_FIXTURE = 'acp-yolo-model-0.56.0.jsonl';
+const UNTRUSTED_FIXTURE = 'acp-set-mode-untrusted-0.56.0.jsonl';
+const fixtureLines = (name: string) =>
+  readFileSync(join(HERE, 'fixtures/gemini', name), 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() && !l.startsWith('!! '));
+const yoloAgent = fixtureLines(YOLO_FIXTURE)
+  .filter((l) => !l.startsWith('>> '))
+  .map((l) => JSON.parse(l) as Record<string, any>);
+const yoloClientArgsModel = 'gemini-3.5-flash';
+const yoloQuota = yoloAgent.find((m) => m.result?.stopReason !== undefined)!.result._meta.quota;
+const yoloChunks: string[] = yoloAgent
+  .filter((m) => m.params?.update?.sessionUpdate === 'agent_message_chunk')
+  .map((m) => m.params.update.content.text);
+const untrustedDetails: string = fixtureLines(UNTRUSTED_FIXTURE)
+  .filter((l) => !l.startsWith('>> '))
+  .map((l) => JSON.parse(l) as Record<string, any>)
+  .find((m) => m.error !== undefined)!.error.data.details;
+
+describe('gemini on ACP against the second REAL 0.56.0 recording: set_mode yolo and -m', () => {
+  it('the recording itself: yolo was accepted only with --skip-trust, and gemini announced it as a "[MODE_UPDATE] yolo" text chunk', () => {
+    assert.ok(yoloChunks.includes('[MODE_UPDATE] yolo'));
+    assert.match(untrustedDetails, /untrusted folder/);
+  });
+
+  it('gemini.trustWorkspace puts --skip-trust before -m; the recorded yolo turn succeeds with model and tokens from the recording', async () => {
+    const { s, events, status } = await runAcp(
+      { model: yoloClientArgsModel, gemini: { transport: 'acp', trustWorkspace: true } } as Partial<RunSpec>,
+      {},
+      YOLO_FIXTURE,
+    );
+    assert.equal(status, 'success');
+    assert.deepEqual(s.argv, ['--acp', '--skip-trust', '-m', yoloClientArgsModel]);
+    assert.deepEqual(methods(s.log), ['initialize', 'session/new', 'session/set_mode', 'session/prompt']);
+    assert.equal(logged(s.log, 'session/set_mode')?.params?.modeId, 'yolo');
+    assert.deepEqual(ofType(events, 'error'), []);
+    const usage = ofType(events, 'usage') as Array<{ usage: { model: string; inputTokens: number; outputTokens: number } }>;
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0]!.usage.inputTokens, yoloQuota.token_count.input_tokens);
+    assert.equal(usage[0]!.usage.model, yoloQuota.model_usage[0].model);
+  });
+
+  it('the "[MODE_UPDATE] <mode>" chunk is a mode notice, not reply text: the run text is only the model reply', async () => {
+    const { events } = await runAcp({ gemini: { transport: 'acp', trustWorkspace: true } } as Partial<RunSpec>, {}, YOLO_FIXTURE);
+    const text = ofType(events, 'message')
+      .map((e) => (e as { content: string }).content)
+      .join('');
+    assert.equal(text, yoloChunks.filter((c) => !c.startsWith('[MODE_UPDATE] ')).join(''));
+    assert.ok(!text.includes('MODE_UPDATE'));
+  });
+
+  it('trust is opt-in: without gemini.trustWorkspace no --skip-trust, and an untrusted folder fails loudly with gemini\'s own reason', async () => {
+    const { s, events, status } = await runAcp({ model: yoloClientArgsModel } as Partial<RunSpec>, {}, UNTRUSTED_FIXTURE);
+    assert.ok(!s.argv.includes('--skip-trust'));
+    assert.equal(status, 'error');
+    assert.deepEqual(methods(s.log), ['initialize', 'session/new', 'session/set_mode']);
+    const errors = ofType(events, 'error').map((e) => String((e as { message?: string }).message));
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0]!.includes(untrustedDetails), errors[0]);
+  });
+
+  it('headless honours gemini.trustWorkspace too (--skip-trust); RunSpecSchema, `ach run --gemini-trust-workspace` and MCP carry it', async () => {
+    const h = headlessSpawn();
+    const adapter = new gemini.GeminiAdapter({ spawnFn: h.spawnFn } as gemini.GeminiAdapterOptions);
+    await drain(await adapter.launch({ prompt: 'x', cwd: REPO_ROOT, gemini: { trustWorkspace: true } } as RunSpec));
+    assert.ok(h.argv.includes('--skip-trust'));
+    assert.ok(!h.argv.includes('--acp'));
+    assert.equal(coreTypes.RunSpecSchema.safeParse({ prompt: 'x', gemini: { trustWorkspace: true } }).success, true);
+    assert.equal(coreTypes.RunSpecSchema.safeParse({ prompt: 'x', gemini: { trustWorkspace: 'yes' } }).success, false);
+    assert.deepEqual(achCli.geminiConfigFromFlags({ 'gemini-trust-workspace': true }), { trustWorkspace: true });
+    const spec = toolsRun.toRunSpec(toolsRun.RunArgsSchema.parse({ agent: 'gemini', prompt: 'x', gemini: { trustWorkspace: true } }), []);
+    assert.equal(spec.gemini?.trustWorkspace, true);
   });
 });
