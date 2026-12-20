@@ -1444,21 +1444,26 @@ async function editWorkflow(doc: Record<string, unknown>, dotted: string, raw: s
   doc[WORKFLOW_SECTION] = body;
 }
 
-/**
- * A default set that its file cannot see would stop every run. The user file
- * sees only its own sets. A change is refused only for what it breaks itself.
- */
-function refuseMissingSet(label: string, dotted: string, files: readonly LoadedFile[], edited: string): void {
-  if (!/^workflow(?:\.modelSets?(?:\..*)?)?$/.test(dotted)) return;
+/** The files whose default set they cannot see. The user file sees only its own sets. */
+function missingSets(files: readonly LoadedFile[]): { path: string; kind: LoadedFile["kind"]; modelSet: string; sets: string[] }[] {
   const sets: string[] = [BUILT_IN_SET];
-  for (const { data, path: file, kind } of files) {
+  return files.flatMap(({ data, path, kind }) => {
     const body = data[WORKFLOW_SECTION];
-    if (!isObject(body)) continue;
+    if (!isObject(body)) return [];
     if (isObject(body.modelSets)) sets.push(...Object.keys(body.modelSets).filter((name) => !sets.includes(name)));
     const { modelSet } = body;
-    if (typeof modelSet !== "string" || sets.includes(modelSet)) continue;
-    if (file !== edited && (dotted === "workflow.modelSet" || kind === "user")) continue;
-    throw new HarnessError(dotted === "workflow.modelSet"
+    return typeof modelSet !== "string" || sets.includes(modelSet) ? [] : [{ path, kind, modelSet, sets: [...sets] }];
+  });
+}
+
+/** A missing default set would stop every run. A change is refused only for what it breaks itself. */
+function refuseMissingSet(label: string, dotted: string, before: readonly LoadedFile[], after: readonly LoadedFile[], edited: string): void {
+  const chooses = dotted === "workflow.modelSet";
+  if (!chooses && !/^workflow(?:\.modelSets(?:\..*)?)?$/.test(dotted)) return;
+  const earlier = missingSets(before);
+  for (const { path: file, kind, modelSet, sets } of missingSets(after)) {
+    if (chooses ? file !== edited : earlier.some((one) => one.path === file && one.modelSet === modelSet)) continue;
+    throw new HarnessError(chooses
       ? `${label}: no saved set is named '${modelSet}'${kind === "user" ? ` in ${file}` : ""} (expected one of: ${sets.join(", ")})`
       : `${label}: workflow.modelSet still uses '${modelSet}'; change or unset workflow.modelSet first`, "USAGE", 2);
   }
@@ -1505,19 +1510,19 @@ function workflowRows(explicit: string | undefined, files: readonly LoadedFile[]
     .map(({ key, value, source }) => ({ key: `${WORKFLOW_SECTION}.${key}`, value, source }));
 }
 
-/** A problem that was there before the change is a warning; a new one is refused. */
+/** Settings that did not resolve before the change either can still be edited, one key at a time. */
 function workflowRowsAfter(explicit: string | undefined, before: readonly LoadedFile[], after: readonly LoadedFile[]): ResolvedRow[] {
   try {
     return workflowRows(explicit, after);
   } catch (error) {
-    let earlier: unknown;
+    let broken = false;
     try {
       resolveWorkflowSettings(explicit, {}, process.env, before);
-    } catch (found) {
-      earlier = found;
+    } catch {
+      broken = true;
     }
-    if (!(error instanceof HarnessError && earlier instanceof HarnessError && earlier.message === error.message)) throw error;
-    process.stderr.write(`config: warning: workflow runs still stop here: ${error.message}\n`);
+    if (!broken) throw error;
+    process.stderr.write(`config: warning: workflow runs still stop here: ${error instanceof Error ? error.message : String(error)}\n`);
     return [];
   }
 }
@@ -1669,7 +1674,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
   }
   const updated: LoadedFile = { path: target, kind, data: doc };
   const after = files.some((f) => f.path === target) ? files.map((f) => (f.path === target ? updated : f)) : candidates.flatMap((c) => c.path === target ? [updated] : files.filter((f) => f.path === c.path));
-  refuseMissingSet(`config --${v.set !== undefined ? "set" : "unset"} ${dotted}`, dotted, after, target);
+  refuseMissingSet(`config --${v.set !== undefined ? "set" : "unset"} ${dotted}`, dotted, files, after, target);
   for (const f of after) for (const msg of configProblems(f, tables)) process.stderr.write(`config: warning: ${msg}\n`);
   // #77: the edited profile, merged across the files as `ach run --profile`
   // would see it, must pass the agent's own validation before it is saved.

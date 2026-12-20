@@ -107,9 +107,10 @@ export const PROVIDER_KEY_VARIABLES = [
 /** Every host takes its prompt as one argument, and systems limit those. */
 export function promptTooLong(prompt: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | undefined {
   const bytes = Buffer.byteLength(prompt);
-  // Linux limits one argument to 128 KiB, macOS all arguments and the environment to 1 MiB.
+  // Linux limits one argument to 128 KiB, macOS all arguments and the environment
+  // to 1 MiB. Node itself fails somewhat below that, and some hosts are Node scripts.
   const environment = () => Object.entries(env).reduce((sum, [name, value]) => sum + Buffer.byteLength(`${name}=${value}`) + 9, 0);
-  const most = platform === "win32" ? 30_000 : platform === "linux" ? 131_000 : 1024 * 1024 - 32 * 1024 - environment();
+  const most = platform === "win32" ? 30_000 : platform === "linux" ? 131_000 : 1024 * 1024 - 128 * 1024 - environment();
   return bytes <= most ? undefined
     : `The prompt is ${bytes} bytes and this system can hand a host at most ${most}. Put the long part in a file and attach it`;
 }

@@ -12,7 +12,7 @@ ach workflow --prompt-file brief.md --dry-run
 ach workflow models
 ```
 
-The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end. A prompt too long for this system to hand to a host (about 128 KB on Linux, just under 1 MB on macOS) is refused; put the long part in a file and attach it. When the answers together are too long for the judge, it gets them in a file.
+The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end. A prompt too long for this system to hand to a host (about 128 KB on Linux, about 900 KB on macOS) is refused; put the long part in a file and attach it. When the answers together are too long for the judge, it gets them in a file.
 
 **Choosing models.** `--models` takes `host:model[@effort][@<n>m]`, or a name that fits exactly one model, such as `opus` or `"6.2 sol"`. Without its own effort, a chosen model uses `--effort` or the saved effort, else medium. Exact ids are sent as written. A name is looked up in the built-in panel, your saved sets, and the lists that Codex and Antigravity print. If it fits no model or several, the run stops with exit code 2, lists the candidates, and starts nothing. ach never swaps in another model. `--model-set <name>` uses a saved set, and `--model-set default` the built-in panel.
 

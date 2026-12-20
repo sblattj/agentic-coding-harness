@@ -399,6 +399,15 @@ describe("saved settings", () => {
     const runDir = (JSON.parse(chosen.stdout) as { settings: { key: string; value: unknown; source: string }[] }).settings.find(({ key }) => key === "runDir")!;
     assert.deepEqual([runDir.value, runDir.source], [join(folder, "state", "workflows"), `file:${file} (stateDir)`]);
     assert.equal((await dry()).code, 2);
+    const user = await f.ach(["config", "--user", "--set", "workflow.modelSets.ok", SOL]);
+    assert.equal(user.code, 0, user.stderr);
+
+    await save({ foo: 1, bar: 2 });
+    for (const key of ["foo", "bar"]) {
+      const { code, stderr } = await f.ach(["config", "--unset", `workflow.${key}`]);
+      assert.equal(code, 0, stderr);
+    }
+    assert.equal((await dry()).code, 0);
   });
 
   it("refuses a bad value with the choices and leaves the file as it was", async (t) => {
@@ -643,6 +652,7 @@ if (process.env.ACH_TEST_HANG !== "message") say({ type: "result", subtype: "suc
     assert.equal(promptTooLong("x".repeat(131_000), {}, "linux"), undefined);
     assert.match(promptTooLong("x".repeat(131_073), {}, "linux")!, /at most 131000/);
     assert.equal(promptTooLong("x".repeat(900_000), {}, "darwin"), undefined);
+    assert.match(promptTooLong("x".repeat(950_000), {}, "darwin")!, /950000 bytes/);
     assert.match(promptTooLong("x".repeat(900_000), { BIG: "x".repeat(200_000) }, "darwin")!, /900000 bytes/);
   });
 
