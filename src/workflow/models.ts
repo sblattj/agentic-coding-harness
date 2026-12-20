@@ -1,10 +1,10 @@
 // Which models can be asked, and what a name on the command line means.
 // A name either finds exactly one model or the run stops: nothing is guessed
 // and no other model is ever used instead.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { EFFORT_LEVELS } from "../core/effort.ts";
 import { HarnessError } from "../core/types.ts";
+import { signalGroup } from "./hosts.ts";
 import { formatMember, memberId, parseMemberSpec, splitList, WORKFLOW_HOSTS, type Member, type MemberSpec } from "./settings.ts";
 
 type Host = Member["host"];
@@ -27,7 +27,34 @@ export interface HostModels {
 
 const KNOWN_CLAUDE = ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"];
 const LIST_TIMEOUT_MS = 20_000;
-const exec = promisify(execFile);
+
+/** A host CLI's stdout. Its whole process group is stopped at the time limit, so no child of it stays behind. */
+export function hostOutput(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], detached: process.platform !== "win32" });
+    let stdout = "", late = false;
+    const interrupted = (signal: NodeJS.Signals) => {
+      done();
+      // Its own group does not get the terminal's Ctrl-C, and a listener here turns off the default exit.
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    const timer = setTimeout(() => { late = true; signalGroup(child, "SIGKILL"); }, timeoutMs);
+    const done = () => {
+      clearTimeout(timer);
+      process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
+      signalGroup(child, "SIGKILL");
+    };
+    process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.once("error", (error) => { done(); reject(error); });
+    child.once("close", (code, signal) => {
+      done();
+      if (late) reject(new Error(`no answer in ${timeoutMs / 1000} s`));
+      else if (code !== 0) reject(new Error(`it exited with ${code ?? signal}`));
+      else resolve(stdout);
+    });
+  });
+}
 
 export function parseCodexModels(stdout: string): KnownModel[] {
   const start = stdout.indexOf("{");
@@ -63,8 +90,7 @@ export function splitTier(id: string): { model: string; effort?: string } {
 async function liveList(host: "codex" | "agy", fallback: HostModels): Promise<HostModels> {
   const [args, parse] = host === "codex" ? [["debug", "models"], parseCodexModels] as const : [["models"], parseAgyModels] as const;
   try {
-    const { stdout } = await exec(host, [...args], { timeout: LIST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-    const models = parse(stdout);
+    const models = parse(await hostOutput(host, args, LIST_TIMEOUT_MS));
     if (models.length === 0) throw new Error("its list is empty");
     return { host, source: "live", models };
   } catch (error) {

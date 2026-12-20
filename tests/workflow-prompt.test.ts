@@ -14,7 +14,7 @@ import { ClaudeCodeAdapter } from "../src/adapters/claude.ts";
 import { GeminiAdapter } from "../src/adapters/gemini.ts";
 import { checkPassed } from "../src/workflow/check.ts";
 import { promptTooLong, sameModel, watchTurnEnd } from "../src/workflow/hosts.ts";
-import { matchModels, parseAgyModels, parseCodexModels } from "../src/workflow/models.ts";
+import { hostOutput, matchModels, parseAgyModels, parseCodexModels } from "../src/workflow/models.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
 import { FakeChild, fakeSpawnFn, type FakeSpawnCall } from "./helpers/fake-child.ts";
 
@@ -497,6 +497,23 @@ describe("model names", () => {
     const unknown = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--models", "zeta"], live);
     assert.equal(unknown.code, 2);
     assert.match(unknown.stderr, /codex debug models` gave no list: the CLI is not installed/);
+  });
+  it("leaves no child of a host behind when its list takes too long", { skip: process.platform === "win32" }, async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "ach-list-test-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const note = join(cwd, "pid"), before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    // The host starts a child that keeps its output open, like a wrapper script does.
+    const script = `printf 'half'; sleep 60 & printf '%s' "$!" > '${note}'; wait`;
+    await assert.rejects(hostOutput("/bin/sh", ["-c", script], 1500), /no answer in 1\.5 s/);
+    const pid = Number(await readFile(note, "utf8"));
+    assert.ok(pid > 0);
+    const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    for (let i = 0; i < 50 && !gone(); i++) await new Promise((done) => setTimeout(done, 100));
+    assert.ok(gone(), `process ${pid} is still there`);
+
+    assert.equal(await hostOutput("/bin/sh", ["-c", "printf 'caf\\303\\251'"], 5000), "caf\u00e9");
+    await assert.rejects(hostOutput("/bin/sh", ["-c", "exit 3"], 5000), /exited with 3/);
+    assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], before);
   });
 });
 

@@ -133,7 +133,7 @@ export function ownFolderPlan(host: ResolvedMember["host"], own: OwnFolder): { a
 
 const hashPrompt = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+export function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) return;
   try {
     if (process.platform === "win32") child.kill(signal);
