@@ -10,7 +10,7 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 - `--models` takes exact ids or a name that fits one model (`opus`, `"6.2 sol"`). A name that fits none or several stops the run with the candidates. `ach workflow models` lists the known ids.
 - Every workflow setting can be saved from the command line: `ach config --set workflow.<key>`, named sets with `workflow.modelSets.<name>`, `--user` for every folder, `--show workflow` for values and sources, and `--check` for mistakes. `ach workflow --prompt ... --dry-run` prints the models, limits and the source of each value, and starts nothing.
 - The workflow report shows the model each host really used, effort, collected files with picture previews, and the first check. Codex totals include its sub-agents.
-- A host that gave its answer and then sat idle until the time limit is `finished-then-idled` and its answer counts.
+- A host that reported the end of its turn but kept running until the time limit is `finished-then-idled` and its answer counts.
 - `harness_workflow_run` takes the same options over MCP, with `dryRun`.
 
 ### Fixed

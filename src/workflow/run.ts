@@ -315,11 +315,12 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       save();
       const reply = replies?.[key] ?? (isJudge ? undefined : replies?.["*"]);
       if (given !== undefined && !isJudge && run.config.check) {
-        target.check = await firstCheck(member, file, given.attachments.some(({ picture }) => picture), fixture.check);
+        target.check = await firstCheck(member, file, given.attachments.some(({ picture }) => picture), fixture.check)
+          .catch((error: unknown): CheckResult => ({ passed: false, picture: false, tokens: {}, elapsedMs: 0, reason: errorText(error) }));
         save();
       }
-      const { raw, idleAfterAnswer, ...result } = target.check?.passed === false
-        ? { raw: "", idleAfterAnswer: false, tokens: {}, ...notChecked(target.check) }
+      const request = async (): Promise<HostResult> => target.check?.passed === false
+        ? { raw: "", tokens: {}, ...notChecked(target.check) }
         : given === undefined
           ? await runHost({
               member, prompt: input, mock: run.config.mock, cwd: run.cwd, deny: options.deny ?? [], fixture: reply,
@@ -327,6 +328,8 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
               signal: controller.signal, smokeTool: probe?.tool,
             })
           : await runInOwnFolder(target, input, isJudge, file, given.attachments, reply);
+      // One member's broken folder must not cost the others their answers.
+      const { raw, idleAfterAnswer, ...result } = await request().catch((error: unknown): HostResult => ({ state: "error", reason: errorText(error), raw: "", tokens: {} }));
       Object.assign(target, result);
       if (idleAfterAnswer && given !== undefined && (isJudge || !run.config.files || target.collected?.files.length)) {
         target.state = "finished-then-idled";
@@ -348,6 +351,11 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       save();
       progress?.(`Step ${number} ${isJudge ? "judge " : ""}${id}: ${target.smoke ?? target.state} (${target.elapsedMs} ms)${target.reason ? `: ${target.reason}` : ""}`);
       return raw;
+    }
+
+    function cleanUp(folder: string): void {
+      const problem = removeWorkFolder(folder);
+      if (problem !== undefined) progress?.(problem);
     }
 
     /** Prompt runs: an empty folder outside any project, gone once its files are copied. */
@@ -378,7 +386,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
         }
         return result;
       } finally {
-        removeWorkFolder(folder);
+        cleanUp(folder);
       }
     }
 
@@ -403,7 +411,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
           ...(observed ? { observed } : {}), ...(problem === undefined ? {} : { reason: problem }),
         };
       } finally {
-        removeWorkFolder(folder);
+        cleanUp(folder);
       }
     }
 
@@ -413,7 +421,10 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
 
     let final: string | null = null;
     try {
-      await Promise.all(Object.values(members).map((member) => ask(member, prompt, false)));
+      // All of them end before a failure is passed on, so no host is left running.
+      const asked = await Promise.allSettled(Object.values(members).map((member) => ask(member, prompt, false)));
+      const broken = asked.find((one) => one.status === "rejected");
+      if (broken !== undefined) throw broken.reason;
       const tally = probe
         ? { fields: {}, invalid: [], timedOut: Object.entries(members).filter(([, member]) => member.state === "timeout").map(([id]) => id) }
         : tallyAnswers(members);

@@ -12,7 +12,7 @@ ach workflow --prompt-file brief.md --dry-run
 ach workflow models
 ```
 
-The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end.
+The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end. A prompt too long for this system to hand to a host (about 128 KB on Linux, just under 1 MB on macOS) is refused; put the long part in a file and attach it.
 
 **Choosing models.** `--models` takes `host:model[@effort][@<n>m]`, or a name that fits exactly one model, such as `opus` or `"6.2 sol"`. Without its own effort, a chosen model uses `--effort` or the saved effort, else medium. Exact ids are sent as written. A name is looked up in the built-in panel, your saved sets, and the lists that Codex and Antigravity print. If it fits no model or several, the run stops with exit code 2, lists the candidates, and starts nothing. ach never swaps in another model. `--model-set <name>` uses a saved set, and `--model-set default` the built-in panel.
 
@@ -32,7 +32,7 @@ The first command asks the full panel. The prompt reaches every model byte for b
 
 **Report.** `report.html` shows, per model, the model asked for and the one observed, effort, state, time and tokens. Codex totals include its sub-agents. The observed model comes from the host's own record: Codex session files, Antigravity transcripts or Claude's stream. Other hosts show "not observable". If the main answer came from another model, the row says so and the answer stays.
 
-A host that gave its answer and then sat idle until the time limit is `finished-then-idled`, and its answer counts. With `--files` it must also have left a file. A host still working at the limit is a `timeout`.
+A host that reported the end of its turn but kept running until the time limit is `finished-then-idled`, and its answer counts. With `--files` it must also have left a file. A host still working at the limit is a `timeout`.
 
 `--judge off` ends the run after the answers. `--judge <model>` picks another judge.
 
@@ -69,6 +69,8 @@ ach config --user --unset workflow.files
 | `workflow.fixture` | `--fixture` | none |
 
 A flag beats the `AGENTIC_CODING_HARNESS_WORKFLOW_<KEY>` variable, which beats the folder's file, then the user file, then the built-in value. `--models` beats a saved set. `--dry-run` prints the models with their effort and limit, and where each value came from. It asks no model and writes nothing.
+
+A run warns on stderr when a saved panel is not used because a set is chosen, and when the folder's file attaches files, gives full access or shows API keys to the hosts. Look at those in a folder you did not set up yourself.
 
 ## Scripts
 

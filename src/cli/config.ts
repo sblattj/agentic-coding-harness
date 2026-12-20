@@ -1444,15 +1444,22 @@ async function editWorkflow(doc: Record<string, unknown>, dotted: string, raw: s
   doc[WORKFLOW_SECTION] = body;
 }
 
-/** A default set that no file defines would stop every run. */
-function refuseMissingSet(label: string, dotted: string, files: readonly LoadedFile[]): void {
+/**
+ * A default set that its file cannot see would stop every run. The user file
+ * sees only its own sets. A change is refused only for what it breaks itself.
+ */
+function refuseMissingSet(label: string, dotted: string, files: readonly LoadedFile[], edited: string): void {
   if (!/^workflow(?:\.modelSets?(?:\..*)?)?$/.test(dotted)) return;
-  const bodies = files.map(({ data }) => data[WORKFLOW_SECTION]).filter(isObject);
-  const sets = [BUILT_IN_SET, ...new Set(bodies.flatMap(({ modelSets }) => isObject(modelSets) ? Object.keys(modelSets) : []))];
-  for (const { modelSet } of bodies) {
+  const sets: string[] = [BUILT_IN_SET];
+  for (const { data, path: file, kind } of files) {
+    const body = data[WORKFLOW_SECTION];
+    if (!isObject(body)) continue;
+    if (isObject(body.modelSets)) sets.push(...Object.keys(body.modelSets).filter((name) => !sets.includes(name)));
+    const { modelSet } = body;
     if (typeof modelSet !== "string" || sets.includes(modelSet)) continue;
+    if (file !== edited && (dotted === "workflow.modelSet" || kind === "user")) continue;
     throw new HarnessError(dotted === "workflow.modelSet"
-      ? `${label}: no saved set is named '${modelSet}' (expected one of: ${sets.join(", ")})`
+      ? `${label}: no saved set is named '${modelSet}'${kind === "user" ? ` in ${file}` : ""} (expected one of: ${sets.join(", ")})`
       : `${label}: workflow.modelSet still uses '${modelSet}'; change or unset workflow.modelSet first`, "USAGE", 2);
   }
 }
@@ -1473,6 +1480,7 @@ async function checkConfig(explicit: string | undefined, tables: SectionTables):
   if (problems.length > 0) return { files, problems };
   try {
     const { config } = resolveWorkflowSettings(explicit, {}, process.env, files);
+    if (config.fixture !== undefined && !config.mock) problems.push("workflow.fixture requires workflow.mock true");
     for (const file of config.attach) if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) problems.push(`workflow.attach: no file at ${file}`);
     const members = savedMembers(files);
     if (!config.mock && members.length > 0) {
@@ -1480,7 +1488,7 @@ async function checkConfig(explicit: string | undefined, tables: SectionTables):
       for (const { host, source, models } of await listModels(members, { hosts })) {
         if (source !== "live") continue;
         const gone = new Set(members.filter((member) => member.host === host && !models.some(({ id, efforts }) =>
-          id === member.model || (member.model.startsWith(`${id}-`) && efforts?.includes(member.model.slice(id.length + 1))))).map(memberId));
+          id === member.model || (host === "agy" && member.model.startsWith(`${id}-`) && efforts?.includes(member.model.slice(id.length + 1))))).map(memberId));
         for (const id of gone) problems.push(`workflow: ${host} does not list ${id} (\`ach workflow models\` shows what it has)`);
       }
     }
@@ -1491,7 +1499,9 @@ async function checkConfig(explicit: string | undefined, tables: SectionTables):
 }
 
 function workflowRows(explicit: string | undefined, files: readonly LoadedFile[]): ResolvedRow[] {
-  return settingRows(resolveWorkflowSettings(explicit, {}, process.env, files))
+  const settings = resolveWorkflowSettings(explicit, {}, process.env, files);
+  for (const line of settings.warnings) process.stderr.write(`config: warning: ${line}\n`);
+  return settingRows(settings)
     .map(({ key, value, source }) => ({ key: `${WORKFLOW_SECTION}.${key}`, value, source }));
 }
 
@@ -1642,7 +1652,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
   }
   const updated: LoadedFile = { path: target, kind, data: doc };
   const after = files.some((f) => f.path === target) ? files.map((f) => (f.path === target ? updated : f)) : candidates.flatMap((c) => c.path === target ? [updated] : files.filter((f) => f.path === c.path));
-  refuseMissingSet(`config --${v.set !== undefined ? "set" : "unset"} ${dotted}`, dotted, after);
+  refuseMissingSet(`config --${v.set !== undefined ? "set" : "unset"} ${dotted}`, dotted, after, target);
   for (const f of after) for (const msg of configProblems(f, tables)) process.stderr.write(`config: warning: ${msg}\n`);
   // #77: the edited profile, merged across the files as `ach run --profile`
   // would see it, must pass the agent's own validation before it is saved.
@@ -1657,6 +1667,8 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
       }
     }
   }
+  // Before the write, so a change that cannot be resolved is not saved.
+  const rows = isWorkflowPath(dotted) ? workflowRows(explicit, after) : resolveRows({ tables, merged: mergeFiles(after, tables) });
   if (v["dry-run"]) {
     process.stderr.write(`config: dry run, ${target} not written\n`);
   } else {
@@ -1665,7 +1677,6 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
     process.stderr.write(`config: wrote ${target}\n`);
   }
   const shownCandidates = candidates.some((c) => c.path === target) ? candidates : [...candidates, { path: target, kind }];
-  const rows = isWorkflowPath(dotted) ? workflowRows(explicit, after) : resolveRows({ tables, merged: mergeFiles(after, tables) });
   process.stdout.write(renderResolved(after, shownCandidates, rows, v.json) + "\n");
   return 0;
 }

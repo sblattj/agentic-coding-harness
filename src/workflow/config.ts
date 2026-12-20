@@ -55,6 +55,10 @@ export interface WorkflowSettings {
   modelSet?: string;
   /** The chosen models as given, before defaults are filled in. Absent: the built-in panel. */
   chosen?: readonly Member[];
+  /** Every model the files, the environment or a flag names, chosen or not. */
+  named: readonly Member[];
+  /** What the caller should be told before a run starts. */
+  warnings: string[];
 }
 
 export function answerFile(member: Member): string {
@@ -117,11 +121,17 @@ export function resolveWorkflowSettings(
   const sources = Object.fromEntries(WORKFLOW_KEYS.map((key) => [key, "default"])) as SettingSources;
   const sets: Record<string, Member[]> = {};
   const setSources: Record<string, string> = {};
-  let configuredStateDir: string | undefined;
+  const named: Member[] = [];
+  let configuredStateDir: { path: string; source: string } | undefined;
+  let hiddenPanel: string | undefined;
 
   const apply = (values: WorkflowConfig, source: (key: WorkflowKey) => string) => {
     // panel and modelSet both choose the models: the later layer's choice
     // wins, and inside one layer the named set does.
+    if (values.modelSet !== undefined || values.panel !== undefined) {
+      hiddenPanel = values.modelSet !== undefined && values.panel !== undefined ? source("panel") : undefined;
+    }
+    named.push(...values.panel ?? [], ...Object.values(values.modelSets ?? {}).flat(), ...(values.judge === undefined || values.judge === "off" ? [] : [values.judge]));
     if (values.modelSet !== undefined) { delete merged.panel; sources.panel = "default"; }
     else if (values.panel !== undefined) { delete merged.modelSet; sources.modelSet = "default"; }
     for (const key of WORKFLOW_KEYS) {
@@ -139,7 +149,7 @@ export function resolveWorkflowSettings(
 
   for (const file of files) {
     const base = resolve(file.path, "..");
-    if (typeof file.data.stateDir === "string") configuredStateDir = resolvePath(file.data.stateDir, base);
+    if (typeof file.data.stateDir === "string") configuredStateDir = { path: resolvePath(file.data.stateDir, base), source: `file:${file.path}` };
     if (file.data.workflow === undefined) continue;
     const parsed = workflowConfigSchema.safeParse(file.data.workflow);
     if (!parsed.success) throw new Error(`config ${file.path}: workflow: ${parsed.error.message}`);
@@ -149,8 +159,11 @@ export function resolveWorkflowSettings(
   apply(resolvePaths(workflowConfigSchema.parse(flags), process.cwd()), () => "flag");
 
   const settings = { effort: merged.effort ?? "medium" as const, wallMinutes: merged.wallMinutes ?? 30 };
-  const root = env.AGENTIC_CODING_HARNESS_STATE_DIR ? stateDir() : configuredStateDir ?? stateDir();
-  if (merged.fixture !== undefined && !merged.mock) throw new Error("--fixture requires mock mode");
+  const fromEnv = Boolean(env.AGENTIC_CODING_HARNESS_STATE_DIR);
+  const root = fromEnv ? stateDir() : configuredStateDir?.path ?? stateDir();
+  if (merged.runDir === undefined && (fromEnv || configuredStateDir)) {
+    sources.runDir = fromEnv ? "env:AGENTIC_CODING_HARNESS_STATE_DIR" : `${configuredStateDir!.source} (stateDir)`;
+  }
   let members = merged.panel;
   if (merged.modelSet !== undefined && merged.modelSet !== BUILT_IN_SET) {
     if (!Object.hasOwn(sets, merged.modelSet)) {
@@ -174,8 +187,20 @@ export function resolveWorkflowSettings(
     check: merged.check ?? true,
     apiKeys: merged.apiKeys ?? false,
   };
+  const warnings: string[] = [];
+  if (hiddenPanel !== undefined) warnings.push(`workflow.panel (${hiddenPanel}) is not used, because workflow.modelSet chooses '${merged.modelSet}'`);
+  // A cloned project can carry a config file, so say what it adds to a run.
+  for (const { path } of files.filter(({ kind }) => kind === "project")) {
+    const own = (key: WorkflowKey) => sources[key] === `file:${path}`;
+    const risky = [
+      ...(own("attach") && config.attach.length ? [`attaches ${config.attach.join(", ")}`] : []),
+      ...(own("access") && config.access === "full" ? ["gives every model full access"] : []),
+      ...(own("apiKeys") && config.apiKeys ? ["lets hosts see provider API keys"] : []),
+    ];
+    if (risky.length) warnings.push(`${path} ${risky.join(" and ")}`);
+  }
   return {
-    config, sources, sets, setSources,
+    config, sources, sets, setSources, named, warnings,
     ...(merged.modelSet === undefined ? {} : { modelSet: merged.modelSet }),
     ...(members === undefined ? {} : { chosen: members }),
   };

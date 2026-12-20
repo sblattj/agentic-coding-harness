@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +13,7 @@ import { describe, it, type TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude.ts";
 import { GeminiAdapter } from "../src/adapters/gemini.ts";
 import { checkPassed } from "../src/workflow/check.ts";
-import { sameModel } from "../src/workflow/hosts.ts";
+import { promptTooLong, sameModel, watchTurnEnd } from "../src/workflow/hosts.ts";
 import { matchModels, parseAgyModels, parseCodexModels } from "../src/workflow/models.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
 import { FakeChild, fakeSpawnFn, type FakeSpawnCall } from "./helpers/fake-child.ts";
@@ -203,6 +203,27 @@ describe("files", () => {
     assert.match(judgePrompt, /files\/<member>\//);
     assert.match(judgePrompt, /out\/shot\.png/);
   });
+
+  it("leaves out a file over 20 MB", async (t) => {
+    const f = await setup(t);
+    const limit = 20 * 1024 * 1024;
+    const { step } = await f.ask(["--prompt", "Draw", "--files", "--models", SOL, "--judge", "off"], {
+      steps: { 1: { [SOL]: { answer: "made it", files: { "big.bin": "x".repeat(limit + 1), "most.bin": "x".repeat(limit) } } } },
+    });
+    const { collected } = step.members[SOL]!;
+    assert.deepEqual(collected!.files.map(({ path }) => path), ["most.bin"]);
+    assert.deepEqual(collected!.skipped.map(({ path, reason }) => [path, /20 MB/.test(reason)]), [["big.bin", true]]);
+  });
+
+  it("skips a model that cannot read the test picture", async (t) => {
+    const f = await setup(t);
+    await writeFile(join(f.project, "ref.png"), PIXEL);
+    const { step, code } = await f.ask(["--prompt", "x", "--attach", "ref.png", "--models", PAIR, "--judge", "off"], { check: { [SOL]: { answer: "I see no picture" } } });
+    assert.equal(code, 0);
+    assert.equal(step.members[SOL]!.state, "skipped");
+    assert.match(step.members[SOL]!.reason!, /could not read the code in the test picture/);
+    assert.equal(step.members[OPUS]!.state, "done");
+  });
 });
 
 describe("saved settings", () => {
@@ -293,6 +314,84 @@ describe("saved settings", () => {
     assert.equal(existsSync(f.runs), false);
   });
 
+  it("takes panel, mock and fixture from the same layers", async (t) => {
+    const f = await setup(t);
+    const off = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "" };
+    const user = `file:${join(f.home, ".config/agentic-coding-harness/config.json")}`, project = `file:${join(f.project, ".ach/config.json")}`;
+    const plan = async (more: Record<string, string>, ...flags: string[]) => {
+      const { stdout, stderr, code } = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--json", ...flags], { ...off, ...more });
+      assert.equal(code, 0, stderr);
+      const { models, modelsSource, settings } = JSON.parse(stdout) as { models: { id: string }[]; modelsSource: string; settings: { key: string; value: unknown; source: string }[] };
+      const row = (key: string) => { const { value, source } = settings.find((one) => one.key === key)!; return [value, source]; };
+      return { panel: [models.map(({ id }) => id).join(), modelsSource], mock: row("mock"), fixture: row("fixture") };
+    };
+    const save = async (key: string, value: string, ...where: string[]) => {
+      const { code, stderr } = await f.ach(["config", ...where, "--set", `workflow.${key}`, value], off);
+      assert.equal(code, 0, stderr);
+    };
+    const a = join(f.cwd, "a.json"), b = join(f.cwd, "b.json"), c = join(f.cwd, "c.json"), d = join(f.cwd, "d.json");
+    await save("panel", SOL, "--user");
+    await save("mock", "true", "--user");
+    await save("fixture", a, "--user");
+    assert.deepEqual(await plan({}), { panel: [SOL, user], mock: [true, user], fixture: [a, user] });
+    await save("panel", OPUS);
+    await save("mock", "true");
+    await save("fixture", b);
+    assert.deepEqual(await plan({}), { panel: [OPUS, project], mock: [true, project], fixture: [b, project] });
+    const name = "AGENTIC_CODING_HARNESS_WORKFLOW_";
+    const env = { [`${name}PANEL`]: NEON, [`${name}MOCK`]: "true", [`${name}FIXTURE`]: c };
+    assert.deepEqual(await plan(env), { panel: [NEON, `env:${name}PANEL`], mock: [true, `env:${name}MOCK`], fixture: [c, `env:${name}FIXTURE`] });
+    assert.deepEqual(await plan(env, "--models", SOL, "--mock", "--fixture", d), { panel: [SOL, "flag"], mock: [true, "flag"], fixture: [d, "flag"] });
+  });
+
+  it("shows and saves a fixture without mock mode, and refuses only the run", async (t) => {
+    const f = await setup(t);
+    const off = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "" };
+    const set = await f.ach(["config", "--set", "workflow.fixture", "answers.json"], off);
+    assert.equal(set.code, 0, set.stderr);
+    assert.equal((await f.ach(["config", "--show"], off)).code, 0);
+    const run = await f.ach(["workflow", "--prompt", "x", "--models", SOL], off);
+    assert.equal(run.code, 2);
+    assert.match(run.stderr, /requires mock mode/);
+    const check = await f.ach(["config", "--check"], off);
+    assert.equal(check.code, 1);
+    assert.match(check.stdout, /workflow\.fixture requires workflow\.mock/);
+  });
+
+  it("keeps the user file free of sets that only one folder has", async (t) => {
+    const f = await setup(t);
+    assert.equal((await f.ach(["config", "--set", "workflow.modelSets.here", SOL])).code, 0);
+    const refused = await f.ach(["config", "--user", "--set", "workflow.modelSet", "here"]);
+    assert.equal(refused.code, 2);
+    assert.match(refused.stderr, /no saved set is named 'here' in .*expected one of: default/);
+    assert.equal(existsSync(join(f.home, ".config", "agentic-coding-harness", "config.json")), false);
+    assert.equal((await f.ach(["config", "--set", "workflow.modelSet", "here"])).code, 0);
+  });
+
+  it("says which saved values are not used, and what a folder's file adds to a run", async (t) => {
+    const f = await setup(t);
+    const folder = join(f.project, ".ach");
+    await mkdir(folder);
+    await writeFile(join(f.project, "ref.png"), PIXEL);
+    const file = join(folder, "config.json");
+    const save = (workflow: object, rest: object = {}) => writeFile(file, JSON.stringify({ ...rest, workflow }));
+    const dry = (...flags: string[]) => f.ach(["workflow", "--prompt", "x", "--dry-run", ...flags]);
+
+    await save({ panel: [{ host: "codex", model: "gpt-6.2-sol" }], modelSet: "default", attach: ["../ref.png"], access: "full", apiKeys: true });
+    const warned = await dry();
+    assert.equal(warned.code, 0, warned.stderr);
+    assert.match(warned.stderr, /workflow\.panel \(file:.*\) is not used, because workflow\.modelSet chooses 'default'/);
+    assert.match(warned.stderr, /config\.json attaches .*ref\.png and gives every model full access and lets hosts see provider API keys/);
+    assert.doesNotMatch((await dry("--models", SOL, "--access", "workspace", "--no-api-keys", "--attach", "ref.png")).stderr, /warning/);
+
+    await save({ modelSet: "gone" }, { stateDir: "state" });
+    const chosen = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--json", "--models", SOL], { AGENTIC_CODING_HARNESS_STATE_DIR: "", AGENTIC_CODING_HARNESS_WORKFLOW_RUN_DIR: "" });
+    assert.equal(chosen.code, 0, chosen.stderr);
+    const runDir = (JSON.parse(chosen.stdout) as { settings: { key: string; value: unknown; source: string }[] }).settings.find(({ key }) => key === "runDir")!;
+    assert.deepEqual([runDir.value, runDir.source], [join(folder, "state", "workflows"), `file:${file} (stateDir)`]);
+    assert.equal((await dry()).code, 2);
+  });
+
   it("refuses a bad value with the choices and leaves the file as it was", async (t) => {
     const f = await setup(t);
     const file = join(f.project, ".ach", "config.json");
@@ -362,9 +461,24 @@ describe("model names", () => {
     assert.deepEqual(find("opus 5"), []);
   });
   it("accepts a dated id for the model asked for, and no other model", () => {
-    assert.equal(sameModel("claude-opus-5-5", "claude-opus-5-5-20261101"), true);
-    assert.equal(sameModel("gemini-4-neon", "gemini-4-neon-high"), true);
-    assert.equal(sameModel("gpt-6.2-sol", "gpt-6.2-sol-mini"), false);
+    assert.equal(sameModel("claude", "claude-opus-5-5", "claude-opus-5-5-20261101"), true);
+    assert.equal(sameModel("agy", "gemini-4-neon", "gemini-4-neon-high"), true);
+    assert.equal(sameModel("codex", "gpt-6.2-sol", "gpt-6.2-sol-mini"), false);
+    assert.equal(sameModel("agy", "gemini-4-neon-high", "gemini-4-neon-low"), false);
+    assert.equal(sameModel("codex", "gpt-6.2-codex", "gpt-6.2-codex-high"), false);
+  });
+  it("still finds the known models when a host gives no list", async (t) => {
+    const f = await setup(t);
+    const live = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "" };
+    assert.equal((await f.ach(["config", "--set", "workflow.modelSets.mine", "codex:gpt-6.9-nova"])).code, 0);
+    for (const name of ["6.2 sol", "nova"]) {
+      const { code, stdout, stderr } = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--models", name], live);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, name === "nova" ? /codex:gpt-6\.9-nova/ : /codex:gpt-6\.2-sol/);
+    }
+    const unknown = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--models", "zeta"], live);
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.stderr, /codex debug models` gave no list: the CLI is not installed/);
   });
 });
 
@@ -394,15 +508,27 @@ describe("real host processes", () => {
   // Prints what it was started with, then a claude stream.
   const CLAUDE = `const fs = require("fs");
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.ACH_TEST_LOG, JSON.stringify({ args, cwd: process.cwd(), files: fs.readdirSync("."), keys: Object.keys(process.env).filter((k) => /API_KEY|AUTH_TOKEN/.test(k)) }) + "\\n");
+fs.appendFileSync(process.env.ACH_TEST_LOG, JSON.stringify({ args, cwd: process.cwd(), files: fs.readdirSync("."), keys: Object.keys(process.env).filter((k) => /API_KEY|AUTH_TOKEN|USE_BEDROCK/.test(k)) }) + "\\n");
 const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
 const prompt = args.at(-2) === "--" ? args.at(-1) : args[args.indexOf("-p") + 1];
+const model = args[args.indexOf("--model") + 1];
 const answer = (/\\b[2-9]{5}\\b/.exec(prompt) || ["Blue"])[0];
-say({ type: "system", subtype: "init", session_id: "s1", model: "claude-opus-5-5", tools: [] });
-say({ type: "assistant", session_id: "s1", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: answer }], usage: { input_tokens: 3, output_tokens: 2 } } });
-if (process.env.ACH_TEST_TOOL) say({ type: "assistant", session_id: "s1", message: { id: "m2", role: "assistant", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 99" } }] } });
+say({ type: "system", subtype: "init", session_id: "s1", model, tools: [] });
+say({ type: "assistant", session_id: "s1", message: { id: "m1", role: "assistant", model, content: [{ type: "text", text: answer }], usage: { input_tokens: 3, output_tokens: 2 } } });
+const folder = process.cwd();
+if (process.env.ACH_TEST_BREAK && model === "claude-opus-5-5") {
+  if (process.env.ACH_TEST_BREAK === "readonly") {
+    fs.mkdirSync("mod");
+    fs.writeFileSync("mod/a.txt", "x");
+    fs.chmodSync("mod", 0o555);
+  } else {
+    process.chdir("/");
+    fs.rmdirSync(folder);
+    if (process.env.ACH_TEST_BREAK !== "gone") fs.symlinkSync(process.env.ACH_TEST_BREAK, folder);
+  }
+}
 if (process.env.ACH_TEST_HANG) setInterval(() => {}, 1000);
-else say({ type: "result", subtype: "success", is_error: false, session_id: "s1", result: answer, num_turns: 1, duration_ms: 1, usage: { input_tokens: 3, output_tokens: 2 }, modelUsage: { "claude-opus-5-5": { inputTokens: 3, outputTokens: 2 } } });
+if (process.env.ACH_TEST_HANG !== "message") say({ type: "result", subtype: "success", is_error: false, session_id: "s1", result: answer, num_turns: 1, duration_ms: 1, usage: { input_tokens: 3, output_tokens: 2 }, modelUsage: { [model]: { inputTokens: 3, outputTokens: 2 } } });
 `;
 
   it("starts each request in an empty folder of its own, without provider keys unless asked", async (t) => {
@@ -410,7 +536,7 @@ else say({ type: "result", subtype: "success", is_error: false, session_id: "s1"
     await f.host("claude", CLAUDE);
     await writeFile(join(f.project, "ref.png"), PIXEL);
     const log = join(f.cwd, "log");
-    const more = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "false", ACH_TEST_LOG: log, ANTHROPIC_API_KEY: "test", OPENAI_API_KEY: "test" };
+    const more = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "false", ACH_TEST_LOG: log, ANTHROPIC_API_KEY: "test", OPENAI_API_KEY: "test", OPENROUTER_API_KEY: "test", CLAUDE_CODE_USE_BEDROCK: "1" };
     const args = ["--prompt", "- a list", "--models", OPUS, "--judge", "off", "--files", "--attach", "ref.png"];
     const { step } = await f.ask([...args, "--no-check"], undefined, more);
     assert.equal(step.members[OPUS]!.state, "done", step.members[OPUS]!.reason);
@@ -428,22 +554,74 @@ else say({ type: "result", subtype: "success", is_error: false, session_id: "s1"
     await f.ask(["--prompt", "x", "--models", OPUS, "--judge", "off", "--api-keys"], undefined, more);
     const withKeys = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { keys: string[]; files: string[] });
     assert.equal(withKeys.length, 2);
-    assert.deepEqual(withKeys[1]!.keys.sort(), ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]);
+    assert.deepEqual(withKeys[1]!.keys.sort(), ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]);
   });
 
-  it("counts an answer whose host then sat idle, but not one with a tool still running", async (t) => {
+  it("counts an answer whose host then sat idle, but not one that only said something", async (t) => {
     const f = await setup(t);
     await f.host("claude", CLAUDE);
     const more = { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "false", ACH_TEST_LOG: join(f.cwd, "log"), ACH_TEST_HANG: "1" };
     const args = ["--prompt", "x", "--models", `${OPUS}@0.1m`, "--judge", "off", "--no-check"];
     const [idle, busy, empty] = await Promise.all([
-      f.ask(args, undefined, more), f.ask(args, undefined, { ...more, ACH_TEST_TOOL: "1" }), f.ask([...args, "--files"], undefined, more),
+      f.ask(args, undefined, more), f.ask(args, undefined, { ...more, ACH_TEST_HANG: "message" }), f.ask([...args, "--files"], undefined, more),
     ]);
     assert.equal(idle.step.members[OPUS]!.state, "finished-then-idled");
     assert.equal(idle.code, 0);
     assert.equal(busy.step.members[OPUS]!.state, "timeout");
     assert.equal(busy.code, 3);
     assert.equal(empty.step.members[OPUS]!.state, "timeout");
+  });
+
+  it("knows the end of a turn from each host's own record", () => {
+    const said = (...records: unknown[]) => {
+      const turn = watchTurnEnd();
+      const text = records.map((record) => JSON.stringify(record)).join("\n");
+      for (let at = 0; at < text.length; at += 7) turn.feed(text.slice(at, at + 7));
+      return turn.ended();
+    };
+    const message = { type: "item.completed", item: { type: "agent_message", text: "I will look first." } };
+    assert.equal(said(message), false);
+    assert.equal(said(message, { type: "turn.completed", usage: {} }), true);
+    assert.equal(said({ type: "turn.completed" }, { type: "item.started" }), false);
+    assert.equal(said({ duration_api_ms: 1, type: "result", is_error: false }, { type: "system" }), true);
+    assert.equal(said({ type: "result", is_error: true }), false);
+    assert.equal(said({ event: "result", result: { status: "SUCCESS", response: "Blue" } }), true);
+    assert.equal(said({ event: "result", result: { status: "ERROR" } }), false);
+  });
+
+  it("keeps every answer when one model breaks its own folder", async (t) => {
+    const f = await setup(t);
+    await f.host("claude", CLAUDE);
+    const FABLE = "claude:claude-fable-5-2", outside = join(f.cwd, "outside"), log = join(f.cwd, "log");
+    await mkdir(outside);
+    await writeFile(join(outside, "private.txt"), "private");
+    for (const broken of ["readonly", "gone", outside]) {
+      const { step, code, dir } = await f.ask(["--prompt", "x", "--models", `${OPUS},${FABLE}`, "--judge", "off", "--no-check"], undefined,
+        { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "false", ACH_TEST_LOG: log, ACH_TEST_BREAK: broken });
+      assert.equal(code, 0, broken);
+      for (const id of [OPUS, FABLE]) assert.equal(step.members[id]!.state, "done", `${broken}: ${step.members[id]!.reason}`);
+      const { collected } = step.members[OPUS]!;
+      if (broken === "readonly") assert.deepEqual(collected!.files.map(({ path }) => path), ["mod/a.txt"]);
+      else assert.deepEqual([collected!.files, collected!.skipped[0]!.reason], [[], "the model removed or replaced its folder"]);
+      assert.equal((await readdir(dir, { recursive: true })).some((path) => path.endsWith("private.txt")), false);
+    }
+    assert.equal(await readFile(join(outside, "private.txt"), "utf8"), "private");
+    for (const line of (await readFile(log, "utf8")).trim().split("\n")) {
+      assert.equal(existsSync((JSON.parse(line) as { cwd: string }).cwd), false);
+    }
+  });
+
+  it("refuses a prompt that no host could be started with", async (t) => {
+    const f = await setup(t);
+    await writeFile(join(f.project, "long.md"), "x".repeat(2 * 1024 * 1024));
+    const { code, stderr } = await f.ach(["workflow", "--prompt-file", "long.md"], { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "" });
+    assert.equal(code, 2);
+    assert.match(stderr, /The prompt is 2097152 bytes .* attach it/);
+    assert.equal(existsSync(f.runs), false);
+    assert.equal(promptTooLong("x".repeat(131_000), {}, "linux"), undefined);
+    assert.match(promptTooLong("x".repeat(131_073), {}, "linux")!, /at most 131000/);
+    assert.equal(promptTooLong("x".repeat(900_000), {}, "darwin"), undefined);
+    assert.match(promptTooLong("x".repeat(900_000), { BIG: "x".repeat(200_000) }, "darwin")!, /900000 bytes/);
   });
 
   it("codex starts outside git with the picture, and its child sessions are in the total", async (t) => {

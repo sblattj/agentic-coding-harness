@@ -5,8 +5,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
 import { DEFAULT_PANEL, resolveWorkflowConfig, resolveWorkflowSettings, settingRows, type ResolvedMember, type WorkflowConfigFlags, type WorkflowSettings } from "../workflow/config.ts";
+import { promptTooLong } from "../workflow/hosts.ts";
 import { listModels, resolutionLines, resolveModelNames, type HostModels } from "../workflow/models.ts";
-import { BUILT_IN_SET, formatMember, memberId, parseWorkflowValue, type Member, type WorkflowKey } from "../workflow/settings.ts";
+import { BUILT_IN_SET, DEFAULT_JUDGE, formatMember, memberId, parseWorkflowValue, type Member, type WorkflowKey } from "../workflow/settings.ts";
 import { checkAttachments } from "../workflow/workspace.ts";
 import { executeRun, prepareRun, readRun, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
 import { smokeTable } from "../workflow/report.ts";
@@ -83,8 +84,8 @@ export async function planWorkflow(
   const resolved: WorkflowConfigFlags = { ...flags };
   const lookups: string[] = [];
   if (request.models !== undefined || (request.judge !== undefined && request.judge !== "off")) {
-    const saved = resolveWorkflowSettings(configPath, flags);
-    const configured = [...DEFAULT_PANEL, ...saved.config.panel, saved.config.judge, ...Object.values(saved.sets).flat()];
+    const saved = resolveWorkflowSettings(configPath, request.models === undefined ? flags : { ...flags, modelSet: BUILT_IN_SET });
+    const configured = [...DEFAULT_PANEL, DEFAULT_JUDGE, ...saved.named];
     const find = async (names: string | string[], label: string): Promise<Member[]> => {
       const found = await resolveModelNames(names, label, configured, saved.config.mock);
       lookups.push(...resolutionLines(found));
@@ -95,7 +96,12 @@ export async function planWorkflow(
   }
   if (request.judge === "off") resolved.judge = "off";
   const settings = resolveWorkflowSettings(configPath, resolved);
-  if (options.prompt !== undefined) checkAttachments(settings.config.attach);
+  if (settings.config.fixture !== undefined && !settings.config.mock) throw usage("--fixture requires mock mode (--mock)");
+  if (options.prompt !== undefined) {
+    checkAttachments(settings.config.attach);
+    const tooLong = settings.config.mock ? undefined : promptTooLong(options.prompt);
+    if (tooLong !== undefined) throw usage(tooLong);
+  }
   return { settings, lookups };
 }
 
@@ -105,6 +111,7 @@ export interface DryRun {
   modelsSource: string;
   judge: ResolvedMember | "off";
   settings: { key: string; value: unknown; source: string }[];
+  warnings: string[];
 }
 
 export function dryRun(settings: WorkflowSettings): DryRun {
@@ -125,7 +132,13 @@ export function dryRun(settings: WorkflowSettings): DryRun {
     modelsSource,
     judge: config.judgeOff ? "off" : config.judge,
     settings: settingRows(settings).filter(({ key }) => key !== "panel"),
+    warnings: settings.warnings,
   };
+}
+
+/** On stderr, so a script that reads the output still sees only the output. */
+function printWarnings({ warnings }: { warnings: string[] }): void {
+  for (const line of warnings) process.stderr.write(`workflow: warning: ${line}\n`);
 }
 
 function printDryRun(plan: DryRun, lookups: string[]): void {
@@ -160,6 +173,7 @@ export async function startWorkflow(
   request: ModelRequest = {},
 ): Promise<WorkflowRun> {
   const { settings, lookups } = await planWorkflow(options, configPath, flags, request);
+  printWarnings(settings);
   if (!background) for (const line of lookups) console.log(line);
   const run = prepareRun(settings.config, options);
   if (!background) {
@@ -310,8 +324,8 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
   }
   if (verb === "models") {
     if (id !== undefined || Object.keys(values).some((key) => !["json", "mock", "fixture"].includes(key))) throw usage("Expected ach workflow models [--json]");
-    const { config: { mock }, sets } = resolveWorkflowSettings(config, values.mock === undefined ? {} : { mock: true });
-    const lists = await listModels([...DEFAULT_PANEL, ...Object.values(sets).flat()], { mock });
+    const { config: { mock }, named } = resolveWorkflowSettings(config, { modelSet: BUILT_IN_SET, ...(values.mock === undefined ? {} : { mock: true }) });
+    const lists = await listModels([...DEFAULT_PANEL, DEFAULT_JUDGE, ...named], { mock });
     if (values.json) console.log(JSON.stringify(lists, null, 2));
     else printModels(lists);
     return 0;
@@ -357,7 +371,10 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
     const { settings, lookups } = await planWorkflow(options, config, flags, request);
     const plan = dryRun(settings);
     if (values.json) console.log(JSON.stringify({ ...plan, lookups }, null, 2));
-    else printDryRun(plan, lookups);
+    else {
+      printWarnings(plan);
+      printDryRun(plan, lookups);
+    }
     return 0;
   }
   const run = await startWorkflow(options, config, flags, Boolean(values.background), undefined, request);

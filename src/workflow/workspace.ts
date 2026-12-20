@@ -1,7 +1,7 @@
 // The folders of a prompt run: one empty work folder per model, outside any
 // project, and the copies of what each model left in it.
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { HarnessError } from "../core/types.ts";
@@ -58,8 +58,22 @@ export function makeWorkFolder(files: Record<string, string | Buffer> = {}): str
   return folder;
 }
 
-export function removeWorkFolder(folder: string): void {
-  rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+/** A model can leave folders that nobody may write to or open. Links are not followed. */
+function unlock(folder: string): void {
+  if (!lstatSync(folder).isDirectory()) return;
+  chmodSync(folder, 0o700);
+  for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) unlock(join(folder, entry.name));
+}
+
+/** Returns why the folder is still there. A leftover folder is never worth a lost answer. */
+export function removeWorkFolder(folder: string): string | undefined {
+  const remove = () => rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    try { remove(); } catch { unlock(folder); remove(); }
+    return undefined;
+  } catch (error) {
+    return `Could not remove ${folder}: ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 
 /** Copy what a model made. Attachments it did not change are not its work. */
@@ -92,7 +106,15 @@ export function collectFiles(folder: string, attachments: readonly Attachment[],
       }
     }
   };
-  visit(folder);
+  // The model may have removed its folder, or put a link to some other place there.
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+    return { files: [], skipped: [{ path: ".", reason: "the model removed or replaced its folder" }] };
+  }
+  try {
+    visit(folder);
+  } catch (error) {
+    result.skipped.push({ path: ".", reason: error instanceof Error ? error.message : String(error) });
+  }
   return result;
 }
 

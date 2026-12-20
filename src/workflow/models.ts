@@ -60,7 +60,7 @@ export function splitTier(id: string): { model: string; effort?: string } {
   return tier ? { model: tier[1]!, effort: tier[2]! } : { model: id };
 }
 
-async function liveList(host: "codex" | "agy"): Promise<HostModels> {
+async function liveList(host: "codex" | "agy", fallback: HostModels): Promise<HostModels> {
   const [args, parse] = host === "codex" ? [["debug", "models"], parseCodexModels] as const : [["models"], parseAgyModels] as const;
   try {
     const { stdout } = await exec(host, [...args], { timeout: LIST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
@@ -70,7 +70,7 @@ async function liveList(host: "codex" | "agy"): Promise<HostModels> {
   } catch (error) {
     const reason = (error as NodeJS.ErrnoException).code === "ENOENT" ? "the CLI is not installed"
       : error instanceof Error ? error.message.split("\n")[0]! : String(error);
-    return { host, source: "none", unavailable: `\`${host} ${args.join(" ")}\` gave no list: ${reason}`, models: [] };
+    return { ...fallback, unavailable: `\`${host} ${args.join(" ")}\` gave no list: ${reason}` };
   }
 }
 
@@ -82,7 +82,7 @@ export async function listModels(configured: readonly Member[], options: { mock?
   };
   return Promise.all((options.hosts ?? WORKFLOW_HOSTS).map(async (host) => {
     if (host === "claude") return from(host, KNOWN_CLAUDE);
-    return (host === "codex" || host === "agy") && !options.mock ? liveList(host) : from(host);
+    return (host === "codex" || host === "agy") && !options.mock ? liveList(host, from(host)) : from(host);
   }));
 }
 
