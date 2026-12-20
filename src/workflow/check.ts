@@ -70,7 +70,14 @@ export function checkPrompt(code: string, picture: boolean): string {
     : `Connection check. Reply with only these digits: ${code}`;
 }
 
-/** The code has to be the reply's only number, spaces between digits allowed. */
-export function checkPassed(reply: string, code: string): boolean {
-  return reply.replace(/(?<=\d)[\s,-]+(?=\d)/g, "").match(/\d+/g)?.join(" ") === code;
+/**
+ * The code has to be the reply's only number, spaces between digits allowed.
+ * One misread digit passes for a picture: some models that see it well still
+ * mix up 8 and 9, and a blind guess gets four of five right about once in 900.
+ */
+export function checkPassed(reply: string, code: string, picture: boolean): boolean {
+  const numbers = reply.replace(/(?<=\d)[\s,-]+(?=\d)/g, "").match(/\d+/g) ?? [];
+  const [read] = numbers;
+  if (numbers.length !== 1 || read === undefined || read.length !== code.length) return false;
+  return [...code].filter((digit, at) => read[at] !== digit).length <= (picture ? 1 : 0);
 }

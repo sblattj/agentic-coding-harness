@@ -346,7 +346,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       writeJson(prefix + ".json", target);
       log("member-finish", { step: number, member: id, judge: isJudge, state: target.state, elapsedMs: target.elapsedMs });
       save();
-      progress?.(`Step ${number} ${isJudge ? "judge " : ""}${id}: ${target.smoke ?? target.state} (${target.elapsedMs} ms)`);
+      progress?.(`Step ${number} ${isJudge ? "judge " : ""}${id}: ${target.smoke ?? target.state} (${target.elapsedMs} ms)${target.reason ? `: ${target.reason}` : ""}`);
       return raw;
     }
 
@@ -396,7 +396,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
           own: { pictures: picture ? [join(folder, CHECK_PICTURE)] : [], apiKeys: run.config.apiKeys },
         });
         const problem = state !== "done" && !idleAfterAnswer ? reason ?? state
-          : !checkPassed(raw, code) ? (picture ? "it could not read the code in the test picture" : "it did not send back the test code")
+          : !checkPassed(raw, code, picture) ? `${picture ? "it could not read the code in the test picture" : "it did not send back the test code"} (${code}), it replied ${JSON.stringify(raw.trim().slice(0, 80))}`
           : observed?.mismatch ? `${observed.models.join(", ")} answered instead of ${member.model}` : undefined;
         return {
           passed: problem === undefined, picture, tokens, elapsedMs: Date.now() - startedAt,

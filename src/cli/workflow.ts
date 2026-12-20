@@ -117,7 +117,7 @@ export function dryRun(settings: WorkflowSettings): DryRun {
   const own = (member: ResolvedMember, key: "effort" | "wallMinutes"): string => {
     const saved = given.find((candidate) => memberId(candidate) === memberId(member))?.[key];
     // --effort also replaces the built-in panel's own levels.
-    if (saved !== undefined && !(given === DEFAULT_PANEL && key === "effort" && sources.effort !== "default")) return given === DEFAULT_PANEL ? "built-in panel" : modelsSource;
+    if (saved !== undefined && !(given === DEFAULT_PANEL && key === "effort" && sources.effort !== "default")) return given === DEFAULT_PANEL ? "built-in panel" : named ? `set ${set}` : modelsSource;
     return sources[key];
   };
   return {

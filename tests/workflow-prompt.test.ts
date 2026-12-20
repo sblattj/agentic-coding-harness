@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { describe, it, type TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude.ts";
 import { GeminiAdapter } from "../src/adapters/gemini.ts";
+import { checkPassed } from "../src/workflow/check.ts";
 import { sameModel } from "../src/workflow/hosts.ts";
 import { matchModels, parseAgyModels, parseCodexModels } from "../src/workflow/models.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
@@ -135,12 +136,13 @@ describe("one prompt, no script", () => {
 
   it("skips a model that fails the first check and runs the rest", async (t) => {
     const f = await setup(t);
-    const { step, code, html } = await f.ask(["--prompt", "x", "--models", `${PAIR},${NEON}`], {
+    const { step, code, html, stdout } = await f.ask(["--prompt", "x", "--models", `${PAIR},${NEON}`], {
       check: { [SOL]: { answer: "no idea" }, [OPUS]: { observed: "claude-haiku-5-5" } }, steps: { 1: { ...judged } },
     });
     assert.equal(code, 0);
     assert.equal(step.members[SOL]!.state, "skipped");
-    assert.match(step.members[SOL]!.reason!, /First check failed: it did not send back the test code/);
+    assert.match(step.members[SOL]!.reason!, /First check failed: it did not send back the test code \(\d{5}\), it replied "no idea"/);
+    assert.match(stdout, /codex:gpt-6\.2-sol: skipped \(\d+ ms\): First check failed/);
     assert.match(step.members[OPUS]!.reason!, /claude-haiku-5-5 answered instead of claude-opus-5-5/);
     assert.equal(step.members[NEON]!.state, "done");
     assert.match(html, /First check · 1 of 3 passed/);
@@ -149,6 +151,13 @@ describe("one prompt, no script", () => {
     const off = await f.ask(["--prompt", "x", "--models", SOL, "--no-check"], { check: { "*": { answer: "no" } } });
     assert.equal(off.code, 0);
     assert.equal(off.step.members[SOL]!.check, undefined);
+  });
+
+  it("lets a picture check pass with one misread digit, and a text check only with none", () => {
+    for (const [reply, picture, passed] of [
+      ["62967", false, true], ["The digits are 6 2 9 6 7.", true, true], ["62867", true, true], ["62867", false, false],
+      ["62857", true, false], ["6296", true, false], ["62967 or 62867", true, false], ["I cannot see it", true, false],
+    ] as const) assert.equal(checkPassed(reply, "62967", picture), passed, `${reply}, picture ${picture}`);
   });
 
   it("shows a different model in the main answer without dropping it", async (t) => {
