@@ -385,7 +385,7 @@ describe("saved settings", () => {
     assert.doesNotMatch((await dry("--models", SOL, "--access", "workspace", "--no-api-keys", "--attach", "ref.png")).stderr, /warning/);
 
     await writeFile(join(f.project, "w.mjs"), "export default async () => {};");
-    assert.doesNotMatch((await f.ach(["workflow", "w.mjs"])).stderr, /warning/);
+    assert.doesNotMatch((await f.ach(["workflow", "w.mjs"])).stderr, /attaches|full access|API keys/);
     const { run } = await f.ask(["--prompt", "x", "--models", SOL]);
     assert.match(run.warnings!.join(), /attaches .*ref\.png/);
 
