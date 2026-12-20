@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-19
+
 ### Added
 
 - `ach workflow --prompt <text>` or `--prompt-file <path>` sends one prompt to the full panel, or to `--models`, with no script (Fixes #342). Each model gets an empty folder of its own, the prompt byte for byte, and a tiny first check that skips a model that cannot answer. `--files` collects what each model made, `--attach` hands every model a picture or file, `--access` sets its permissions, and `--judge off` stops after the answers. Provider API keys are hidden from the hosts unless `--api-keys` is given.
