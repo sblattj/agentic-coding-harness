@@ -1500,9 +1500,26 @@ async function checkConfig(explicit: string | undefined, tables: SectionTables):
 
 function workflowRows(explicit: string | undefined, files: readonly LoadedFile[]): ResolvedRow[] {
   const settings = resolveWorkflowSettings(explicit, {}, process.env, files);
-  for (const line of settings.warnings) process.stderr.write(`config: warning: ${line}\n`);
+  for (const line of [...settings.warnings, ...settings.promptWarnings]) process.stderr.write(`config: warning: ${line}\n`);
   return settingRows(settings)
     .map(({ key, value, source }) => ({ key: `${WORKFLOW_SECTION}.${key}`, value, source }));
+}
+
+/** A problem that was there before the change is a warning; a new one is refused. */
+function workflowRowsAfter(explicit: string | undefined, before: readonly LoadedFile[], after: readonly LoadedFile[]): ResolvedRow[] {
+  try {
+    return workflowRows(explicit, after);
+  } catch (error) {
+    let earlier: unknown;
+    try {
+      resolveWorkflowSettings(explicit, {}, process.env, before);
+    } catch (found) {
+      earlier = found;
+    }
+    if (!(error instanceof HarnessError && earlier instanceof HarnessError && earlier.message === error.message)) throw error;
+    process.stderr.write(`config: warning: workflow runs still stop here: ${error.message}\n`);
+    return [];
+  }
 }
 
 export const CONFIG_USAGE = `  ach config --show [<section>] [--json] [-- <section flags>]
@@ -1668,7 +1685,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
     }
   }
   // Before the write, so a change that cannot be resolved is not saved.
-  const rows = isWorkflowPath(dotted) ? workflowRows(explicit, after) : resolveRows({ tables, merged: mergeFiles(after, tables) });
+  const rows = isWorkflowPath(dotted) ? workflowRowsAfter(explicit, files, after) : resolveRows({ tables, merged: mergeFiles(after, tables) });
   if (v["dry-run"]) {
     process.stderr.write(`config: dry run, ${target} not written\n`);
   } else {

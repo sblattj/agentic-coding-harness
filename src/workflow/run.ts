@@ -13,7 +13,7 @@ import {
 } from "./config.ts";
 import { abortable } from "./wait.ts";
 import { PROBE_TOOL } from "./deny.ts";
-import { fixtureSchema, runHost, type Fixture, type FixtureReply, type HostResult, type Observed, type Tokens } from "./hosts.ts";
+import { fixtureSchema, promptTooLong, runHost, type Fixture, type FixtureReply, type HostResult, type Observed, type Tokens } from "./hosts.ts";
 import { reportHtml, smokeTable } from "./report.ts";
 import {
   attachmentNote, checkAttachments, collectFiles, makeWorkFolder, removeWorkFolder, saveAttachments,
@@ -68,6 +68,8 @@ export interface WorkflowRun {
   options: Omit<StartOptions, "prompt">;
   /** A prompt run's input, as saved when the run was made. */
   prompt?: { sha256: string; attachments: Attachment[] };
+  /** What the caller was told before the run started. */
+  warnings?: string[];
   state: "queued" | "running" | "done" | "error" | "cancelled";
   phase: string | null;
   createdAt: number;
@@ -149,7 +151,7 @@ function checkPromptText(prompt: unknown): asserts prompt is string {
   }
 }
 
-export function prepareRun(config: ResolvedConfig, options: StartOptions): WorkflowRun {
+export function prepareRun(config: ResolvedConfig, options: StartOptions, warnings: string[] = []): WorkflowRun {
   const { prompt, ...saved } = options;
   if (!options.script && !options.smokeDeny && prompt === undefined) throw new Error("A prompt, a workflow script or --smoke-deny is required");
   if (prompt !== undefined) {
@@ -174,6 +176,7 @@ export function prepareRun(config: ResolvedConfig, options: StartOptions): Workf
   }
   const run: WorkflowRun = {
     id, runDir, cwd: process.cwd(), script, config, panel: config.panel, options: saved, ...(input ? { prompt: input } : {}),
+    ...(warnings.length ? { warnings } : {}),
     state: "queued", phase: null, createdAt: Date.now(), steps: [],
   };
   writeJson(join(runDir, "run.json"), run);
@@ -222,6 +225,9 @@ function judgePrompt(prompt: string, members: Record<string, MemberResult>, tall
     "Code tally (read-only):", JSON.stringify(tally, null, 2),
   ].join("\n\n");
 }
+
+/** Long answers do not fit in an argument, so a prompt run's judge reads them from this file. */
+const JUDGE_INPUT = "ach-judge-input.md";
 
 /** A judge() step has no panel of its own: it sees every earlier agent() step. */
 function judgeOnlyPrompt(prompt: string, earlier: [number, StepRecord][]): string {
@@ -370,8 +376,10 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
             }
           }
         } else if (run.config.mock) makeMockFiles(folder, reply?.files);
+        const byFile = isJudge && !run.config.mock && promptTooLong(input) !== undefined;
+        if (byFile) writeFileSync(join(folder, JUDGE_INPUT), input, { mode: 0o600 });
         const result = await runHost({
-          member: target.member, prompt: input, mock: run.config.mock, cwd: folder, deny: [],
+          member: target.member, prompt: byFile ? `${JUDGE_INSTRUCTIONS}\n\nThe original prompt, every answer and the tally are in ${JUDGE_INPUT} in the current folder. It is ${Buffer.byteLength(input)} bytes: read all of it, in parts if you must, before you write.` : input, mock: run.config.mock, cwd: folder, deny: [],
           fixture: reply ?? { answer: `Mock ${isJudge ? "verdict" : "answer"} from ${memberId(target.member)}` },
           trace: join(path, `${file}.transcript.jsonl`), scratch: join(path, "hosts", file), signal: controller.signal,
           own: {
@@ -527,7 +535,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
     if (run.config.fixture !== undefined) fixture = fixtureSchema.parse(JSON.parse(readFileSync(run.config.fixture, "utf8")));
     if (run.options.smokeDeny) await api.smokeDeny(run.options.smokeTool ? { tool: run.options.smokeTool } : {});
     if (run.prompt !== undefined && !controller.signal.aborted) {
-      await api.agent(readFileSync(join(run.runDir, "prompt.txt"), "utf8") + attachmentNote(run.prompt.attachments));
+      await api.agent(readFileSync(join(run.runDir, "prompt.txt"), "utf8") + attachmentNote(run.prompt.attachments.map(({ name }) => name)));
     }
     if (run.script !== undefined && !controller.signal.aborted) {
       const loading = import(pathToFileURL(run.script).href) as Promise<{ default?: (api: WorkflowApi) => unknown }>;

@@ -38,7 +38,7 @@ export function registerWorkflowTools(server: McpServer, explicitConfig?: string
         return { ...dryRun(settings), lookups };
       }
       const run = await startWorkflow(options, config ?? explicitConfig, flags, true, entrypoint, request);
-      return { id: run.id, runDir: run.runDir };
+      return { id: run.id, runDir: run.runDir, ...(run.warnings ? { warnings: run.warnings } : {}) };
     },
   });
   server.registerTool({

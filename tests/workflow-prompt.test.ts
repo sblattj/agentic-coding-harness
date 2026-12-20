@@ -384,7 +384,16 @@ describe("saved settings", () => {
     assert.match(warned.stderr, /config\.json attaches .*ref\.png and gives every model full access and lets hosts see provider API keys/);
     assert.doesNotMatch((await dry("--models", SOL, "--access", "workspace", "--no-api-keys", "--attach", "ref.png")).stderr, /warning/);
 
+    await writeFile(join(f.project, "w.mjs"), "export default async () => {};");
+    assert.doesNotMatch((await f.ach(["workflow", "w.mjs"])).stderr, /warning/);
+    const { run } = await f.ask(["--prompt", "x", "--models", SOL]);
+    assert.match(run.warnings!.join(), /attaches .*ref\.png/);
+
     await save({ modelSet: "gone" }, { stateDir: "state" });
+    const other = await f.ach(["config", "--set", "workflow.effort", "low"]);
+    assert.equal(other.code, 0, other.stderr);
+    assert.match(other.stderr, /still stop here: .*'gone'/);
+    assert.equal((JSON.parse(await readFile(file, "utf8")) as { workflow: { effort: string } }).workflow.effort, "low");
     const chosen = await f.ach(["workflow", "--prompt", "x", "--dry-run", "--json", "--models", SOL], { AGENTIC_CODING_HARNESS_STATE_DIR: "", AGENTIC_CODING_HARNESS_WORKFLOW_RUN_DIR: "" });
     assert.equal(chosen.code, 0, chosen.stderr);
     const runDir = (JSON.parse(chosen.stdout) as { settings: { key: string; value: unknown; source: string }[] }).settings.find(({ key }) => key === "runDir")!;
@@ -512,7 +521,10 @@ fs.appendFileSync(process.env.ACH_TEST_LOG, JSON.stringify({ args, cwd: process.
 const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
 const prompt = args.at(-2) === "--" ? args.at(-1) : args[args.indexOf("-p") + 1];
 const model = args[args.indexOf("--model") + 1];
-const answer = (/\\b[2-9]{5}\\b/.exec(prompt) || ["Blue"])[0];
+const judging = prompt.startsWith("Synthesize");
+const read = judging && fs.existsSync("ach-judge-input.md") ? fs.readFileSync("ach-judge-input.md", "utf8") : "";
+const answer = judging && process.env.ACH_TEST_LONG ? "judge read " + read.length + " " + read.includes("Original prompt (verbatim):")
+  : "y".repeat(Number(process.env.ACH_TEST_LONG || 0)) || (/\\b[2-9]{5}\\b/.exec(prompt) || ["Blue"])[0];
 say({ type: "system", subtype: "init", session_id: "s1", model, tools: [] });
 say({ type: "assistant", session_id: "s1", message: { id: "m1", role: "assistant", model, content: [{ type: "text", text: answer }], usage: { input_tokens: 3, output_tokens: 2 } } });
 const folder = process.cwd();
@@ -609,6 +621,16 @@ if (process.env.ACH_TEST_HANG !== "message") say({ type: "result", subtype: "suc
     for (const line of (await readFile(log, "utf8")).trim().split("\n")) {
       assert.equal(existsSync((JSON.parse(line) as { cwd: string }).cwd), false);
     }
+  });
+
+  it("hands the judge answers that are too long for an argument in a file", async (t) => {
+    const f = await setup(t);
+    await f.host("claude", CLAUDE);
+    const { step, code, dir } = await f.ask(["--prompt", "x", "--models", `${OPUS},claude:claude-fable-5-2`, "--judge", OPUS, "--no-check"], undefined,
+      { AGENTIC_CODING_HARNESS_WORKFLOW_MOCK: "false", ACH_TEST_LOG: join(f.cwd, "log"), ACH_TEST_LONG: "600000" });
+    assert.equal(code, 0, step.judge!.reason);
+    const full = await readFile(join(dir, "step-1", "judge-prompt.txt"), "utf8");
+    assert.match(await readFile(join(dir, "step-1", "judge.md"), "utf8"), new RegExp(`^judge read ${full.length} true`));
   });
 
   it("refuses a prompt that no host could be started with", async (t) => {

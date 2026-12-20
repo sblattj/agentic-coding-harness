@@ -59,6 +59,8 @@ export interface WorkflowSettings {
   named: readonly Member[];
   /** What the caller should be told before a run starts. */
   warnings: string[];
+  /** The same, for a prompt run only: scripts ignore these settings. */
+  promptWarnings: string[];
 }
 
 export function answerFile(member: Member): string {
@@ -189,6 +191,7 @@ export function resolveWorkflowSettings(
   };
   const warnings: string[] = [];
   if (hiddenPanel !== undefined) warnings.push(`workflow.panel (${hiddenPanel}) is not used, because workflow.modelSet chooses '${merged.modelSet}'`);
+  const promptWarnings: string[] = [];
   // A cloned project can carry a config file, so say what it adds to a run.
   for (const { path } of files.filter(({ kind }) => kind === "project")) {
     const own = (key: WorkflowKey) => sources[key] === `file:${path}`;
@@ -197,10 +200,10 @@ export function resolveWorkflowSettings(
       ...(own("access") && config.access === "full" ? ["gives every model full access"] : []),
       ...(own("apiKeys") && config.apiKeys ? ["lets hosts see provider API keys"] : []),
     ];
-    if (risky.length) warnings.push(`${path} ${risky.join(" and ")}`);
+    if (risky.length) promptWarnings.push(`${path} ${risky.join(" and ")}`);
   }
   return {
-    config, sources, sets, setSources, named, warnings,
+    config, sources, sets, setSources, named, warnings, promptWarnings,
     ...(merged.modelSet === undefined ? {} : { modelSet: merged.modelSet }),
     ...(members === undefined ? {} : { chosen: members }),
   };

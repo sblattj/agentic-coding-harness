@@ -119,6 +119,6 @@ export function collectFiles(folder: string, attachments: readonly Attachment[],
 }
 
 /** The one line added to a prompt that has attachments. The rest is sent as written. */
-export function attachmentNote(attachments: readonly Attachment[]): string {
-  return attachments.length === 0 ? "" : `\n\nAttached in the current folder: ${attachments.map(({ name }) => name).join(", ")}`;
+export function attachmentNote(names: readonly string[]): string {
+  return names.length === 0 ? "" : `\n\nAttached in the current folder: ${names.join(", ")}`;
 }

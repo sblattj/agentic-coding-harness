@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
@@ -8,7 +8,7 @@ import { DEFAULT_PANEL, resolveWorkflowConfig, resolveWorkflowSettings, settingR
 import { promptTooLong } from "../workflow/hosts.ts";
 import { listModels, resolutionLines, resolveModelNames, type HostModels } from "../workflow/models.ts";
 import { BUILT_IN_SET, DEFAULT_JUDGE, formatMember, memberId, parseWorkflowValue, type Member, type WorkflowKey } from "../workflow/settings.ts";
-import { checkAttachments } from "../workflow/workspace.ts";
+import { attachmentNote, checkAttachments } from "../workflow/workspace.ts";
 import { executeRun, prepareRun, readRun, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
 import { smokeTable } from "../workflow/report.ts";
 import { PROBE_TOOL } from "../workflow/deny.ts";
@@ -98,8 +98,10 @@ export async function planWorkflow(
   const settings = resolveWorkflowSettings(configPath, resolved);
   if (settings.config.fixture !== undefined && !settings.config.mock) throw usage("--fixture requires mock mode (--mock)");
   if (options.prompt !== undefined) {
+    settings.warnings.push(...settings.promptWarnings);
     checkAttachments(settings.config.attach);
-    const tooLong = settings.config.mock ? undefined : promptTooLong(options.prompt);
+    const sent = options.prompt + attachmentNote(settings.config.attach.map((path) => basename(path)));
+    const tooLong = settings.config.mock ? undefined : promptTooLong(sent);
     if (tooLong !== undefined) throw usage(tooLong);
   }
   return { settings, lookups };
@@ -175,7 +177,7 @@ export async function startWorkflow(
   const { settings, lookups } = await planWorkflow(options, configPath, flags, request);
   printWarnings(settings);
   if (!background) for (const line of lookups) console.log(line);
-  const run = prepareRun(settings.config, options);
+  const run = prepareRun(settings.config, options, settings.warnings);
   if (!background) {
     await executeRun(run, (message) => process.stdout.write(message + "\n"));
     return run;
