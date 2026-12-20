@@ -26,7 +26,7 @@ import type {
   RunSpec as CoreRunSpec,
   SandboxPolicy,
 } from '../core/types.js';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
 import { homeDir } from '../core/home.ts';
@@ -98,6 +98,28 @@ export type AgyModelLookup = (conversationId: string, stepIndex: number) => stri
  */
 export function agyTranscriptModel(home: string, conversationId: string, stepIndex: number): string | undefined {
   return agyTranscriptModelReader(home)(conversationId, stepIndex);
+}
+
+/** Every model id agy's own log names for a conversation, in first-seen order. */
+export function agyTranscriptModels(home: string, conversationId: string): string[] {
+  if (!/^[A-Za-z0-9-]+$/.test(conversationId)) return [];
+  const models = new Set<string>();
+  let text: string;
+  try {
+    text = readFileSync(join(home, '.gemini', 'antigravity-cli', 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+  for (const line of text.split('\n')) {
+    if (!line.includes('"PLANNER_RESPONSE"')) continue;
+    try {
+      const row: unknown = JSON.parse(line);
+      if (isObj(row) && typeof row.model === 'string' && row.model !== '') models.add(row.model);
+    } catch {
+      // not a JSON row: skip
+    }
+  }
+  return [...models];
 }
 
 /**

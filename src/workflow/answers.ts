@@ -57,6 +57,9 @@ export function answerParser(schema: StepOptions["schema"]): (answer: string) =>
   };
 }
 
+/** An answer that counts: the host finished, or gave its answer and then sat idle. */
+export const isValid = (state: string): boolean => state === "done" || state === "finished-then-idled";
+
 export interface Choice {
   value: unknown;
   count: number;
@@ -88,7 +91,7 @@ export function tallyAnswers(members: Record<string, { state: string; value?: un
   for (const [id, member] of Object.entries(members)) {
     if (member.state === "invalid") invalid.push(id);
     if (member.state === "timeout") timedOut.push(id);
-    if (member.state !== "done") continue;
+    if (!isValid(member.state)) continue;
     const value = member.value;
     const fields = value !== null && typeof value === "object" && !Array.isArray(value)
       ? Object.entries(value) : [["answer", value] as const];

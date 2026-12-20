@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answerFile } from "./config.ts";
+import { answerFile, memberId } from "./config.ts";
 import type { Tally } from "./answers.ts";
 import type { MemberResult, WorkflowRun, WorkflowStep } from "./run.ts";
 
@@ -29,9 +29,42 @@ function text(path: string): string {
   }
 }
 
+/** "gpt-6.2-sol, medium (host record)": what the host's own data says answered. */
+export function observedText(result: MemberResult): string {
+  const seen = result.observed;
+  if (seen === undefined) return "-";
+  if (seen.models.length === 0) return seen.source;
+  return `${seen.models.join(", ")}${seen.efforts?.length ? `, ${seen.efforts.join(", ")}` : ""} (${seen.source})${seen.mismatch ? " · not the model asked for" : ""}`;
+}
+
+/** Paths under the run folder, each part escaped for a relative link. */
+const link = (...parts: string[]): string => parts.flatMap((part) => part.split("/")).map(encodeURIComponent).join("/");
+const size = (bytes: number): string => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+function collectedFiles(step: WorkflowStep, result: MemberResult): string {
+  const { collected } = result;
+  if (collected === undefined) return "";
+  const url = (path: string) => escape(link(`step-${step.number}`, "files", answerFile(result.member), path));
+  return `<h4>${escape(memberId(result.member))} · ${collected.files.length} file${collected.files.length === 1 ? "" : "s"}</h4>
+    ${collected.files.length ? `<ul>${collected.files.map(({ path, bytes }) => `<li><a href="${url(path)}">${escape(path)}</a> · ${size(bytes)}</li>`).join("")}</ul>` : ""}
+    <div class="pictures">${collected.files.filter(({ picture }) => picture).map(({ path }) =>
+      `<a href="${url(path)}"><img loading="lazy" src="${url(path)}" alt="${escape(path)}"></a>`).join("")}</div>
+    ${collected.skipped.length ? `<p>Left out · ${collected.skipped.map(({ path, reason }) => `${escape(path)} (${escape(reason)})`).join(", ")}</p>` : ""}`;
+}
+
+function checksTable(step: WorkflowStep): string {
+  const checked = Object.entries(step.members).filter(([, { check }]) => check !== undefined);
+  if (checked.length === 0) return "";
+  return `<details><summary>First check · ${checked.filter(([, { check }]) => check!.passed).length} of ${checked.length} passed</summary>
+    <div class="scroll"><table><thead><tr><th>Member</th><th>Result</th><th>Kind</th><th>Input</th><th>Output</th><th>Wall time</th></tr></thead><tbody>${checked.map(([id, { check }]) =>
+      `<tr><th scope="row">${escape(id)}</th><td class="wrap">${check!.passed ? "passed" : escape(`failed: ${check!.reason}`)}</td><td>${check!.picture ? "read a code from a picture" : "send back a code"}</td><td>${count(check!.tokens.input)}</td><td>${count(check!.tokens.output)}</td><td>${ms(check!.elapsedMs)}</td></tr>`).join("")}</tbody></table></div>
+    <p>These tokens are not in the table above.</p></details>`;
+}
+
 function usageRow(label: string, result: MemberResult): string {
   const tokens = result.tokens;
   return `<tr><th scope="row">${escape(label)}</th><td>${escape(result.smoke ?? result.state)}</td>
+    <td>${escape(result.member.effort)}, ${result.member.wallMinutes} min</td><td class="wrap">${escape(observedText(result))}</td>
     <td>${count(tokens.input)}</td><td>${count(tokens.output)}</td><td>${count(tokens.cacheRead)}</td>
     <td>${count(tokens.cacheWrite)}</td><td>${count(tokens.reasoning)}</td><td>${ms(result.elapsedMs)}</td></tr>`;
 }
@@ -49,12 +82,14 @@ function renderStep(run: WorkflowRun, step: WorkflowStep): string {
     ${step.error ? `<p class="error">${escape(step.error)}</p>` : ""}
     <details><summary>Panel prompt</summary><pre>${escape(text(join(directory, "prompt.txt")))}</pre></details>
     <div class="scroll"><table><thead><tr>
-      <th>Member</th><th>State</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Reasoning</th><th>Wall time</th>
+      <th>Member asked</th><th>State</th><th>Effort, limit</th><th>Observed</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Reasoning</th><th>Wall time</th>
     </tr></thead><tbody>${answers.map(([id, result]) => usageRow(id, result)).join("")}
     ${step.judge ? usageRow(`Judge · ${step.judge.member.host}:${step.judge.member.model}`, step.judge) : ""}</tbody></table></div>
+    ${checksTable(step)}
     ${step.kind === "smoke" ? `<pre>${escape(smokeTable(step))}</pre>` : `<h3>Agreement and disagreement</h3>
     ${choices || "<p>No valid answers were tallied.</p>"}
     <p>Invalid · ${escape(tally?.invalid.join(", ") || "none")}<br>Timed out · ${escape(tally?.timedOut.join(", ") || "none")}</p>`}
+    ${answers.some(([, { collected }]) => collected) ? `<h3>Files</h3>${answers.map(([, result]) => collectedFiles(step, result)).join("")}` : ""}
     ${answers.map(([id, result]) => `<details><summary>${escape(id)} raw answer</summary>
       ${result.reason ? `<p>${escape(result.reason)}</p>` : ""}
       <pre>${escape(text(join(directory, "answers", answerFile(result.member) + ".md")))}</pre></details>`).join("")}
@@ -63,10 +98,13 @@ function renderStep(run: WorkflowRun, step: WorkflowStep): string {
 }
 
 export function reportHtml(run: WorkflowRun): string {
+  const attached = run.prompt?.attachments ?? [];
+  const input = run.prompt === undefined ? "" : `<p>Prompt SHA-256 · <code>${escape(run.prompt.sha256)}</code>${attached.length ? `<br>Attached · ${attached.map(({ name, bytes }) =>
+    `<a href="${escape(link("attachments", name))}">${escape(name)}</a> (${size(bytes)})`).join(", ")}` : ""}</p>`;
   const phases = run.steps.map((step) => renderStep(run, step)).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:">
 <title>Workflow comparison</title>
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.55;--paper:#fbfcfd;--ink:#192836;--muted:#526479;--line:#d7e0e9;--panel:#fff}
@@ -76,9 +114,10 @@ h1,h2,h3{line-height:1.2}h1{font-size:clamp(2rem,5vw,3.5rem);margin:.2em 0}h3{fo
 header p,section p{color:var(--muted)}section{border:1px solid var(--line);border-radius:.7rem;padding:clamp(1rem,3vw,1.6rem);margin:1.1rem 0;background:var(--panel)}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;margin:.75rem 0}
 th,td{text-align:left;white-space:nowrap;border-bottom:1px solid var(--line);padding:.52rem}thead{color:var(--muted)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--paper);padding:.8rem;border-radius:.4rem}details{margin:.45rem 0}summary{cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--paper);padding:.8rem;border-radius:.4rem}td.wrap{white-space:normal;min-width:12rem}a{color:inherit}h4{margin:1rem 0 .3rem}.pictures{display:flex;flex-wrap:wrap;gap:.6rem}.pictures img{max-width:20rem;max-height:14rem;border:1px solid var(--line);border-radius:.4rem}
+details{margin:.45rem 0}summary{cursor:pointer}
 </style></head><body><main>
-<header><h1>Workflow comparison</h1><p>${escape(run.script ?? "Deny smoke")} · ${escape(run.state)} · ${ms(run.finishedAt === undefined ? undefined : run.finishedAt - run.createdAt)}</p></header>
+<header><h1>Workflow comparison</h1><p>${escape(run.script ?? (run.prompt ? "One prompt" : "Deny smoke"))} · ${escape(run.state)} · ${ms(run.finishedAt === undefined ? undefined : run.finishedAt - run.createdAt)}</p>${input}</header>
 ${run.error ? `<pre>${escape(run.error)}</pre>` : ""}${phases}
 </main></body></html>\n`;
 }

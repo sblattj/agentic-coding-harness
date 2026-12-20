@@ -1,68 +1,62 @@
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { EFFORT_LEVELS } from "../core/effort.ts";
-import { loadConfigFiles } from "../cli/config.ts";
+import { loadConfigFiles, type LoadedFile } from "../cli/config.ts";
 import { homeDir } from "../core/home.ts";
 import { stateDir } from "../core/store.ts";
+import { HarnessError } from "../core/types.ts";
+import {
+  BUILT_IN_SET, DEFAULT_JUDGE, DEFAULT_PANEL, effortSchema, formatMember, memberId, memberSchema, panelSchema, parseWorkflowValue, wallMinutesSchema,
+  WORKFLOW_KEYS, workflowConfigSchema, workflowEnvName,
+  type Member, type WorkflowAccess, type WorkflowConfig, type WorkflowKey,
+} from "./settings.ts";
 
-const pathString = z.string().min(1);
-const effort = z.enum(EFFORT_LEVELS);
-const wallMinutes = z.number().positive().max(2_147_483_647 / 60_000);
-const host = z.enum(["codex", "claude", "agy", "gemini", "copilot"]);
-const member = z.strictObject({
-  host,
-  model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
-  effort: effort.optional(),
-  wallMinutes: wallMinutes.optional(),
-});
-const panel = z.array(member).min(1);
-export const workflowConfigSchema = z.strictObject({
-  panel: panel.optional(),
-  judge: member.optional(),
-  wallMinutes: wallMinutes.optional(),
-  effort: effort.optional(),
-  runDir: pathString.optional(),
-  mock: z.boolean().optional(),
-  fixture: pathString.optional(),
-});
+export { DEFAULT_PANEL, memberId, workflowConfigSchema, type Member, type WorkflowConfig };
 const memberOverrides = <T extends z.ZodType>(type: T) => z.union([type, z.record(z.string(), type)]);
 export const stepOptionsSchema = z.strictObject({
-  panel: panel.optional(),
-  judge: member.optional(),
-  wallMinutes: memberOverrides(wallMinutes).optional(),
-  effort: memberOverrides(effort).optional(),
+  panel: panelSchema.optional(),
+  judge: memberSchema.optional(),
+  wallMinutes: memberOverrides(wallMinutesSchema).optional(),
+  effort: memberOverrides(effortSchema).optional(),
   schema: z.union([z.boolean(), z.record(z.string(), z.unknown())]).optional(),
   deny: z.array(z.string().min(1)).optional(),
 });
 
-export type WorkflowConfig = z.infer<typeof workflowConfigSchema>;
-export type Member = z.infer<typeof member>;
 export type ResolvedMember = Required<Member>;
 export type StepOptions = z.infer<typeof stepOptionsSchema>;
-export type WorkflowConfigFlags = Pick<WorkflowConfig, "mock" | "fixture" | "runDir" | "wallMinutes" | "effort">;
-export const DEFAULT_PANEL: readonly Member[] = [
-  { host: "codex", model: "gpt-6.2-astra" },
-  { host: "codex", model: "gpt-6.2-sol" },
-  { host: "claude", model: "claude-opus-5-5" },
-  { host: "claude", model: "claude-fable-5-2" },
-  // Antigravity selects the tier from --effort; a suffixed id locks that tier.
-  { host: "agy", model: "gemini-4-neon", effort: "high" },
-  { host: "agy", model: "gemini-4-carbon", effort: "high" },
-  { host: "agy", model: "gemini-4-hydrogen", effort: "high" },
-];
-const DEFAULT_JUDGE: Member = { host: "claude", model: "claude-opus-5-5" };
-
+/** One run's own values: `panel` comes from --models. Named sets are only saved. */
+export type WorkflowConfigFlags = Omit<WorkflowConfig, "modelSets">;
 export interface ResolvedConfig {
   panel: ResolvedMember[];
   judge: ResolvedMember;
+  /** `workflow.judge` is off: agent steps get no judge. A script's judge() still runs. */
+  judgeOff?: boolean;
   wallMinutes: number;
   effort: ResolvedMember["effort"];
   runDir: string;
   mock: boolean;
   fixture?: string;
+  files: boolean;
+  attach: string[];
+  access?: WorkflowAccess;
+  check: boolean;
+  apiKeys: boolean;
 }
 
-export const memberId = (member: Member): string => `${member.host}:${member.model}`;
+/** Where each value came from: flag, env:<NAME>, file:<path> or default. */
+export type SettingSources = Record<WorkflowKey, string>;
+export interface WorkflowSettings {
+  config: ResolvedConfig;
+  sources: SettingSources;
+  /** Saved sets of every loaded file, by name; a later file wins per name. */
+  sets: Record<string, Member[]>;
+  /** Source of each saved set. */
+  setSources: Record<string, string>;
+  /** The chosen set's name, when a set was chosen. */
+  modelSet?: string;
+  /** The chosen models as given, before defaults are filled in. Absent: the built-in panel. */
+  chosen?: readonly Member[];
+}
+
 export function answerFile(member: Member): string {
   return `${member.host}-${encodeURIComponent(member.model)}`;
 }
@@ -93,33 +87,114 @@ export function resolveMembers(config: Pick<ResolvedConfig, "wallMinutes" | "eff
   });
 }
 
-export function resolveWorkflowConfig(explicit: string | undefined, flags: WorkflowConfigFlags = {}): ResolvedConfig {
-  const defaults: WorkflowConfig = {};
+function resolvePaths(values: WorkflowConfig, base: string): WorkflowConfig {
+  return {
+    ...values,
+    ...(values.runDir === undefined ? {} : { runDir: resolvePath(values.runDir, base) }),
+    ...(values.fixture === undefined ? {} : { fixture: resolvePath(values.fixture, base) }),
+    ...(values.attach === undefined ? {} : { attach: values.attach.map((path) => resolvePath(path, base)) }),
+  };
+}
+
+function envValues(env: NodeJS.ProcessEnv): WorkflowConfig {
+  const values: Record<string, unknown> = {};
+  for (const key of WORKFLOW_KEYS) {
+    const name = workflowEnvName(key);
+    const text = name === undefined ? undefined : env[name];
+    if (name !== undefined && text !== undefined && text !== "") values[key] = parseWorkflowValue(key, text, name);
+  }
+  return values as WorkflowConfig;
+}
+
+/** Every setting with its source. Precedence: flag, env, project file, user file, built-in. */
+export function resolveWorkflowSettings(
+  explicit: string | undefined,
+  flags: WorkflowConfigFlags = {},
+  env: NodeJS.ProcessEnv = process.env,
+  files: readonly LoadedFile[] = loadConfigFiles({ explicit }),
+): WorkflowSettings {
+  const merged: WorkflowConfig = {};
+  const sources = Object.fromEntries(WORKFLOW_KEYS.map((key) => [key, "default"])) as SettingSources;
+  const sets: Record<string, Member[]> = {};
+  const setSources: Record<string, string> = {};
   let configuredStateDir: string | undefined;
-  for (const file of loadConfigFiles({ explicit })) {
+
+  const apply = (values: WorkflowConfig, source: (key: WorkflowKey) => string) => {
+    // panel and modelSet both choose the models: the later layer's choice
+    // wins, and inside one layer the named set does.
+    if (values.modelSet !== undefined) { delete merged.panel; sources.panel = "default"; }
+    else if (values.panel !== undefined) { delete merged.modelSet; sources.modelSet = "default"; }
+    for (const key of WORKFLOW_KEYS) {
+      const value = values[key];
+      if (value === undefined || (key === "panel" && values.modelSet !== undefined)) continue;
+      sources[key] = source(key);
+      if (key === "modelSets") {
+        for (const [name, members] of Object.entries(value as Record<string, Member[]>)) {
+          sets[name] = members;
+          setSources[name] = source(key);
+        }
+      } else Object.assign(merged, { [key]: value });
+    }
+  };
+
+  for (const file of files) {
     const base = resolve(file.path, "..");
     if (typeof file.data.stateDir === "string") configuredStateDir = resolvePath(file.data.stateDir, base);
     if (file.data.workflow === undefined) continue;
     const parsed = workflowConfigSchema.safeParse(file.data.workflow);
     if (!parsed.success) throw new Error(`config ${file.path}: workflow: ${parsed.error.message}`);
-    const values = parsed.data;
-    if (values.runDir !== undefined) values.runDir = resolvePath(values.runDir, base);
-    if (values.fixture !== undefined) values.fixture = resolvePath(values.fixture, base);
-    Object.assign(defaults, values);
+    apply(resolvePaths(parsed.data, base), () => `file:${file.path}`);
   }
-  const config = workflowConfigSchema.parse({ ...defaults, ...flags });
-  const settings = { effort: config.effort ?? "medium" as const, wallMinutes: config.wallMinutes ?? 30 };
-  const root = process.env.AGENTIC_CODING_HARNESS_STATE_DIR ? stateDir() : configuredStateDir ?? stateDir();
-  const fixture = config.fixture === undefined ? undefined : resolvePath(config.fixture, process.cwd());
-  if (fixture !== undefined && !config.mock) throw new Error("--fixture requires mock mode");
-  return {
+  apply(resolvePaths(envValues(env), process.cwd()), (key) => `env:${workflowEnvName(key)}`);
+  apply(resolvePaths(workflowConfigSchema.parse(flags), process.cwd()), () => "flag");
+
+  const settings = { effort: merged.effort ?? "medium" as const, wallMinutes: merged.wallMinutes ?? 30 };
+  const root = env.AGENTIC_CODING_HARNESS_STATE_DIR ? stateDir() : configuredStateDir ?? stateDir();
+  if (merged.fixture !== undefined && !merged.mock) throw new Error("--fixture requires mock mode");
+  let members = merged.panel;
+  if (merged.modelSet !== undefined && merged.modelSet !== BUILT_IN_SET) {
+    if (!Object.hasOwn(sets, merged.modelSet)) {
+      throw new HarnessError(`No model set is named '${merged.modelSet}' (${sources.modelSet}). Saved sets: ${[BUILT_IN_SET, ...Object.keys(sets).sort()].join(", ")}`, "USAGE", 2);
+    }
+    members = sets[merged.modelSet];
+  }
+  const config: ResolvedConfig = {
     ...settings,
-    panel: config.panel === undefined
-      ? resolveMembers(settings, DEFAULT_PANEL, { effort: config.effort })
-      : resolveMembers(settings, config.panel),
-    judge: resolveMembers(settings, [config.judge ?? DEFAULT_JUDGE])[0]!,
-    runDir: config.runDir === undefined ? resolve(root, "workflows") : resolvePath(config.runDir, process.cwd()),
-    mock: config.mock ?? false,
-    ...(fixture === undefined ? {} : { fixture }),
+    panel: members === undefined
+      ? resolveMembers(settings, DEFAULT_PANEL, { effort: merged.effort })
+      : resolveMembers(settings, members),
+    judge: resolveMembers(settings, [merged.judge === undefined || merged.judge === "off" ? DEFAULT_JUDGE : merged.judge])[0]!,
+    ...(merged.judge === "off" ? { judgeOff: true } : {}),
+    runDir: merged.runDir ?? resolve(root, "workflows"),
+    mock: merged.mock ?? false,
+    ...(merged.fixture === undefined ? {} : { fixture: merged.fixture }),
+    files: merged.files ?? false,
+    attach: merged.attach ?? [],
+    ...(merged.access === undefined ? {} : { access: merged.access }),
+    check: merged.check ?? true,
+    apiKeys: merged.apiKeys ?? false,
   };
+  return {
+    config, sources, sets, setSources,
+    ...(merged.modelSet === undefined ? {} : { modelSet: merged.modelSet }),
+    ...(members === undefined ? {} : { chosen: members }),
+  };
+}
+
+export function resolveWorkflowConfig(explicit: string | undefined, flags: WorkflowConfigFlags = {}): ResolvedConfig {
+  return resolveWorkflowSettings(explicit, flags).config;
+}
+
+/** Every setting as text or a plain value, with where it came from: `ach config --show` and --dry-run. */
+export function settingRows({ config, sources, sets, setSources, modelSet }: WorkflowSettings): { key: string; value: unknown; source: string }[] {
+  const values: Record<Exclude<WorkflowKey, "modelSets">, unknown> = {
+    panel: config.panel.map(formatMember), modelSet: modelSet ?? null,
+    judge: config.judgeOff ? "off" : formatMember(config.judge), wallMinutes: config.wallMinutes, effort: config.effort,
+    runDir: config.runDir, files: config.files, attach: config.attach,
+    access: config.access ?? (config.files ? "workspace" : null), check: config.check, apiKeys: config.apiKeys,
+    mock: config.mock, fixture: config.fixture ?? null,
+  };
+  return WORKFLOW_KEYS.flatMap<{ key: string; value: unknown; source: string }>((key) => key === "modelSets"
+    ? Object.keys(sets).sort().map((name) => ({ key: `modelSets.${name}`, value: sets[name]!.map(formatMember), source: setSources[name]! }))
+    : [{ key, value: values[key], source: key === "panel" && modelSet !== undefined ? `modelSet ${modelSet}` : sources[key] }]);
 }

@@ -50,12 +50,20 @@ is not an error. A missing `--config` / `AGENTIC_CODING_HARNESS_CONFIG` file is.
 - `workflow`: defaults for [model panel workflows](WORKFLOW.md). Relative paths resolve
   against the config file.
   - `workflow.panel`: an array of `{ host, model, effort?, wallMinutes? }` members. If omitted, the [full suite](WORKFLOW.md#configuration) is used.
-  - `workflow.judge`: one such member (default claude `claude-opus-5-5`).
+  - `workflow.modelSets`: named sets of such members, `{ "<name>": [...] }`.
+  - `workflow.modelSet`: the named set to use by default. `default` is the built-in full suite.
+  - `workflow.judge`: one such member (default claude `claude-opus-5-5`), or `"off"` for no judge.
   - `workflow.wallMinutes`: per-model time limit, default 30.
   - `workflow.effort`: effort for the built-in panel and for custom members without an explicit effort. By default, built-in Antigravity members use `high` and other members use `medium`.
   - `workflow.runDir`: run root, default `<stateDir>/workflows`.
+  - `workflow.files`: prompt runs collect the files each model makes, default `false`.
+  - `workflow.attach`: prompt runs copy these files into every model's folder.
+  - `workflow.access`: `workspace` or `full`, what a model may do in a prompt run.
+  - `workflow.check`: prompt runs send each model one tiny request first, default `true`.
+  - `workflow.apiKeys`: prompt runs let hosts see provider API keys, default `false`.
   - `workflow.mock`: use the offline null adapter.
   - `workflow.fixture`: scripted mock replies.
+  - Each key except `modelSets` has a variable, `AGENTIC_CODING_HARNESS_WORKFLOW_<KEY>` (`wallMinutes` is `..._WALL_MINUTES`). `ach config` sets, shows, checks and removes all of them: see [Saved settings](WORKFLOW.md#saved-settings).
 - `profiles`: named sets of `run` flags, selected with `ach run --profile <name>`; see
   [Agent profiles](#agent-profiles).
 - `mask`: secret masking before export (#71). `mode` (`none` | `preview` | `all`, the mode for

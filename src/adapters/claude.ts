@@ -986,9 +986,12 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
     // Off by default: an inherited value is left as is.
     if (disableClaudeBackgroundTasks(this.opts)) childEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1';
 
+    // claude reads a prompt that starts with a dash (a Markdown list) as a flag,
+    // unless it comes last, after `--`.
+    const dashed = task.prompt.startsWith('-');
     const args: string[] = [
       '-p',
-      task.prompt,
+      ...(dashed ? [] : [task.prompt]),
       '--output-format',
       'stream-json',
       '--verbose',
@@ -1007,6 +1010,7 @@ export class ClaudeCodeAdapter implements CoreAgentAdapter {
     if (task.extraArgs?.length) {
       args.push(...task.extraArgs);
     }
+    if (dashed) args.push('--', task.prompt);
 
     const spawnFn: SpawnFn = this.opts.spawnFn ?? ((cmd, a, o) => nodeSpawn(cmd, a, o) as never);
     const child = spawnFn(this.opts.command, args, {

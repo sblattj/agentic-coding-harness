@@ -42,7 +42,12 @@ import { DEFAULT_MASK_MODE, MASK_ENV, MASK_SINKS, MaskConfigSchema, SINK_DEFAULT
 import { DEFAULT_PRIVACY_MODE, PRIVACY_ENV } from "../core/privacy.ts";
 import { ALERTS_KEY, AlertsConfigSchema, alertsConfigProblems, parseAlertsConfig, type AlertRule } from "../core/alert-rules.ts";
 import { homeDir } from "../core/home.ts";
-import { workflowConfigSchema } from "../workflow/config.ts";
+import { resolveWorkflowSettings, settingRows } from "../workflow/config.ts";
+import { listModels, resolutionLines, resolveModelNames } from "../workflow/models.ts";
+import {
+  BUILT_IN_SET, DEFAULT_JUDGE, DEFAULT_PANEL, memberId, parseWorkflowValue, splitList, WORKFLOW_KEYS, WORKFLOW_PATH_KEYS,
+  workflowConfigSchema, type Member, type WorkflowKey,
+} from "../workflow/settings.ts";
 
 export const CONFIG_ENV = "AGENTIC_CODING_HARNESS_CONFIG";
 export const STATE_DIR_ENV = "AGENTIC_CODING_HARNESS_STATE_DIR";
@@ -1378,15 +1383,132 @@ function setCaptureKey(doc: Record<string, unknown>, dotted: string, raw: string
   doc[CONTENT_CAPTURE_KEY] = body;
 }
 
+const WORKFLOW_SECTION = "workflow";
+const isWorkflowPath = (dotted: string): boolean => dotted === WORKFLOW_SECTION || dotted.startsWith(`${WORKFLOW_SECTION}.`);
+
+/** Members of every saved set, panel and judge the files hold; broken files add none. */
+function savedMembers(files: readonly LoadedFile[]): Member[] {
+  return files.flatMap(({ data }) => {
+    const parsed = workflowConfigSchema.safeParse(data[WORKFLOW_SECTION]);
+    if (!parsed.success) return [];
+    const { panel = [], modelSets = {}, judge } = parsed.data;
+    return [...panel, ...Object.values(modelSets).flat(), ...(judge === undefined || judge === "off" ? [] : [judge])];
+  });
+}
+
+/**
+ * Apply one `--set` / `--unset` of `workflow.<key>` to `doc`. Model names are
+ * looked up and saved as exact ids. A path typed relative to the current folder
+ * is saved relative to the project file, or whole in the user file.
+ */
+async function editWorkflow(doc: Record<string, unknown>, dotted: string, raw: string | undefined, target: LoadedFile, files: readonly LoadedFile[]): Promise<void> {
+  const key = dotted.slice(WORKFLOW_SECTION.length + 1);
+  const label = `config --${raw === undefined ? "unset" : "set"} ${dotted}`;
+  if (raw === undefined) {
+    if (deleteExistingPath(doc, dotted)) return;
+    const elsewhere = files.find((file) => file.path !== target.path && deleteExistingPath(structuredClone(file.data), dotted));
+    if (elsewhere) throw new HarnessError(`${label}: ${target.path} does not set it; ${elsewhere.path} does${elsewhere.kind === "user" ? " (add --user)" : ""}`, "USAGE", 2);
+    if (/^modelSets\.[^.]+$/.test(key)) throw new HarnessError(`${label}: no saved set has that name`, "USAGE", 2);
+    if (key !== "" && !WORKFLOW_KEYS.includes(key as WorkflowKey)) {
+      throw new HarnessError(`${label}: unknown workflow setting '${key}'${suggest(key, WORKFLOW_KEYS)} (expected one of: ${WORKFLOW_KEYS.join(", ")})`, "USAGE", 2);
+    }
+    return;
+  }
+  if (key === "") throw new HarnessError(`${label}: set one key at a time (workflow.<${WORKFLOW_KEYS.join("|")}> <value>)`, "USAGE", 2);
+  const [top, name] = key.split(".");
+  let value: unknown;
+  const lookup = async (items: string[]): Promise<Member[]> => {
+    const mock = process.env.AGENTIC_CODING_HARNESS_WORKFLOW_MOCK === "true";
+    const found = await resolveModelNames(items, label, [...DEFAULT_PANEL, DEFAULT_JUDGE, ...savedMembers(files)], mock);
+    for (const line of resolutionLines(found)) process.stderr.write(`config: ${line}\n`);
+    return found.map(({ member }) => member);
+  };
+  const isModels = top === "panel" || top === "modelSets";
+  if ((isModels || top === "judge") && !raw.trim().startsWith("[") && raw.trim() !== "off") {
+    // Checks the key first, so a bad set name is not hidden behind a lookup.
+    if (isModels) parseWorkflowValue(key, memberId(DEFAULT_JUDGE), label);
+    const members = await lookup(isModels ? splitList(raw, label) : [raw]);
+    value = isModels ? members : members[0];
+  } else value = parseWorkflowValue(key, raw, label);
+  if (WORKFLOW_PATH_KEYS.has(top as WorkflowKey)) {
+    const save = (text: string): string => {
+      if (path.isAbsolute(text) || text === "~" || text.startsWith("~/")) return text;
+      const full = path.resolve(text);
+      return target.kind === "user" ? full : path.relative(path.dirname(target.path), full) || ".";
+    };
+    value = Array.isArray(value) ? (value as string[]).map(save) : save(value as string);
+  }
+  const body = { ...(isObject(doc[WORKFLOW_SECTION]) ? doc[WORKFLOW_SECTION] : {}) } as Record<string, unknown>;
+  if (top === "modelSets") body.modelSets = { ...(isObject(body.modelSets) ? body.modelSets : {}), [name!]: value };
+  else body[top!] = value;
+  doc[WORKFLOW_SECTION] = body;
+}
+
+/** A default set that no file defines would stop every run. */
+function refuseMissingSet(label: string, dotted: string, files: readonly LoadedFile[]): void {
+  if (!/^workflow(?:\.modelSets?(?:\..*)?)?$/.test(dotted)) return;
+  const bodies = files.map(({ data }) => data[WORKFLOW_SECTION]).filter(isObject);
+  const sets = [BUILT_IN_SET, ...new Set(bodies.flatMap(({ modelSets }) => isObject(modelSets) ? Object.keys(modelSets) : []))];
+  for (const { modelSet } of bodies) {
+    if (typeof modelSet !== "string" || sets.includes(modelSet)) continue;
+    throw new HarnessError(dotted === "workflow.modelSet"
+      ? `${label}: no saved set is named '${modelSet}' (expected one of: ${sets.join(", ")})`
+      : `${label}: workflow.modelSet still uses '${modelSet}'; change or unset workflow.modelSet first`, "USAGE", 2);
+  }
+}
+
+/** `ach config --check`: every problem in the files, the environment and the saved models. */
+async function checkConfig(explicit: string | undefined, tables: SectionTables): Promise<{ files: LoadedFile[]; problems: string[] }> {
+  const problems: string[] = [];
+  const files: LoadedFile[] = [];
+  for (const { path: file, kind } of configCandidates({ explicit })) {
+    try {
+      const loaded = readConfigFile(file, kind);
+      if (loaded) files.push(loaded);
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  for (const file of files) problems.push(...configProblems(file, tables));
+  if (problems.length > 0) return { files, problems };
+  try {
+    const { config } = resolveWorkflowSettings(explicit, {}, process.env, files);
+    for (const file of config.attach) if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) problems.push(`workflow.attach: no file at ${file}`);
+    const members = savedMembers(files);
+    if (!config.mock && members.length > 0) {
+      const hosts = [...new Set(members.map(({ host }) => host))];
+      for (const { host, source, models } of await listModels(members, { hosts })) {
+        if (source !== "live") continue;
+        const gone = new Set(members.filter((member) => member.host === host && !models.some(({ id, efforts }) =>
+          id === member.model || (member.model.startsWith(`${id}-`) && efforts?.includes(member.model.slice(id.length + 1))))).map(memberId));
+        for (const id of gone) problems.push(`workflow: ${host} does not list ${id} (\`ach workflow models\` shows what it has)`);
+      }
+    }
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error));
+  }
+  return { files, problems };
+}
+
+function workflowRows(explicit: string | undefined, files: readonly LoadedFile[]): ResolvedRow[] {
+  return settingRows(resolveWorkflowSettings(explicit, {}, process.env, files))
+    .map(({ key, value, source }) => ({ key: `${WORKFLOW_SECTION}.${key}`, value, source }));
+}
+
 export const CONFIG_USAGE = `  ach config --show [<section>] [--json] [-- <section flags>]
                 (every resolved key with its value and source: flag, env:<NAME>,
                  file:<path> or default; flags after -- are parsed as that
                  section's command line, to preview what wins; docs/CONFIG.md)
-  ach config --set <key> <value> [--dry-run] [--json]
-  ach config --unset <key> [--dry-run] [--json]
+  ach config --set <key> <value> [--dry-run] [--user] [--json]
+  ach config --unset <key> [--dry-run] [--user] [--json]
                 (key is stateDir or <run|stats|web|serve>.<camelCaseFlag>, e.g.
                  run.budgetUsd; writes ./.ach/config.json, or the --config file;
+                 --user writes ~/.config/agentic-coding-harness/config.json, which
+                 every folder uses;
                  --dry-run prints the resolved config after the change, writes nothing)
+                (also workflow.<setting> and workflow.modelSets.<name>: saved defaults
+                 of \`ach workflow\`. Models are host:model[@effort][@<n>m] or a name
+                 that fits one model: workflow.modelSets.pair "6.2 sol@high,opus")
                 (also mask.<mode|style|entropy|patterns|privacy|atif|otel|langfuse|sft|report|scrub>:
                  export secret masking and privacy mode, docs/MASKING.md)
                 (also profiles.<name>.<key> and profiles.<name>.env.<NAME>: agent
@@ -1394,6 +1516,9 @@ export const CONFIG_USAGE = `  ach config --show [<section>] [--json] [-- <secti
                  validation rejects is not saved. <key>=<value> works too)
                 (also contentCapture[.default|.agents.<agent>] <full|metadata|off>:
                  the record-time content-capture policy, docs/CAPTURE.md)
+  ach config --check [--json]
+                (checks every file, the environment and the saved models; exit 1 on a
+                 problem)
   ach config --schema
                 (prints the JSON schema published as docs/config.schema.json)`;
 
@@ -1410,27 +1535,45 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
       "dry-run": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       schema: { type: "boolean", default: false },
+      check: { type: "boolean", default: false },
+      user: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
   const v = args.values;
-  const modes = [v.show, v.set !== undefined, v.unset !== undefined, v.schema].filter(Boolean).length;
-  if (modes !== 1) throw new HarnessError("config requires exactly one of --show, --set <key> <value>, --unset <key>, --schema", "USAGE");
+  const modes = [v.show, v.set !== undefined, v.unset !== undefined, v.schema, v.check].filter(Boolean).length;
+  if (modes !== 1) throw new HarnessError("config requires exactly one of --show, --set <key> <value>, --unset <key>, --check, --schema", "USAGE");
+  if (v.user && v.set === undefined && v.unset === undefined) throw new HarnessError("config --user goes with --set or --unset", "USAGE");
+  if (v.user && (explicit !== undefined || isSet(process.env[CONFIG_ENV]))) {
+    throw new HarnessError(`config --user writes the user file, so it cannot go with --config or ${CONFIG_ENV}`, "USAGE");
+  }
   const tables = await captureTables(commands);
   if (v.schema) {
     process.stdout.write(JSON.stringify(configJsonSchema(tables), null, 2) + "\n");
     return 0;
   }
   const candidates = configCandidates({ explicit });
+  if (v.check) {
+    if (args.positionals.length > 0 || passFlags !== undefined) throw new HarnessError("config --check takes no values", "USAGE");
+    const { files, problems } = await checkConfig(explicit, tables);
+    if (v.json) process.stdout.write(JSON.stringify({ ok: problems.length === 0, files: files.map((f) => f.path), problems }, null, 2) + "\n");
+    else process.stdout.write((problems.length > 0 ? problems.join("\n") : `config: no problems in ${files.length ? files.map((f) => f.path).join(", ") : "the built-in settings (no config file)"}`) + "\n");
+    return problems.length > 0 ? 1 : 0;
+  }
   // --set/--unset may create the explicit file; --show requires it.
   const files = loadConfigFiles({ explicit, allowMissing: v.show ? undefined : true });
 
   if (v.show) {
     for (const f of files) validateConfig(f, tables);
     if (args.positionals.length > 1) throw new HarnessError("config --show takes at most one <section>", "USAGE");
+    if (args.positionals[0] === WORKFLOW_SECTION) {
+      if (passFlags !== undefined) throw new HarnessError("config --show workflow takes no -- <flags>; `ach workflow ... --dry-run` shows what flags change", "USAGE");
+      process.stdout.write(renderResolved(files, candidates, workflowRows(explicit, files), v.json) + "\n");
+      return 0;
+    }
     const section = args.positionals[0] as ConfigSection | undefined;
     if (section !== undefined && !(CONFIG_SECTIONS as readonly string[]).includes(section)) {
-      throw new HarnessError(`config --show: unknown section '${section}' (expected one of: ${CONFIG_SECTIONS.join(", ")})`, "USAGE");
+      throw new HarnessError(`config --show: unknown section '${section}' (expected one of: ${[...CONFIG_SECTIONS, WORKFLOW_SECTION].join(", ")})`, "USAGE");
     }
     if (passFlags !== undefined && section === undefined) throw new HarnessError("config --show -- <flags> needs a <section> before --", "USAGE");
     let flags: { section: ConfigSection; values: Record<string, unknown> } | undefined;
@@ -1453,6 +1596,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
           : undefined;
     const profile = profName !== undefined ? { name: profName, profile: pickProfile(profName, mergeProfiles(files, tables)) } : undefined;
     const rows = resolveRows({ tables, merged, sections: section ? [section] : undefined, flags, ...(profile ? { profile } : {}) });
+    if (section === undefined) rows.push(...workflowRows(explicit, files));
     process.stdout.write(renderResolved(files, candidates, rows, v.json) + "\n");
     return 0;
   }
@@ -1460,7 +1604,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
   // --set / --unset
   if (passFlags !== undefined) throw new HarnessError("config --set/--unset take no -- <flags>", "USAGE");
   let dotted = (v.set ?? v.unset)!;
-  const target = explicit !== undefined || isSet(process.env[CONFIG_ENV]) ? candidates[0]!.path : projectConfigPath();
+  const target = explicit !== undefined || isSet(process.env[CONFIG_ENV]) ? candidates[0]!.path : v.user ? userConfigPath() : projectConfigPath();
   let raw: string | undefined;
   if (v.set !== undefined) {
     const eq = dotted.indexOf("=");
@@ -1478,7 +1622,10 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
   const existing = files.find((f) => f.path === target) ?? readConfigFile(target, "project", true);
   const doc: Record<string, unknown> = existing ? structuredClone(existing.data) : { $schema: CONFIG_SCHEMA_URL };
   let editedProfile: string | undefined;
-  if (dotted === MASK_KEY || dotted.startsWith(`${MASK_KEY}.`)) {
+  const kind = candidates.find((c) => c.path === target)?.kind ?? "project";
+  if (isWorkflowPath(dotted)) {
+    await editWorkflow(doc, dotted, raw, { path: target, kind, data: doc }, files);
+  } else if (dotted === MASK_KEY || dotted.startsWith(`${MASK_KEY}.`)) {
     editMask(doc, dotted, raw);
   } else if (dotted === PROFILES_KEY || dotted.startsWith(`${PROFILES_KEY}.`)) {
     if (dotted === PROFILES_KEY) {
@@ -1493,9 +1640,9 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
   } else {
     setConfigKey(doc, dotted, raw, tables);
   }
-  const kind = candidates.find((c) => c.path === target)?.kind ?? "project";
   const updated: LoadedFile = { path: target, kind, data: doc };
-  const after = files.some((f) => f.path === target) ? files.map((f) => (f.path === target ? updated : f)) : [...files, updated];
+  const after = files.some((f) => f.path === target) ? files.map((f) => (f.path === target ? updated : f)) : candidates.flatMap((c) => c.path === target ? [updated] : files.filter((f) => f.path === c.path));
+  refuseMissingSet(`config --${v.set !== undefined ? "set" : "unset"} ${dotted}`, dotted, after);
   for (const f of after) for (const msg of configProblems(f, tables)) process.stderr.write(`config: warning: ${msg}\n`);
   // #77: the edited profile, merged across the files as `ach run --profile`
   // would see it, must pass the agent's own validation before it is saved.
@@ -1518,7 +1665,7 @@ export async function cmdConfig(rest: string[], explicit: string | undefined, co
     process.stderr.write(`config: wrote ${target}\n`);
   }
   const shownCandidates = candidates.some((c) => c.path === target) ? candidates : [...candidates, { path: target, kind }];
-  const rows = resolveRows({ tables, merged: mergeFiles(after, tables) });
+  const rows = isWorkflowPath(dotted) ? workflowRows(explicit, after) : resolveRows({ tables, merged: mergeFiles(after, tables) });
   process.stdout.write(renderResolved(after, shownCandidates, rows, v.json) + "\n");
   return 0;
 }

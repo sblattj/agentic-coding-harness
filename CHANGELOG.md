@@ -4,6 +4,20 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Added
+
+- `ach workflow --prompt <text>` or `--prompt-file <path>` sends one prompt to the full panel, or to `--models`, with no script (Fixes #342). Each model gets an empty folder of its own, the prompt byte for byte, and a tiny first check that skips a model that cannot answer. `--files` collects what each model made, `--attach` hands every model a picture or file, `--access` sets its permissions, and `--judge off` stops after the answers. Provider API keys are hidden from the hosts unless `--api-keys` is given.
+- `--models` takes exact ids or a name that fits one model (`opus`, `"6.2 sol"`). A name that fits none or several stops the run with the candidates. `ach workflow models` lists the known ids.
+- Every workflow setting can be saved from the command line: `ach config --set workflow.<key>`, named sets with `workflow.modelSets.<name>`, `--user` for every folder, `--show workflow` for values and sources, and `--check` for mistakes. `ach workflow --prompt ... --dry-run` prints the models, limits and the source of each value, and starts nothing.
+- The workflow report shows the model each host really used, effort, collected files with picture previews, and the first check. Codex totals include its sub-agents.
+- A host that gave its answer and then sat idle until the time limit is `finished-then-idled` and its answer counts.
+- `harness_workflow_run` takes the same options over MCP, with `dryRun`.
+
+### Fixed
+
+- A prompt that starts with a dash, such as a Markdown list, is no longer read as a flag by Claude Code and Gemini CLI.
+- On macOS a workflow no longer crashes with `EPERM` when a host's processes are already dead at the time limit.
+
 ## [0.49.1] - 2026-12-19
 
 ### Fixed

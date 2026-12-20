@@ -804,8 +804,8 @@ export class GeminiAdapter implements AgentAdapter, CoreAgentAdapter {
       command: this.#command,
       args: [
         ...(spec.resume ? ['-r', spec.resume] : []),
-        '-p',
-        spec.prompt,
+        // As its own word, a prompt that starts with a dash would be read as a flag.
+        ...(spec.prompt.startsWith('-') ? [`--prompt=${spec.prompt}`] : ['-p', spec.prompt]),
         '--output-format',
         'stream-json',
         ...(spec.sandbox?.permissionMode === undefined ? ['--approval-mode', 'yolo'] : []),

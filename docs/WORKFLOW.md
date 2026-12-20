@@ -1,5 +1,77 @@
 # Model panel workflows
 
+`ach workflow` sends the same prompt to several models, compares the replies, and leaves a report. Give it a prompt, or a script when one step is not enough.
+
+## One prompt, several models
+
+```sh
+ach workflow --prompt "Name three risks of a weekly release."
+ach workflow --prompt-file brief.md --models "6.2-sol@high,opus,neon@15m"
+ach workflow --prompt-file brief.md --files --attach wireframe.png
+ach workflow --prompt-file brief.md --dry-run
+ach workflow models
+```
+
+The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end.
+
+**Choosing models.** `--models` takes `host:model[@effort][@<n>m]`, or a name that fits exactly one model, such as `opus` or `"6.2 sol"`. Without its own effort, a chosen model uses `--effort` or the saved effort, else medium. Exact ids are sent as written. A name is looked up in the built-in panel, your saved sets, and the lists that Codex and Antigravity print. If it fits no model or several, the run stops with exit code 2, lists the candidates, and starts nothing. ach never swaps in another model. `--model-set <name>` uses a saved set, and `--model-set default` the built-in panel.
+
+**First check.** Before the prompt, each model gets one tiny request: send back a random code. If a picture is attached, the code is in a test picture, so a host that cannot see pictures fails. A model that fails, or a host that answers with a different model, is `skipped` with the reason, and the others go on. `--no-check` turns this off. The judge is not checked.
+
+**Files.** Each model works in an empty folder of its own outside your project, holding only the attachments. With `--files`, the prompt asks for files: ach copies what each model made to `step-1/files/<host>-<model>/` and the report links to those copies, with previews of pictures. The judge gets copies too. `node_modules`, `.git`, symbolic links, files over 20 MB and anything past 1000 files are left out and listed. The work folders are deleted afterwards.
+
+**Permissions.** `--access workspace`, the default with `--files`, lets a model write in its own folder. `--access full` removes the limits, for example when a model must drive a browser or run a build. Without either, each host keeps its normal defaults.
+
+| Host | `workspace` | `full` |
+| --- | --- | --- |
+| Codex | `--sandbox workspace-write` | `--dangerously-bypass-approvals-and-sandbox` |
+| Claude Code | `--permission-mode acceptEdits` | `--permission-mode bypassPermissions` |
+| Antigravity, Gemini CLI, Copilot | No difference: ach always starts them without permission prompts | Same |
+
+**Sign-in.** Prompt runs use the login of each host. Provider keys such as `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are removed from the host's environment unless you pass `--api-keys`. Scripts keep the environment as it is.
+
+**Report.** `report.html` shows, per model, the model asked for and the one observed, effort, state, time and tokens. Codex totals include its sub-agents. The observed model comes from the host's own record: Codex session files, Antigravity transcripts or Claude's stream. Other hosts show "not observable". If the main answer came from another model, the row says so and the answer stays.
+
+A host that gave its answer and then sat idle until the time limit is `finished-then-idled`, and its answer counts. With `--files` it must also have left a file. A host still working at the limit is a `timeout`.
+
+`--judge off` ends the run after the answers. `--judge <model>` picks another judge.
+
+## Saved settings
+
+Every option above can be saved, so `ach workflow --prompt "..."` alone does what you want.
+
+```sh
+ach config --user --set workflow.modelSets.research "6.3-astra,6.2-sol,opus@high,neon@high@45m"
+ach config --user --set workflow.modelSet research
+ach config --user --set workflow.files true
+ach config --show workflow
+ach config --check
+ach config --user --unset workflow.files
+```
+
+`--user` saves for every folder. Without it the setting is for the current folder (`./.ach/config.json`). Names are saved as exact model ids. Paths are saved so that they mean the same file from anywhere. A bad value is refused with the valid choices, and the file stays as it was.
+
+| Setting | Flag | Built-in value |
+| --- | --- | --- |
+| `workflow.modelSets.<name>` | | none |
+| `workflow.modelSet` | `--model-set` | `default` |
+| `workflow.panel` | `--models` | the full suite |
+| `workflow.judge` | `--judge` | `claude:claude-opus-5-5` |
+| `workflow.effort` | `--effort` | per model, see [Configuration](#configuration) |
+| `workflow.wallMinutes` | `--wall-minutes` | 30 |
+| `workflow.runDir` | `--run-dir` | `<stateDir>/workflows` |
+| `workflow.files` | `--files`, `--no-files` | `false` |
+| `workflow.attach` | `--attach` | none |
+| `workflow.access` | `--access` | `workspace` with files, otherwise the host's default |
+| `workflow.check` | `--check`, `--no-check` | `true` |
+| `workflow.apiKeys` | `--api-keys`, `--no-api-keys` | `false` |
+| `workflow.mock` | `--mock` | `false` |
+| `workflow.fixture` | `--fixture` | none |
+
+A flag beats the `AGENTIC_CODING_HARNESS_WORKFLOW_<KEY>` variable, which beats the folder's file, then the user file, then the built-in value. `--models` beats a saved set. `--dry-run` prints the models with their effort and limit, and where each value came from. It asks no model and writes nothing.
+
+## Scripts
+
 A workflow is a trusted local JavaScript or TypeScript module. It sends the same prompt to each panel member, parses and tallies the replies locally, and asks a judge to synthesize the valid answers. Run TypeScript scripts with Bun or a Node release with built-in TypeScript stripping (Node 22.18+). Scripts use erasable TypeScript syntax, such as type-only imports and annotations.
 
 ```sh
@@ -13,7 +85,7 @@ Foreground runs print phase and member progress. Background runs print their ID 
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every ordinary step has a judge answer and any deny smoke passed |
+| 0 | Every ordinary step has a judge answer, or the judge is off, and any deny smoke passed |
 | 1 | Any other failure: a script error, a bad fixture, a report error |
 | 2 | Invalid command-line arguments |
 | 3 | A step had no valid panel answers |
@@ -76,9 +148,9 @@ Set keys in the ordinary ach JSON config. Default file locations and precedence 
 }
 ```
 
-The keys are `workflow.panel`, `workflow.judge`, `workflow.wallMinutes`, `workflow.effort`, `workflow.runDir`, `workflow.mock` and `workflow.fixture`.
+[Saved settings](#saved-settings) lists every key. `files`, `attach`, `access`, `check` and `apiKeys` apply only to prompt runs.
 
-`ach workflow <script>` uses the full suite when neither the config nor the step supplies a panel.
+`ach workflow` uses the full suite when neither a flag, the config nor the step supplies a panel.
 
 | Host | Models | Default effort |
 | --- | --- | --- |
@@ -130,6 +202,8 @@ Use `--mock --fixture path/to/replies.json` or set `workflow.mock: true` and `wo
 }
 ```
 
+For a prompt run, a reply can also have `files` (path to text, left in the model's folder) and `observed` (the model id the mock host reports), and a top-level `check` holds replies to the first check, by member. Without a fixture, the mock passes the check and gives a placeholder answer.
+
 A smoke probe uses `smoke` regardless of its step number. Adding a probe before a script shifts the ordinary step numbers. In ordinary steps, member-specific replies override `*`, and the judge uses its own `judge` entry. Set `exit: "error"`, leave out the answer, or use a delay longer than the wall limit to test failure paths. Smoke fixtures accept `refused`, `ran`, `absent` and `blocked` (a host that cannot enforce the deny list) as the tool outcome. Set `authError` to replay a provider login diagnostic. Mock mode launches only the in-process null adapter and uses the same orchestration, validation, and report paths as live mode.
 
 ## Artifacts
@@ -140,8 +214,12 @@ A smoke probe uses `smoke` regardless of its step number. Adding a probe before 
   events.jsonl              Phase, step and member transitions
   worker.log                Background console output
   report.html               Standalone comparison with token counts and wall time
+  prompt.txt                The prompt as given (prompt runs)
+  attachments/              Copies of the attached files
   step-1/
     prompt.txt              Exact panel prompt
+    files/<host>-<model>/   Files the model made (prompt runs)
+    <host>-<model>.check.jsonl
     answers/<host>-<model>.md
     answers/<host>-<model>.json
     tally.json
@@ -155,7 +233,7 @@ The answer JSON records the parsed value when valid, the member state, and the S
 
 ## MCP
 
-In trusted local stdio mode (`ach mcp`), `harness_workflow_run` accepts `script`, `config`, `runDir`, `mock`, `fixture`, `effort`, `wallMinutes`, `smokeDeny`, `smokeTool`, and `strictDeny`. It starts in the background and returns `{ id, runDir }`. `harness_workflow_status` and `harness_workflow_cancel` accept `id` and optional `config` and `runDir`. Use the same options with the CLI to reach the same artifact directory. HTTP and gateway profiles omit workflow tools because a script executes with the local user's permissions.
+In trusted local stdio mode (`ach mcp`), `harness_workflow_run` accepts `prompt` or `script`, `models`, `modelSet`, `judge`, `files`, `attach`, `access`, `check`, `apiKeys`, `dryRun`, `config`, `runDir`, `mock`, `fixture`, `effort`, `wallMinutes`, `smokeDeny`, `smokeTool`, and `strictDeny`. It starts in the background and returns `{ id, runDir }`, or the plan when `dryRun` is true. `harness_workflow_status` and `harness_workflow_cancel` accept `id` and optional `config` and `runDir`. Use the same options with the CLI to reach the same artifact directory. HTTP and gateway profiles omit workflow tools because a script executes with the local user's permissions.
 
 ## Propose, attack, judge
 

@@ -68,7 +68,7 @@ JSON-RPC batch arrays are supported.
 (`harness_run_async` / `_status` / `_events` / `_cancel`) submit a long run and
 poll, page, or cancel it — see [docs/TOOLHIVE.md](TOOLHIVE.md).
 Trusted local stdio also exposes `harness_workflow_run`, `harness_workflow_status`
-and `harness_workflow_cancel`. See [Model panel workflows](WORKFLOW.md#mcp).
+and `harness_workflow_cancel`. `harness_workflow_run` takes a `prompt` for several models or a script. See [Model panel workflows](WORKFLOW.md#mcp).
 
 ### harness_run
 

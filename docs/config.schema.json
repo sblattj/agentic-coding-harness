@@ -2191,6 +2191,7 @@
       "type": "object",
       "properties": {
         "panel": {
+          "description": "the models to ask when no modelSet is chosen",
           "minItems": 1,
           "type": "array",
           "items": {
@@ -2233,44 +2234,109 @@
             "additionalProperties": false
           }
         },
-        "judge": {
+        "modelSets": {
+          "description": "named model sets: `ach workflow --model-set <name>`",
           "type": "object",
-          "properties": {
-            "host": {
-              "type": "string",
-              "enum": [
-                "codex",
-                "claude",
-                "agy",
-                "gemini",
-                "copilot"
-              ]
-            },
-            "model": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
-            },
-            "effort": {
-              "type": "string",
-              "enum": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "wallMinutes": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "maximum": 35791.39411666667
-            }
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^(?!default$)[A-Za-z0-9_][A-Za-z0-9_-]*$"
           },
-          "required": [
-            "host",
-            "model"
-          ],
-          "additionalProperties": false
+          "additionalProperties": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "enum": [
+                    "codex",
+                    "claude",
+                    "agy",
+                    "gemini",
+                    "copilot"
+                  ]
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "wallMinutes": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 35791.39411666667
+                }
+              },
+              "required": [
+                "host",
+                "model"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "modelSet": {
+          "description": "the named set to use by default; `default` is the built-in panel",
+          "type": "string",
+          "minLength": 1
+        },
+        "judge": {
+          "description": "the judge model, or off",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "enum": [
+                    "codex",
+                    "claude",
+                    "agy",
+                    "gemini",
+                    "copilot"
+                  ]
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "wallMinutes": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 35791.39411666667
+                }
+              },
+              "required": [
+                "host",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "string",
+              "const": "off"
+            }
+          ]
         },
         "wallMinutes": {
           "type": "number",
@@ -2290,6 +2356,34 @@
         "runDir": {
           "type": "string",
           "minLength": 1
+        },
+        "files": {
+          "description": "prompt runs: collect the files each model makes",
+          "type": "boolean"
+        },
+        "attach": {
+          "description": "prompt runs: files copied into every model's folder",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "access": {
+          "description": "prompt runs: what a model may do in its folder",
+          "type": "string",
+          "enum": [
+            "workspace",
+            "full"
+          ]
+        },
+        "check": {
+          "description": "prompt runs: one cheap request per model first",
+          "type": "boolean"
+        },
+        "apiKeys": {
+          "description": "prompt runs: let hosts see provider API keys from the environment",
+          "type": "boolean"
         },
         "mock": {
           "type": "boolean"

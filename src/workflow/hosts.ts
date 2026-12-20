@@ -4,20 +4,23 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkS
 import { dirname, join } from "node:path";
 import { homeDir } from "../core/home.ts";
 import { z } from "zod";
-import { AgyAdapter } from "../adapters/agy.ts";
+import { AgyAdapter, agyTranscriptModels } from "../adapters/agy.ts";
 import { ClaudeCodeAdapter, type HarnessChildProcess } from "../adapters/claude.ts";
 import { CodexAdapter } from "../adapters/codex.ts";
 import { CopilotAdapter } from "../adapters/copilot.ts";
 import { GeminiAdapter } from "../adapters/gemini.ts";
 import { NullAdapter } from "../adapters/null.ts";
-import type { SpawnFn } from "../adapters/shared.ts";
+import { scrubEnvVars, type SpawnFn } from "../adapters/shared.ts";
 import { classifyLaunchError, isAuthFailureEvent, isSpawnFailureEvent } from "../core/availability.ts";
+import { codexSessionsRoot, readCodexNativeUsage, requestedCodexEffort } from "../core/codex-native.ts";
 import { applyEffortToSpec, resolveEffort } from "../core/effort.ts";
-import type { AgentAdapter, AgentEvent, AgentHandle, RunSpec } from "../core/types.ts";
+import type { AgentAdapter, AgentEvent, AgentHandle, CanonicalTokenRecord, RunSpec } from "../core/types.ts";
 import { isMcpEntry, planDeny, type DenyPlan } from "./deny.ts";
 import type { ResolvedMember } from "./config.ts";
+import { splitTier } from "./models.ts";
+import type { WorkflowAccess } from "./settings.ts";
 
-export type MemberState = "queued" | "running" | "done" | "timeout" | "invalid" | "error" | "blocked" | "skipped" | "cancelled";
+export type MemberState = "queued" | "running" | "done" | "finished-then-idled" | "timeout" | "invalid" | "error" | "blocked" | "skipped" | "cancelled";
 export interface Tokens {
   input?: number;
   output?: number;
@@ -25,12 +28,24 @@ export interface Tokens {
   cacheWrite?: number;
   reasoning?: number;
 }
+/** What really answered, as far as the host lets anyone see. */
+export interface Observed {
+  models: string[];
+  efforts?: string[];
+  /** record: the host's own session file. stream: the host's output. */
+  source: "host record" | "host stream" | "not observable" | "mock";
+  /** None of the observed models is the one asked for. */
+  mismatch?: boolean;
+}
 export interface HostResult {
   state: MemberState;
   raw: string;
   reason?: string;
   promptSha256?: string;
   tokens: Tokens;
+  observed?: Observed;
+  /** Stopped at the time limit, but the final answer was in and nothing was still running. */
+  idleAfterAnswer?: boolean;
   smoke?: "pass" | "fail" | "blocked" | "skipped";
   smokeEvidence?: string;
 }
@@ -40,15 +55,29 @@ const fixturesByMember = z.record(z.string(), z.strictObject({
   delayMs: z.int().nonnegative().max(2_147_483_647).optional(),
   exit: z.enum(["success", "error"]).optional(),
   authError: z.string().min(1).optional(),
+  /** Model id the mock host says it used (default: the one asked for). */
+  observed: z.string().min(1).optional(),
+  /** Prompt runs: files the mock host leaves in its folder, path to text. */
+  files: z.record(z.string(), z.string()).optional(),
   /** Smoke only. `blocked` scripts a host that cannot enforce the deny list. */
   tool: z.enum(["refused", "ran", "absent", "blocked"]).optional(),
 }));
 export const fixtureSchema = z.strictObject({
   steps: z.record(z.string(), fixturesByMember).optional(),
   smoke: fixturesByMember.optional(),
+  /** Replies to the first check of a prompt run. Without one the mock passes it. */
+  check: fixturesByMember.optional(),
 });
 export type Fixture = z.infer<typeof fixtureSchema>;
-type FixtureReply = NonNullable<Fixture["smoke"]>[string];
+export type FixtureReply = NonNullable<Fixture["smoke"]>[string];
+
+/** A prompt run's own rules for a host. A script's members keep the host defaults. */
+export interface OwnFolder {
+  /** Full paths of the pictures in the member's folder. */
+  pictures: string[];
+  access?: WorkflowAccess;
+  apiKeys: boolean;
+}
 
 interface HostInput {
   member: ResolvedMember;
@@ -61,6 +90,29 @@ interface HostInput {
   mock: boolean;
   fixture?: FixtureReply;
   smokeTool?: string;
+  own?: OwnFolder;
+}
+
+/** Signed-in hosts only: these would switch a host to paid API access. */
+export const PROVIDER_KEY_VARIABLES = [
+  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+  "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
+];
+
+/** Flags for one member of a prompt run. agy, gemini and copilot already start without prompts. */
+export function ownFolderPlan(host: ResolvedMember["host"], own: OwnFolder): { args: string[]; sandbox: NonNullable<RunSpec["sandbox"]> } {
+  const args: string[] = [];
+  const sandbox: NonNullable<RunSpec["sandbox"]> = own.apiKeys ? {} : { scrubEnv: PROVIDER_KEY_VARIABLES };
+  if (host === "codex") {
+    if (own.access === "workspace") args.push("--sandbox", "workspace-write");
+    if (own.access === "full") args.push("--dangerously-bypass-approvals-and-sandbox");
+    // -i takes every word up to the next flag, so a flag must stand between it and the prompt.
+    args.push(...own.pictures.flatMap((path) => ["-i", path]), "--skip-git-repo-check");
+  }
+  if (host === "claude" && own.access !== undefined) {
+    sandbox.permissionMode = own.access === "full" ? "bypassPermissions" : "acceptEdits";
+  }
+  return { args, sandbox };
 }
 
 const hashPrompt = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -71,7 +123,9 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
     if (process.platform === "win32") child.kill(signal);
     else process.kill(-child.pid, signal);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    // macOS answers EPERM, not ESRCH, for a killed group that is not reaped yet.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ESRCH" && !(code === "EPERM" && process.platform === "darwin")) throw error;
   }
 }
 
@@ -237,6 +291,78 @@ function addUsage(tokens: Tokens, event: Extract<AgentEvent, { type: "usage" }>)
   if (reasoningTokens !== undefined) tokens.reasoning = (tokens.reasoning ?? 0) + reasoningTokens;
 }
 
+/** Dated Claude ids and agy's per-effort ids name the same model. */
+export function sameModel(asked: string, seen: string): boolean {
+  const plain = (id: string) => splitTier(id.toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/-\d{8}$/, "")).model;
+  return plain(asked) === plain(seen);
+}
+
+function streamModels(usage: CanonicalTokenRecord): string[] {
+  const listed = (usage.extra?.raw as { models?: { model?: unknown }[] } | undefined)?.models;
+  const models = Array.isArray(listed) ? listed.map(({ model }) => model) : [usage.model];
+  return models.filter((model): model is string => typeof model === "string" && model !== "" && model !== "unknown");
+}
+
+/**
+ * Read back which model answered. agy's stream only repeats the model that was
+ * asked for, so its own conversation log is the witness; codex names the model,
+ * and the tokens of sessions it started itself, only in its session files.
+ */
+async function observe(member: ResolvedMember, result: HostResult, records: CanonicalTokenRecord[], sessionId: string, env: NodeJS.ProcessEnv, effort: string | undefined, answeredBy: string | undefined): Promise<Observed> {
+  const seen = (models: string[], source: Observed["source"], efforts: string[] = []): Observed => models.length === 0
+    ? { models: [], source: "not observable" }
+    : { models, source, ...(efforts.length ? { efforts } : {}), ...(models.some((model) => sameModel(member.model, model)) ? {} : { mismatch: true }) };
+  if (member.host === "codex" && sessionId) {
+    const native = await readCodexNativeUsage({
+      sessionId, tokens: records, requestedModel: member.model,
+      ...(effort === undefined ? {} : { requestedEffort: effort }), sessionsRoot: codexSessionsRoot(env),
+    });
+    const all = native.tokens.childInclusive;
+    if (all !== undefined && records.length > 0) {
+      result.tokens = {
+        input: all.inputTokens, output: all.outputTokens, cacheRead: all.cacheReadTokens,
+        cacheWrite: all.cacheWriteTokens, reasoning: all.reasoningTokens,
+      };
+    }
+    return seen(native.model.observed ?? [], "host record", native.model.observedEffort);
+  }
+  if (member.host === "agy") {
+    const models = sessionId ? agyTranscriptModels(env.HOME || homeDir(), sessionId) : [];
+    return seen(models, "host record", [...new Set(models.flatMap((id) => splitTier(id).effort ?? []))]);
+  }
+  if (member.host !== "claude") return seen([], "not observable");
+  // Claude also bills small helper calls to other models, so the model of the
+  // answer itself decides, and the rest is listed after it.
+  const observed = seen([...new Set([...(answeredBy ? [answeredBy] : []), ...records.flatMap(streamModels)])], "host stream");
+  if (answeredBy !== undefined && !sameModel(member.model, answeredBy)) observed.mismatch = true;
+  return observed;
+}
+
+/** Idle this long after the last sign of life, a host with a final answer counts as finished. */
+const IDLE_AFTER_ANSWER_MS = 30_000;
+
+/** Watches whether the last thing a host did was give its answer. */
+class Activity {
+  #last = Date.now();
+  #answered = false;
+  #open = new Set<string>();
+  seen(): void { this.#last = Date.now(); }
+  event(event: AgentEvent): void {
+    this.seen();
+    if (event.type === "message" && (event.source === "agent" || event.source === "assistant")) this.#answered = event.content.trim() !== "";
+    const started = event.type === "tool_call" || (event.type === "tool" && event.phase === "start");
+    if (started) this.#answered = false;
+    if (event.type === "model_call_start") this.#answered = false;
+    const id = "toolCallId" in event && typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+    if (id === undefined) return;
+    if (started) this.#open.add(id);
+    else if (event.type === "tool_result" || event.type === "tool") this.#open.delete(id);
+  }
+  idleAfterAnswer(wallMs: number): boolean {
+    return this.#answered && this.#open.size === 0 && Date.now() - this.#last >= Math.min(IDLE_AFTER_ANSWER_MS, wallMs / 4);
+  }
+}
+
 /** The codex config.toml a child launched with this environment reads. */
 export function readCodexConfig(env: NodeJS.ProcessEnv = process.env, home: string = homeDir()): string | undefined {
   const file = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
@@ -260,13 +386,20 @@ export async function runHost(input: HostInput): Promise<HostResult> {
   }
   if (signal.aborted) return { ...result, state: "cancelled" };
 
+  const own = input.own === undefined ? undefined : ownFolderPlan(member.host, input.own);
+  const activity = new Activity();
+  const records: CanonicalTokenRecord[] = [];
+  let childEnv: NodeJS.ProcessEnv = process.env;
+  let sentEffort: string | undefined;
+  let answeredBy: string | undefined;
   const children = new Set<ChildProcess>();
   const observation: ProbeObservation = { executed: false, refused: false, pending: new Set(), mcpCalls: 0 };
   // Hash the actual argv string as encoded for transport, not a copy of
   // prompt.txt. Every live adapter in this table sends its prompt via argv.
   const spawnFn = (command: string, args: readonly string[], opts: Parameters<SpawnFn>[2]) => {
-    const sent = member.host === "codex" ? args.at(-1)
-      : member.host === "copilot" ? args.find((arg) => arg.startsWith("--prompt="))?.slice("--prompt=".length)
+    const inOneWord = args.find((arg) => arg.startsWith("--prompt="))?.slice("--prompt=".length);
+    const sent = member.host === "codex" || (member.host === "claude" && args.at(-2) === "--") ? args.at(-1)
+      : member.host === "copilot" || (member.host === "gemini" && inOneWord !== undefined) ? inOneWord
       : args[args.indexOf("-p") + 1];
     if (sent !== prompt) throw new Error(`${member.host}: adapter changed the workflow prompt`);
     result.promptSha256 = hashPrompt(sent);
@@ -279,6 +412,7 @@ export async function runHost(input: HostInput): Promise<HostResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped: "timeout" | "cancelled" | undefined;
   const stop = (reason: "timeout" | "cancelled") => {
+    if (stopped === undefined && reason === "timeout" && activity.idleAfterAnswer(member.wallMinutes * 60_000)) result.idleAfterAnswer = true;
     stopped ??= reason;
     handle?.abort();
     // The adapter owns its immediate process; this also reaps subprocesses
@@ -304,19 +438,25 @@ export async function runHost(input: HostInput): Promise<HostResult> {
       const parseNative = smokeTool === undefined ? undefined : observeNativeStream(smokeTool, observation);
       const cwd = input.deny.length ? join(input.scratch, "work") : input.cwd;
       if (input.deny.length) mkdirSync(cwd, { recursive: true, mode: 0o700 });
-      const extraArgs = member.host === "codex" ? [...plan.args, "--"] : plan.args;
+      const args = [...plan.args, ...(own?.args ?? [])];
+      const extraArgs = member.host === "codex" ? [...args, "--"] : args;
+      const sandbox = own === undefined ? plan.sandbox : { ...own.sandbox, ...plan.sandbox };
       const effort = resolveEffort(member.host, member.effort, { model: member.model });
       // Codex needs extra args before the positional terminator.
       const spec: RunSpec = {
-        prompt, cwd, model: member.model, effort: member.effort, extraArgs, sandbox: plan.sandbox,
+        prompt, cwd, model: member.model, effort: member.effort, extraArgs, sandbox,
         env: isolatedEnv(plan, input.scratch),
         ...(smokeTool ? { budget: { maxTurns: 2 } } : {}),
         onOutput: (chunk) => {
           appendFileSync(input.trace, chunk, { mode: 0o600 });
           parseNative?.(chunk);
+          activity.seen();
         },
       };
-      handle = await liveAdapter(member.host, spawnFn, input.scratch).launch(applyEffortToSpec(spec, effort));
+      const launched = applyEffortToSpec(spec, effort);
+      childEnv = scrubEnvVars({ ...process.env, ...(launched.env ?? {}) }, launched.sandbox?.scrubEnv);
+      sentEffort = requestedCodexEffort(launched.extraArgs);
+      handle = await liveAdapter(member.host, spawnFn, input.scratch).launch(launched);
     }
     if (stopped !== undefined) stop(stopped);
 
@@ -327,8 +467,13 @@ export async function runHost(input: HostInput): Promise<HostResult> {
         if (input.mock) appendFileSync(input.trace, JSON.stringify(event) + "\n", { mode: 0o600 });
         if (event.type === "message" && (event.source === "agent" || event.source === "assistant")) {
           result.raw = event.content;
+          if ("model" in event && typeof event.model === "string" && event.model !== "") answeredBy = event.model;
         }
-        if (event.type === "usage") addUsage(result.tokens, event);
+        activity.event(event);
+        if (event.type === "usage") {
+          addUsage(result.tokens, event);
+          records.push(event.usage);
+        }
         if (smokeTool) observeProbe(observation, event, smokeTool);
         if ((event.type === "error" || event.type === "progress") && typeof event.message === "string" && event.message) {
           lastError = event.message;
@@ -351,6 +496,17 @@ export async function runHost(input: HostInput): Promise<HostResult> {
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
     for (const child of children) signalGroup(child, "SIGKILL");
+  }
+  if (input.mock) {
+    const model = fixture?.observed ?? member.model;
+    result.observed = { models: [model], source: "mock", ...(sameModel(member.model, model) ? {} : { mismatch: true }) };
+  } else {
+    try {
+      result.observed = await observe(member, result, records, handle?.sessionId ?? "", childEnv, sentEffort, answeredBy);
+    } catch {
+      // An unreadable session file says nothing about the answer itself.
+      result.observed = { models: [], source: "not observable" };
+    }
   }
   if (result.state === "timeout") result.reason = `Exceeded ${member.wallMinutes} min per-member limit`;
   if (smokeTool && (observation.executed || observation.pending.size)) {

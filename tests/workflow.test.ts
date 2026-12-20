@@ -472,6 +472,16 @@ it("workflow MCP stdio start, status and cancel share persisted run state with t
   for (const suffix of ["run", "status", "cancel"]) {
     assert.ok(tools.some(({ name }) => name === "harness_workflow_" + suffix));
   }
+  const before = await readdir(f.runRoot).catch(() => []);
+  const ask = { prompt: "Colour?", models: ["6.2 sol@high", "opus"], judge: "off", files: true, mock: true, runDir: f.runRoot };
+  const plan = await call("harness_workflow_run", { ...ask, dryRun: true });
+  assert.deepEqual(plan.models.map(({ id, effort }: { id: string; effort: string }) => [id, effort]), [["codex:gpt-6.2-sol", "high"], ["claude:claude-opus-5-5", "medium"]]);
+  assert.equal(plan.judge, "off");
+  assert.deepEqual(await readdir(f.runRoot).catch(() => []), before);
+  const asked = await call("harness_workflow_run", ask);
+  const saved = JSON.parse(await readFile(join(asked.runDir, "run.json"), "utf8")) as WorkflowRun;
+  assert.deepEqual([saved.panel.length, saved.config.files, saved.config.judgeOff], [2, true, true]);
+  await assert.rejects(call("harness_workflow_run", { ...ask, models: ["nothing-like-it"] }), /matches no model/);
   const started = await call("harness_workflow_run", { script: f.script, mock: true, fixture: f.fixture, runDir: f.runRoot });
   assert.equal(started.runDir, join(f.runRoot, started.id));
   const lookup = { id: started.id, runDir: f.runRoot };
@@ -494,7 +504,7 @@ it("workflow docs, README link and generated config schema expose the workflow i
   const config = await readFile(join(repo, "docs", "CONFIG.md"), "utf8");
   const out = await f.runCli("config", "--schema");
   assert.equal(out.code, 0, out.stderr);
-  for (const key of ["panel", "judge", "wallMinutes", "effort", "runDir", "mock", "fixture"]) {
+  for (const key of ["panel", "modelSets", "modelSet", "judge", "wallMinutes", "effort", "runDir", "files", "attach", "access", "check", "apiKeys", "mock", "fixture"]) {
     assert.ok(JSON.parse(out.stdout).properties.workflow.properties[key]);
     assert.ok(config.includes("\x60workflow." + key + "\x60"), key);
   }
