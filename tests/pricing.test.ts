@@ -356,10 +356,19 @@ describe('external LiteLLM-style cost map', () => {
 describe('issue #103: claude-opus-5-5 / claude-sonnet-5-5', () => {
   it('prices both -5-5 flagships exactly, no warnings', () => {
     const p = createPricer();
-    // Per 1M: sonnet-5-5 2/10/0.2/2.5 (mirrored -5 rates); opus-5-5 4/20/0.2/5
-    // (actual Anthropic rates since #105). No TTL split: writes bill at 5m.
-    assert.equal(p.price(rec('claude-sonnet-5-5', 1_000_000, 1_000_000, 1_000_000, 1_000_000)), 2 + 10 + 0.2 + 2.5);
+    // Per 1M: sonnet-5-5 2/10/0.1/2.5, opus-5-5 4/20/0.2/5
+    // (Anthropic list rates). No TTL split: writes bill at 5m.
+    assert.ok(Math.abs(p.price(rec('claude-sonnet-5-5', 1_000_000, 1_000_000, 1_000_000, 1_000_000)) - (2 + 10 + 0.1 + 2.5)) < 1e-9);
     assert.ok(Math.abs(p.price(rec('claude-opus-5-5', 1_000_000, 1_000_000, 1_000_000, 1_000_000)) - (4 + 20 + 0.2 + 5)) < 1e-9);
+    assert.deepEqual(p.drainWarnings(), []);
+  });
+
+  it('prices opus-5-6 and sonnet-5-6 at the Anthropic list rates, no warnings', () => {
+    const p = createPricer();
+    // https://platform.claude.com/docs/en/about-claude/pricing: opus 4/20/0.2/5/8, sonnet 2/10/0.1/2.5/4.
+    const near = (got: number, want: number) => assert.ok(Math.abs(got - want) < 1e-9, `${got} vs ${want}`);
+    near(p.price(rec('claude-opus-5-6', 1_000_000, 1_000_000, 1_000_000, 1_000_000)), 4 + 20 + 0.2 + 5);
+    near(p.price(rec('claude-sonnet-5-6', 1_000_000, 1_000_000, 1_000_000, 1_000_000)), 2 + 10 + 0.1 + 2.5);
     assert.deepEqual(p.drainWarnings(), []);
   });
 
@@ -372,15 +381,15 @@ describe('issue #103: claude-opus-5-5 / claude-sonnet-5-5', () => {
 
   it('family fallback prices an unknown dated variant at its family rate, marked estimated once per model', () => {
     const p = createPricer();
-    // claude-sonnet-5-6-20261101 has no exact entry anywhere; the longest
+    // claude-sonnet-5-99-20261101 has no exact entry anywhere; the longest
     // family key that is a segment-prefix of the alias is claude-sonnet-5,
     // so the record prices at sonnet-5 rates (2/10 per 1M) as an estimate.
-    assert.equal(p.price(rec('claude-sonnet-5-6-20261101', 1_000_000, 1_000_000)), 2 + 10);
+    assert.equal(p.price(rec('claude-sonnet-5-99-20261101', 1_000_000, 1_000_000)), 2 + 10);
     const warnings = p.drainWarnings();
     assert.equal(warnings.length, 1);
     assert.match(warnings[0]!, /family fallback "claude-sonnet-5" \(provenance: estimated\)/);
     // Warned once per model, not per record.
-    assert.equal(p.price(rec('claude-sonnet-5-6-20261101', 1_000_000, 0)), 2);
+    assert.equal(p.price(rec('claude-sonnet-5-99-20261101', 1_000_000, 0)), 2);
     assert.deepEqual(p.drainWarnings(), []);
   });
 
@@ -401,13 +410,13 @@ describe('issue #103: claude-opus-5-5 / claude-sonnet-5-5', () => {
       extra: {
         raw: {
           models: [
-            { model: 'claude-sonnet-5-6-20261101', input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+            { model: 'claude-sonnet-5-99-20261101', input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
             { model: 'claude-opus-5-5', input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
           ],
         },
       },
     };
-    // sonnet-5-6 estimated at sonnet-5 rates ($2) + opus-5-5 exact ($4).
+    // sonnet-5-99 estimated at sonnet-5 rates ($2) + opus-5-5 exact ($4).
     assert.equal(p.price(multiRec), 2 + 4);
     assert.ok(p.drainWarnings().some((w) => /family fallback "claude-sonnet-5" \(provenance: estimated\)/.test(w)));
   });

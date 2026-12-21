@@ -155,7 +155,7 @@ struct NewLaneSheet: View {
                     Text(defaultEngineLabel).tag("")
                     ForEach(engineChoices, id: \.self) { Text($0).tag($0) }
                 }
-                TextField("Model", text: $modelID, prompt: Text("optional, e.g. claude-sonnet-5-5"))
+                TextField("Model", text: $modelID, prompt: Text("optional, e.g. sonnet"))
             }
             .formStyle(.grouped)
             if let result { Text(result).font(.callout).foregroundStyle(.secondary) }

@@ -144,7 +144,7 @@ lanes:
 | `portBase` | number | `4800` | Desk i listens on `portBase + 1 + i`; lanes on `portBase + lanes.ports[0..1]`. A different base lets a test stack run beside the live one. |
 | `stack` | string | `default` when `portBase` is 4800, else `p<portBase>` | Stack id; names the state subdirectory. |
 | `agent` | string | `opencode` | Default agent CLI (an ach adapter id). |
-| `model` | string | engine default | Default model id, e.g. `provider/model` or `claude-sonnet-5-5`. |
+| `model` | string | engine default | Default model id, e.g. `provider/model` or `sonnet` (Claude Code's alias for its latest Sonnet). |
 | `cwd` | string | dir `desk up` ran in | Default working directory. |
 | `rolesDir` | string | none | Extra roles directory searched before the built-in `roles/`. A leading `~` or `~/` means your home directory; other relative paths are relative to the layout file. |
 | `mcpServers` | map name to `{command, args?, env?}` | none | Definitions for MCP names, for engines that cannot read your own config by name (driver engine). The opencode engine resolves names from its own config. |

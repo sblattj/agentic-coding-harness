@@ -63,14 +63,14 @@ export const formatMember = (member: Member): string => memberId(member)
 export const DEFAULT_PANEL: readonly Member[] = [
   { host: "codex", model: "gpt-6.2-astra" },
   { host: "codex", model: "gpt-6.2-sol" },
-  { host: "claude", model: "claude-opus-5-5" },
+  { host: "claude", model: "claude-opus-5-6" },
   { host: "claude", model: "claude-fable-5-2" },
   // Antigravity selects the tier from --effort; a suffixed id locks that tier.
   { host: "agy", model: "gemini-4-neon", effort: "high" },
   { host: "agy", model: "gemini-4-carbon", effort: "high" },
   { host: "agy", model: "gemini-4-hydrogen", effort: "high" },
 ];
-export const DEFAULT_JUDGE: Member = { host: "claude", model: "claude-opus-5-5" };
+export const DEFAULT_JUDGE: Member = { host: "claude", model: "claude-opus-5-6" };
 
 const usage = (message: string): HarnessError => new HarnessError(message, "USAGE", 2);
 

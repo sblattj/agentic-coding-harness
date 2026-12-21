@@ -797,7 +797,7 @@ watch it and type into it from the web dashboard or another terminal while it is
 metered run with caps. Claude only for now; other agents print a clear "not yet supported".
 
 ```sh
-ach run --agent claude --model claude-sonnet-5-5 --interactive --budget-usd 0.50 \
+ach run --agent claude --model sonnet --interactive --budget-usd 0.50 \
   --permission-mode acceptEdits "refactor the parser" \
   --then "now add tests for it" --then "run the tests and fix what fails"
 ```

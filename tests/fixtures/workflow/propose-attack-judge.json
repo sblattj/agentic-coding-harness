@@ -8,7 +8,7 @@
     "2": {
       "codex:gpt-6.2-astra": { "answer": "{\"objection\":\"Astra interruption\"}" },
       "codex:gpt-6.2-sol": { "answer": "{\"objection\":\"Sol duplication\"}" },
-      "claude:claude-opus-5-5": { "answer": "{\"objection\":\"Opus overhead\"}" },
+      "claude:claude-opus-5-6": { "answer": "{\"objection\":\"Opus overhead\"}" },
       "claude:claude-fable-5-2": { "answer": "{\"objection\":\"Fable short cycles\"}" },
       "agy:gemini-4-neon": { "answer": "{\"objection\":\"Neon shared ownership\"}" },
       "agy:gemini-4-carbon": { "answer": "{\"objection\":\"Carbon low activity\"}" },

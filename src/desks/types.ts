@@ -63,7 +63,7 @@ export interface DeskSpec {
   role: string;
   /** Agent CLI: "opencode" | "claude" | "codex" | "gemini" | ... (an ach adapter id). Default: layout.agent, else "opencode". */
   agent?: string;
-  /** Engine model id, e.g. "ferry/super-flash" (opencode provider/model) or "claude-sonnet-5-5". Default: layout.model. */
+  /** Engine model id, e.g. "ferry/super-flash" (opencode provider/model) or "sonnet" (claude's alias for its latest Sonnet). Default: layout.model. */
   model?: string;
   /** MCP server NAMES this desk gets (the `ach` desk tools are always added). */
   mcps: string[];

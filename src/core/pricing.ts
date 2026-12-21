@@ -84,10 +84,12 @@ const FALLBACK_PRICES: Record<string, ModelPrice> = {
   'claude-sonnet-4': { input: 3, output: 15, cache_read: 0.3, cache_creation: 3.75, cache_creation_1h: 6 },
   'claude-sonnet-4-5': { input: 2, output: 10, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4 },
   'claude-sonnet-5': { input: 2, output: 10, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4 },
-  // claude-sonnet-5-5 (issue #103): mirrors the -5 family rates — the LiteLLM
-  // extract predates it; pricing-data.json marks its copy with the estimated
-  // provenance.
-  'claude-sonnet-5-5': { input: 2, output: 10, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4 },
+  // claude-sonnet-5-5: Anthropic list rates (page below). Cache reads are 0.05x
+  // input, not the 0.1x of claude-sonnet-5 that issue #103 copied.
+  'claude-sonnet-5-5': { input: 2, output: 10, cache_read: 0.1, cache_creation: 2.5, cache_creation_1h: 4 },
+  // claude-sonnet-5-6 and claude-opus-5-6: Anthropic list rates,
+  // https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21).
+  'claude-sonnet-5-6': { input: 2, output: 10, cache_read: 0.1, cache_creation: 2.5, cache_creation_1h: 4 },
   'claude-haiku-4-5': { input: 1, output: 5, cache_read: 0.1, cache_creation: 1.25, cache_creation_1h: 2 },
   'claude-opus-4': { input: 15, output: 75, cache_read: 1.5, cache_creation: 18.75, cache_creation_1h: 30 },
   'claude-opus-4-8': { input: 5, output: 25, cache_read: 0.5, cache_creation: 6.25, cache_creation_1h: 10 },
@@ -95,6 +97,7 @@ const FALLBACK_PRICES: Record<string, ModelPrice> = {
   // claude-opus-5-5: actual Anthropic list rates (issue #105), not the -5
   // mirror #103 shipped — it reproduces CLI-reported costs to the micro-dollar.
   'claude-opus-5-5': { input: 4, output: 20, cache_read: 0.2, cache_creation: 5, cache_creation_1h: 8 },
+  'claude-opus-5-6': { input: 4, output: 20, cache_read: 0.2, cache_creation: 5, cache_creation_1h: 8 },
   'claude-fable-5-1': { input: 10, output: 50, cache_read: 0.25, cache_creation: 12.5, cache_creation_1h: 20 },
   'claude-fable-5-2': { input: 8, output: 40, cache_read: 0.2, cache_creation: 10, cache_creation_1h: 16 },
   'gpt-5': { input: 1.25, output: 10, cache_read: 0.125, cache_creation: 0 },

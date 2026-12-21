@@ -122,8 +122,8 @@ describe("host meter: token records and ach stats", () => {
     assert.equal(totals.inputTokens, 3000);
     assert.equal(totals.outputTokens, 400);
     assert.equal(totals.cacheReadTokens, 500);
-    // stats priced the unreported lines itself: sonnet-5-5 = $2/M in, $10/M out, $0.2/M cache read.
-    const expected = (3000 * 2 + 400 * 10 + 500 * 0.2) / 1e6;
+    // stats priced the unreported lines itself: sonnet-5-5 = $2/M in, $10/M out, $0.1/M cache read.
+    const expected = (3000 * 2 + 400 * 10 + 500 * 0.1) / 1e6;
     assert.ok(Math.abs(totals.costUsd! - expected) < 1e-9, `costUsd ${totals.costUsd} vs ${expected}`);
   });
 

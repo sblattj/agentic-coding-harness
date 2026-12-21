@@ -24,7 +24,7 @@ const cli = join(repo, "src", "cli", "ach.ts");
 const prefix = process.versions.bun ? [cli] : ["--import", import.meta.resolve("tsx"), cli];
 const models: Member[] = [
   { host: "codex", model: "gpt-6.2-astra" }, { host: "codex", model: "gpt-6.2-sol" },
-  { host: "claude", model: "claude-opus-5-5" }, { host: "claude", model: "claude-fable-5-2" },
+  { host: "claude", model: "claude-opus-5-6" }, { host: "claude", model: "claude-fable-5-2" },
   { host: "agy", model: "gemini-4-neon" }, { host: "agy", model: "gemini-4-carbon" },
   { host: "agy", model: "gemini-4-hydrogen" },
 ];
@@ -475,7 +475,7 @@ it("workflow MCP stdio start, status and cancel share persisted run state with t
   const before = await readdir(f.runRoot).catch(() => []);
   const ask = { prompt: "Colour?", models: ["6.2 sol@high", "opus"], judge: "off", files: true, mock: true, runDir: f.runRoot };
   const plan = await call("harness_workflow_run", { ...ask, dryRun: true });
-  assert.deepEqual(plan.models.map(({ id, effort }: { id: string; effort: string }) => [id, effort]), [["codex:gpt-6.2-sol", "high"], ["claude:claude-opus-5-5", "medium"]]);
+  assert.deepEqual(plan.models.map(({ id, effort }: { id: string; effort: string }) => [id, effort]), [["codex:gpt-6.2-sol", "high"], ["claude:claude-opus-5-6", "medium"]]);
   assert.equal(plan.judge, "off");
   assert.deepEqual(await readdir(f.runRoot).catch(() => []), before);
   const asked = await call("harness_workflow_run", ask);

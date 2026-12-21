@@ -14,7 +14,7 @@ import { ClaudeCodeAdapter } from "../src/adapters/claude.ts";
 import { GeminiAdapter } from "../src/adapters/gemini.ts";
 import { checkPassed } from "../src/workflow/check.ts";
 import { promptTooLong, sameModel, watchTurnEnd } from "../src/workflow/hosts.ts";
-import { hostOutput, matchModels, parseAgyModels, parseCodexModels } from "../src/workflow/models.ts";
+import { hostOutput, matchModels, parseAgyModels, parseCodexModels, resolveModelNames } from "../src/workflow/models.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
 import { FakeChild, fakeSpawnFn, type FakeSpawnCall } from "./helpers/fake-child.ts";
 
@@ -23,7 +23,7 @@ const repo = fileURLToPath(new URL("../", import.meta.url));
 const cli = join(repo, "src", "cli", "ach.ts");
 const prefix = process.versions.bun ? [cli] : ["--import", import.meta.resolve("tsx"), cli];
 const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
-const SOL = "codex:gpt-6.2-sol", OPUS = "claude:claude-opus-5-5", NEON = "agy:gemini-4-neon";
+const SOL = "codex:gpt-6.2-sol", OPUS = "claude:claude-opus-5-6", NEON = "agy:gemini-4-neon";
 const PAIR = `${SOL},${OPUS}`;
 // A one-pixel PNG.
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -97,7 +97,7 @@ describe("one prompt, no script", () => {
     const f = await setup(t);
     const { run, stdout } = await f.ask(["--prompt", "Colour?", "--models", "6.2 sol@high,opus@5m", "--effort", "low", "--wall-minutes", "9"]);
     assert.deepEqual(run.panel.map(({ host, model, effort, wallMinutes }) => [host, model, effort, wallMinutes]),
-      [["codex", "gpt-6.2-sol", "high", 9], ["claude", "claude-opus-5-5", "low", 5]]);
+      [["codex", "gpt-6.2-sol", "high", 9], ["claude", "claude-opus-5-6", "low", 5]]);
     assert.match(stdout, /6\.2 sol@high -> codex:gpt-6\.2-sol@high/);
   });
 
@@ -130,7 +130,7 @@ describe("one prompt, no script", () => {
     const { code, stderr } = await f.ach(["workflow", "--prompt", "x", "--models", "gemini 4,opus 4,opus"]);
     assert.equal(code, 2);
     assert.match(stderr, /'gemini 4' matches 3 models.*agy:gemini-4-neon.*agy:gemini-4-carbon/);
-    assert.match(stderr, /'opus 4' matches no model.*claude:claude-opus-5-5/);
+    assert.match(stderr, /'opus 4' matches no model.*claude:claude-opus-5-6/);
     assert.equal(existsSync(f.runs), false);
   });
 
@@ -143,7 +143,7 @@ describe("one prompt, no script", () => {
     assert.equal(step.members[SOL]!.state, "skipped");
     assert.match(step.members[SOL]!.reason!, /First check failed: it did not send back the test code \(\d{5}\), it replied "no idea"/);
     assert.match(stdout, /codex:gpt-6\.2-sol: skipped \(\d+ ms\): First check failed/);
-    assert.match(step.members[OPUS]!.reason!, /claude-haiku-5-5 answered instead of claude-opus-5-5/);
+    assert.match(step.members[OPUS]!.reason!, /claude-haiku-5-5 answered instead of claude-opus-5-6/);
     assert.equal(step.members[NEON]!.state, "done");
     assert.match(html, /First check · 1 of 3 passed/);
     const none = await f.ask(["--prompt", "x", "--models", SOL], { check: { "*": { answer: "no" } } });
@@ -464,7 +464,7 @@ describe("model names", () => {
     { slug: "gpt-6.3-sol", supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }] }, { slug: "gpt-6.2-sol" }, { slug: "secret-sol", visibility: "hide" },
   ] })}`);
   const agy = parseAgyModels("gemini-4-neon-high\tNeon\ngemini-4-neon-low\tNeon\nclaude-opus-5-5-high\tOpus\n");
-  const claude = [{ host: "claude" as const, id: "claude-opus-5-5" }];
+  const claude = [{ host: "claude" as const, id: "claude-opus-5-6" }, { host: "claude" as const, id: "claude-opus-5-5", older: true }];
   const find = (name: string) => matchModels(name, [...codex, ...agy, ...claude]).map(({ host, id }) => `${host}:${id}`);
 
   it("reads both host lists", () => {
@@ -474,9 +474,18 @@ describe("model names", () => {
   it("finds one model or says which ones a name could mean", () => {
     assert.deepEqual(find("6.2 sol"), [SOL]);
     assert.deepEqual(find("Opus"), [OPUS]);
+    assert.deepEqual(find("opus 5.5"), ["claude:claude-opus-5-5"]);
+    assert.deepEqual(find("claude-opus-5-5"), ["claude:claude-opus-5-5"]);
     assert.deepEqual(find("sol"), ["codex:gpt-6.3-sol", "codex:gpt-6.2-sol"]);
     assert.deepEqual(find("secret-sol"), ["codex:secret-sol"]);
     assert.deepEqual(find("opus 5"), []);
+  });
+  it("takes the latest Claude model for a name without a version, also when an older one is saved", async () => {
+    const saved = [{ host: "claude" as const, model: "claude-opus-5-5" }];
+    for (const [name, id] of [["opus", "claude-opus-5-6"], ["claude:sonnet", "claude-sonnet-5-6"], ["opus 5.5", "claude-opus-5-5"], ["sonnet 5.5", "claude-sonnet-5-5"]] as const) {
+      const [found] = await resolveModelNames([name], "--models", saved, true);
+      assert.equal(found!.member.model, id, name);
+    }
   });
   it("accepts a dated id for the model asked for, and no other model", () => {
     assert.equal(sameModel("claude", "claude-opus-5-5", "claude-opus-5-5-20261101"), true);
@@ -554,7 +563,7 @@ const answer = judging && process.env.ACH_TEST_LONG ? "judge read " + read.lengt
 say({ type: "system", subtype: "init", session_id: "s1", model, tools: [] });
 say({ type: "assistant", session_id: "s1", message: { id: "m1", role: "assistant", model, content: [{ type: "text", text: answer }], usage: { input_tokens: 3, output_tokens: 2 } } });
 const folder = process.cwd();
-if (process.env.ACH_TEST_BREAK && model === "claude-opus-5-5") {
+if (process.env.ACH_TEST_BREAK && model === "claude-opus-5-6") {
   if (process.env.ACH_TEST_BREAK === "readonly") {
     fs.mkdirSync("mod");
     fs.writeFileSync("mod/a.txt", "x");
@@ -578,7 +587,7 @@ if (process.env.ACH_TEST_HANG !== "message") say({ type: "result", subtype: "suc
     const args = ["--prompt", "- a list", "--models", OPUS, "--judge", "off", "--files", "--attach", "ref.png"];
     const { step } = await f.ask([...args, "--no-check"], undefined, more);
     assert.equal(step.members[OPUS]!.state, "done", step.members[OPUS]!.reason);
-    assert.deepEqual(step.members[OPUS]!.observed!.models, ["claude-opus-5-5"]);
+    assert.deepEqual(step.members[OPUS]!.observed!.models, ["claude-opus-5-6"]);
     const calls = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; cwd: string; files: string[]; keys: string[] });
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0]!.files, ["ref.png"]);

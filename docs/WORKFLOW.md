@@ -14,7 +14,7 @@ ach workflow models
 
 The first command asks the full panel. The prompt reaches every model byte for byte, and its SHA-256 is in the report. `--prompt-file -` reads stdin. With attachments, one line naming them is added at the end. A prompt too long for this system to hand to a host (about 128 KB on Linux, about 900 KB on macOS) is refused; put the long part in a file and attach it. When the answers together are too long for the judge, it gets them in a file.
 
-**Choosing models.** `--models` takes `host:model[@effort][@<n>m]`, or a name that fits exactly one model, such as `opus` or `"6.2 sol"`. Without its own effort, a chosen model uses `--effort` or the saved effort, else medium. Exact ids are sent as written. A name is looked up in the built-in panel, your saved sets, and the lists that Codex and Antigravity print. If it fits no model or several, the run stops with exit code 2, lists the candidates, and starts nothing. ach never swaps in another model. `--model-set <name>` uses a saved set, and `--model-set default` the built-in panel.
+**Choosing models.** `--models` takes `host:model[@effort][@<n>m]`, or a name that fits exactly one model, such as `opus` or `"6.2 sol"`. A Claude name without a version means the latest one ach knows, so `opus` is Opus 5.6 and `"opus 5.5"` is still Opus 5.5. Without its own effort, a chosen model uses `--effort` or the saved effort, else medium. Exact ids are sent as written. A name is looked up in the built-in panel, your saved sets, and the lists that Codex and Antigravity print. If it fits no model or several, the run stops with exit code 2, lists the candidates, and starts nothing. ach never swaps in another model. `--model-set <name>` uses a saved set, and `--model-set default` the built-in panel.
 
 **First check.** Before the prompt, each model gets one tiny request: send back a random code. If a picture is attached, the code is in a test picture, so a host that cannot see pictures fails. One misread digit in the picture is allowed. A model that fails, or a host that answers with a different model, is `skipped` with the reason, and the others go on. `--no-check` turns this off. The judge is not checked.
 
@@ -56,7 +56,7 @@ ach config --user --unset workflow.files
 | `workflow.modelSets.<name>` | | none |
 | `workflow.modelSet` | `--model-set` | `default` |
 | `workflow.panel` | `--models` | the full suite |
-| `workflow.judge` | `--judge` | `claude:claude-opus-5-5` |
+| `workflow.judge` | `--judge` | `claude:claude-opus-5-6` |
 | `workflow.effort` | `--effort` | per model, see [Configuration](#configuration) |
 | `workflow.wallMinutes` | `--wall-minutes` | 30 |
 | `workflow.runDir` | `--run-dir` | `<stateDir>/workflows` |
@@ -139,9 +139,9 @@ Set keys in the ordinary ach JSON config. Default file locations and precedence 
   "workflow": {
     "panel": [
       { "host": "codex", "model": "gpt-6.2-sol" },
-      { "host": "claude", "model": "claude-opus-5-5", "wallMinutes": 45 }
+      { "host": "claude", "model": "claude-opus-5-6", "wallMinutes": 45 }
     ],
-    "judge": { "host": "claude", "model": "claude-opus-5-5" },
+    "judge": { "host": "claude", "model": "claude-opus-5-6" },
     "effort": "medium",
     "wallMinutes": 30,
     "runDir": "./workflow-runs",
@@ -156,11 +156,11 @@ Set keys in the ordinary ach JSON config. Default file locations and precedence 
 
 | Host | Models | Default effort |
 | --- | --- | --- |
-| Claude Code | Fable 5.2 and Opus 5.5 | Medium |
+| Claude Code | Fable 5.2 and Opus 5.6 | Medium |
 | Antigravity | Gemini 4 Neon, Hydrogen, and Carbon | High |
 | Codex | GPT-6.2 Astra and Sol | Medium |
 
-The default judge is Claude Opus 5.5 at medium effort. Each request has a 30-minute default time limit. Set `workflow.effort` or pass `--effort` to override the built-in efforts. A step panel replaces the workflow panel for that step. A step-wide `effort` or `wallMinutes` can be a value or a map keyed by `host:model`. Step overrides take precedence over member settings, which take precedence over workflow-wide values for custom members. CLI flags set the workflow-wide values. An unavailable CLI or login is reported as `skipped` with a reason.
+The default judge is Claude Opus 5.6 at medium effort. Each request has a 30-minute default time limit. Set `workflow.effort` or pass `--effort` to override the built-in efforts. A step panel replaces the workflow panel for that step. A step-wide `effort` or `wallMinutes` can be a value or a map keyed by `host:model`. Step overrides take precedence over member settings, which take precedence over workflow-wide values for custom members. CLI flags set the workflow-wide values. An unavailable CLI or login is reported as `skipped` with a reason.
 
 ## Deny list and smoke
 

@@ -4,6 +4,19 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Added
+
+- `claude-opus-5-6` and `claude-sonnet-5-6` are priced at Anthropic's list rates (input 4 and 2, output 20 and 10, cache read 0.20 and 0.10, 5m cache write 5 and 2.50, 1h cache write 8 and 4 USD per MTok), with their 1M context window. The 5.5 entries stay.
+
+### Changed
+
+- The built-in `ach workflow` panel and judge use Claude Opus 5.6 instead of Opus 5.5. A saved panel, set or judge keeps the model it names.
+- `ach workflow models` lists Opus 5.6 and Sonnet 5.6 next to 5.5. A Claude name without a version, such as `opus` or `sonnet`, means the latest one; `"opus 5.5"` and the full 5.5 ids still work.
+
+### Fixed
+
+- `claude-sonnet-5-5` cache reads are priced at 0.10 USD per MTok, Anthropic's list rate (0.05x input). They were counted at 0.20, copied from `claude-sonnet-5`. Costs already written to a record stay as recorded.
+
 ## [0.50.0] - 2026-12-19
 
 ### Added

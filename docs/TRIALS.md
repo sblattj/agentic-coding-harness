@@ -225,7 +225,7 @@ no extra configuration.
 {
   "experiment": "fix-bug-sweep",
   "agents": ["claude", { "agent": "codex", "models": ["gpt-5-codex"] }],
-  "models": ["claude-sonnet-5-5", "claude-opus-5-5"],
+  "models": ["claude-sonnet-5-6", "claude-opus-5-6"],
   "trials": 3,
   "tasks": [
     { "id": "fix-bug", "prompt": "Fix the failing test in src/math.ts", "cwd": "./repo", "verify": "npm test" },
@@ -242,7 +242,7 @@ One append-only JSONL ledger sits next to the plan (`plan.json` →
 attempt:
 
 ```json
-{"v":1,"cellId":"claude:fix-bug:claude-sonnet-5-5:trial1","experiment":"fix-bug-sweep","variant":"claude:claude-sonnet-5-5","agent":"claude","task":"fix-bug","model":"claude-sonnet-5-5","trial":1,"status":"passed","runId":"0dbcb142-0c07-478f-b5b2-24cd851ca0b6","exitStatus":"success","verify":"pass","startedAt":1790000000000,"endedAt":1790000042000}
+{"v":1,"cellId":"claude:fix-bug:claude-sonnet-5-6:trial1","experiment":"fix-bug-sweep","variant":"claude:claude-sonnet-5-6","agent":"claude","task":"fix-bug","model":"claude-sonnet-5-6","trial":1,"status":"passed","runId":"0dbcb142-0c07-478f-b5b2-24cd851ca0b6","exitStatus":"success","verify":"pass","startedAt":1790000000000,"endedAt":1790000042000}
 ```
 
 A row is appended only after the cell's run is finalized, meaning the

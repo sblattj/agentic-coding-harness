@@ -15,6 +15,8 @@ export interface KnownModel {
   efforts?: string[];
   /** Listed by the host as hidden: an exact id works, a spoken name does not find it. */
   hidden?: boolean;
+  /** A newer version of the same model is known: a name without a version means the newer one. */
+  older?: boolean;
 }
 export interface HostModels {
   host: Host;
@@ -25,7 +27,8 @@ export interface HostModels {
   models: KnownModel[];
 }
 
-const KNOWN_CLAUDE = ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const KNOWN_CLAUDE = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"];
+const OLDER_CLAUDE = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
 const LIST_TIMEOUT_MS = 20_000;
 
 /** A host CLI's stdout. Its whole process group is stopped at the time limit, so no child of it stays behind. */
@@ -104,7 +107,7 @@ async function liveList(host: "codex" | "agy", fallback: HostModels): Promise<Ho
 export async function listModels(configured: readonly Member[], options: { mock?: boolean; hosts?: readonly Host[] } = {}): Promise<HostModels[]> {
   const from = (host: Host, ids: readonly string[] = []): HostModels => {
     const all = [...new Set([...ids, ...configured.filter((member) => member.host === host).map((member) => member.model)])];
-    return { host, source: all.length ? "known" : "none", models: all.map((id) => ({ host, id })) };
+    return { host, source: all.length ? "known" : "none", models: all.map((id) => ({ host, id, ...(host === "claude" && OLDER_CLAUDE.has(id) ? { older: true } : {}) })) };
   };
   return Promise.all((options.hosts ?? WORKFLOW_HOSTS).map(async (host) => {
     if (host === "claude") return from(host, KNOWN_CLAUDE);
@@ -129,7 +132,8 @@ export function matchModels(name: string, models: readonly KnownModel[], host?: 
 
   const asked = words(name);
   if (asked.length === 0) return [];
-  const visible = pool.filter((model) => !model.hidden && own(model));
+  const versioned = asked.some(isNumber);
+  const visible = pool.filter((model) => !model.hidden && own(model) && (versioned || !model.older));
   const bare = (model: KnownModel) => words(model.id).filter((word) => !VENDORS.has(word));
   const full = visible.filter((model) => sameWords(words(model.id), asked) || sameWords(bare(model), asked));
   if (full.length > 0) return full;

@@ -271,7 +271,7 @@ cost_usd = ( inputTokens                   × price.input
 ```
 
 - Embedded fallback table (LiteLLM-verified per-1M USD): `claude-sonnet-4` 3/15/0.3/3.75/6,
-  `claude-opus-4` 15/75/1.5/18.75/30, `claude-opus-5-5` 4/20/0.2/5/8, `gpt-5` 1.25/10/0.125/0,
+  `claude-opus-4` 15/75/1.5/18.75/30, `claude-opus-5-5` and `claude-opus-5-6` 4/20/0.2/5/8, `claude-sonnet-5-6` 2/10/0.1/2.5/4, `gpt-5` 1.25/10/0.125/0,
   `gemini-2.5-pro` 1.25/10/0.31/0 (fields: input/output/cache_read/cache_creation/cache_creation_1h).
 - **Cache writes are billed per TTL (#105).** Anthropic bills a 5-minute cache write at 1.25×
   input (`cache_creation`) and a 1-hour write at 2× input (`cache_creation_1h`; LiteLLM field
@@ -359,8 +359,8 @@ fails `npm test`. `tests/offline-pricing.test.ts` proves the guard itself trips.
 1. Download LiteLLM's `model_prices_and_context_window.json` (the URL in `sourceUrl`).
 2. Copy the entries for the models you care about into `src/core/pricing-data.json`, keeping keys
    sorted and the existing LiteLLM field names (`input_cost_per_token`, `cache_read_input_token_cost`,
-   `max_input_tokens`, ...). Keep any hand-set entries for models LiteLLM lacks (those carry the
-   estimated provenance noted in `FALLBACK_PRICES` comments).
+   `max_input_tokens`, ...). Keep any hand-set entries for models LiteLLM lacks (those name
+   their price page in `source`).
 3. Run `node scripts/stamp-pricing-snapshot.mjs` (today, UTC) or pass `YYYY-MM-DD` for the date of
    the extract. It rewrites only the `snapshotDate` line.
 4. `npm test` (`tests/bundled-pricing.test.ts` and the pricing suites), then commit.
