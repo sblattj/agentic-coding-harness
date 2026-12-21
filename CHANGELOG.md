@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-21
+
 ### Added
 
 - `claude-opus-5-6` and `claude-sonnet-5-6` are priced at Anthropic's list rates (input 4 and 2, output 20 and 10, cache read 0.20 and 0.10, 5m cache write 5 and 2.50, 1h cache write 8 and 4 USD per MTok), with their 1M context window. The 5.5 entries stay.
