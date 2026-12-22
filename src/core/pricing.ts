@@ -212,16 +212,27 @@ export function resolveAlias(model: string): string {
 
 /**
  * Ways to write a model id, most literal first: as given, with a Vertex
- * `@date` as `-date`, and without its `@...` or `:...` suffix; then the same
- * without a Bedrock vendor prefix (`us.anthropic.`). Used only to recognise a
+ * `@date` as `-date`, and without its `@...` or `:...` suffix, each also with
+ * the version written the vendor's way; then the same without a Bedrock vendor
+ * prefix (`us.anthropic.`). Used only to recognise a
  * removed model or to find it in a local cost map; other models keep one spelling.
  */
 function modelSpellings(model: string): string[] {
   const id = model.trim().toLowerCase().replace(/^(?:[a-z0-9_-]+\/)+/, '');
   const noTag = (s: string): string => s.replace(/\[[^\]]*\]$/, '');
+  // As the vendor writes the version: claude-sonnet-4.5 and claude-4.5-sonnet -> claude-sonnet-4-5, gpt-5-5 -> gpt-5.5.
+  const vendorVersion = (s: string): string =>
+    s
+      .replace(/\s*\([^)]*\)$/, '')
+      .replace(/^claude-(\d)[.-](\d)-(opus|sonnet|haiku)(?![a-z])/, 'claude-$3-$1-$2')
+      .replace(/^(claude-[a-z]+-\d)\.(\d)(?!\d)/, '$1-$2')
+      .replace(/^gpt-(\d)-(\d)(?!\d)/, 'gpt-$1.$2');
   const out = new Set<string>();
   for (const s of [id, id.replace(/^(?:[a-z-]+\.)?(?:anthropic|openai|google)\./, '')].map(noTag)) {
-    for (const v of [s, s.replace('@', '-'), noTag(s.replace(/[@:].*$/, ''))]) out.add(v);
+    for (const v of [s, s.replace('@', '-'), noTag(s.replace(/[@:].*$/, ''))]) {
+      out.add(v);
+      out.add(vendorVersion(v));
+    }
   }
   return [...out];
 }

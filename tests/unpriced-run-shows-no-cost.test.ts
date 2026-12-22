@@ -199,6 +199,7 @@ describe('MCP harness_stats', () => {
       writeFileSync(join(state, 'raw', agent, 's.jsonl'), JSON.stringify({ ts: new Date().toISOString(), agent, sessionId: agent, reasoningTokens: 0, ...rec }) + '\n');
     };
     line('claude', { ...tok, model: 'gpt-5.5' });
+    line('gemini', { ...tok, model: 'gpt-5.5', costUsd: 0 });
     line('codex', { ...tok, model: 'my-model', costUsd: 0.5 });
     const tools = new Map<string, (a: Record<string, unknown>) => Promise<any>>();
     const before = process.env.AGENTIC_CODING_HARNESS_STATE_DIR;
@@ -206,7 +207,8 @@ describe('MCP harness_stats', () => {
       registerInspectTools({ registerTool: (t: any) => void tools.set(t.name, t.handler) } as never, { stateDir: state } as never);
       const out = await tools.get('harness_stats')!({});
       assert.equal(out.byAgent.claude.unpricedRecords, 1);
-      assert.equal(out.total.unpricedRecords, 1);
+      assert.equal(out.byAgent.gemini.unpricedRecords, 1, 'a stated 0 is no price');
+      assert.equal(out.total.unpricedRecords, 2);
       assert.equal('unpricedRecords' in out.byAgent.codex, false);
     } finally {
       if (before === undefined) delete process.env.AGENTIC_CODING_HARNESS_STATE_DIR;

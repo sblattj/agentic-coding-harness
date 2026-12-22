@@ -14,6 +14,7 @@ import {
   type UsageAvailability,
 } from "../core/types.ts";
 import { VerifyResultSchema, type VerifyResult } from "../core/verify.ts";
+import { createPricer, statedCostUsd, type Pricer } from "../core/pricing.ts";
 import type { Provenance } from "../core/provenance.ts";
 import { PackRunInfoSchema, type PackRunInfo, type RunRecord } from "../core/registry.ts";
 import type { LeaderboardDoc } from "./leaderboard.ts";
@@ -130,6 +131,9 @@ function extractTask(events: AgentEvent[]): string | null {
   return null;
 }
 
+let sharedPricer: Pricer | undefined;
+const pricer = (): Pricer => (sharedPricer ??= createPricer());
+
 /** Normalize one parsed RunResult JSON into the report view. */
 export function toLoadedRun(
   agent: string,
@@ -147,6 +151,7 @@ export function toLoadedRun(
   let reasoning = 0;
   let costSum: number | undefined;
   let hasCost = false;
+  let zeroDropped = false;
   let credits: number | null = null;
   let model: string | null = null;
   for (const t of tokens) {
@@ -156,7 +161,8 @@ export function toLoadedRun(
     cacheWrite += toNum(t.cacheWriteTokens);
     reasoning += toNum(t.reasoningTokens);
     if (typeof t.model === "string" && t.model !== "" && t.model !== "unknown") model = t.model;
-    const c = toNumOrUndefined(t.costUsd);
+    const c = toNumOrUndefined(statedCostUsd(pricer(), t));
+    if (c === undefined && t.costUsd !== undefined) zeroDropped = true;
     if (c !== undefined) {
       costSum = (costSum ?? 0) + c;
       hasCost = true;
@@ -165,7 +171,11 @@ export function toLoadedRun(
     const cr = toNumOrUndefined(ex.credits);
     if (cr !== undefined) credits = (credits ?? 0) + cr;
   }
-  const totalCost = toNumOrUndefined(result.totalCost);
+  // A stated 0 that is no price (statedCostUsd): the run's own total priced those
+  // tokens. A total of 0 then comes from an older ach, which took the 0 as a price.
+  if (zeroDropped) hasCost = false;
+  const runTotal = toNumOrUndefined(result.totalCost);
+  const totalCost = zeroDropped && runTotal === 0 ? undefined : runTotal;
   // Truthful usage: parse defensively — a hand-trimmed fixture may carry a
   // partial `usage`, and an artifact written before this landed carries none.
   // `undefined` means "no claim", which renders exactly as it always did.

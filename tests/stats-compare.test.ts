@@ -103,6 +103,21 @@ describe("compare-periods: unexplained days", () => {
     assert.deepEqual(u.days, [{ day: "2026-08-27", runs: 1, tokens: 15, costUsd: 0.5 }]);
     assert.equal(u.runs, 1);
   });
+  it("a day whose runs had no price has no cost; a mixed day sums the priced ones", () => {
+    const w = { sinceMs: iso("2026-08-25T00:00:00Z"), untilMs: iso("2026-09-01T00:00:00Z") };
+    const totals = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const run = (runId: string, day: number, over: object) => ({ runId, startedAt: iso(`2026-08-${day}T10:00:00Z`), rawTranscript: "/x/gone.jsonl", totals, ...over });
+    const none = { usage: { usd: { available: false } } };
+    const cost = (...runs: ReturnType<typeof run>[]) => {
+      const u = unexplainedDays(runs, w, "UTC", new Set(), () => false);
+      return [u.costUsd, ...u.days.map((d) => d.costUsd)];
+    };
+    assert.deepEqual(cost(run("a", 27, none)), [null, null]);
+    assert.deepEqual(cost(run("desk", 27, { totals: { ...totals, costUnpriced: true } })), [null, null]);
+    assert.deepEqual(cost(run("free", 27, {})), [0, 0]);
+    assert.deepEqual(cost(run("a", 27, none), run("b", 27, { totals: { ...totals, costUsd: 0.5 } }), run("c", 28, none)), [0.5, 0.5, null]);
+    assert.deepEqual(cost(), [0]);
+  });
 });
 
 describe("ach stats --compare (#42)", () => {

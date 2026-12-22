@@ -154,13 +154,15 @@ export interface UnexplainedDay {
   day: string;
   runs: number;
   tokens: number;
-  costUsd: number;
+  /** Sum of the runs that have a cost; null when none has one. */
+  costUsd: number | null;
 }
 
 export interface UnexplainedRun {
   startedAt: number;
   rawTranscript?: string;
-  totals?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number };
+  totals?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number; costUnpriced?: boolean };
+  usage?: { usd: { available: boolean } };
 }
 
 /**
@@ -178,7 +180,7 @@ export function unexplainedDays(
   timeZone: string,
   hasData: ReadonlySet<string>,
   exists: (p: string) => boolean = fs.existsSync,
-): { days: UnexplainedDay[]; runs: number; tokens: number; costUsd: number } {
+): { days: UnexplainedDay[]; runs: number; tokens: number; costUsd: number | null } {
   const byDay = new Map<string, UnexplainedDay>();
   for (const r of runs) {
     if (r.startedAt < window.sinceMs || r.startedAt >= window.untilMs) continue;
@@ -186,10 +188,10 @@ export function unexplainedDays(
     const t = r.totals;
     const tokens = t ? t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens : 0;
     const day = dayKey(r.startedAt, timeZone);
-    const d = byDay.get(day) ?? { day, runs: 0, tokens: 0, costUsd: 0 };
+    const d = byDay.get(day) ?? { day, runs: 0, tokens: 0, costUsd: null };
     d.runs += 1;
     d.tokens += tokens;
-    d.costUsd += t?.costUsd ?? 0;
+    if (t !== undefined && t.costUnpriced !== true && r.usage?.usd.available !== false) d.costUsd = (d.costUsd ?? 0) + t.costUsd;
     byDay.set(day, d);
   }
   const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
@@ -197,7 +199,7 @@ export function unexplainedDays(
     days,
     runs: days.reduce((s, d) => s + d.runs, 0),
     tokens: days.reduce((s, d) => s + d.tokens, 0),
-    costUsd: days.reduce((s, d) => s + d.costUsd, 0),
+    costUsd: days.reduce<number | null>((s, d) => (d.costUsd === null ? s : (s ?? 0) + d.costUsd), days.length === 0 ? 0 : null),
   };
 }
 
@@ -275,7 +277,7 @@ export function renderCompareText(
   for (const [label, u] of [["previous", c.previous.unexplained], ["current", c.current.unexplained]] as const) {
     for (const day of u.days) {
       out.push(
-        `  unexplained (${label}) ${day.day}: ${fmtInt(day.runs)} run(s), ${fmtInt(day.tokens)} tokens, ${fmtUsd(day.costUsd)} in run records, transcript gone (not in the totals above)`,
+        `  unexplained (${label}) ${day.day}: ${fmtInt(day.runs)} run(s), ${fmtInt(day.tokens)} tokens, ${day.costUsd === null ? "n/a" : fmtUsd(day.costUsd)} in run records, transcript gone (not in the totals above)`,
       );
     }
   }

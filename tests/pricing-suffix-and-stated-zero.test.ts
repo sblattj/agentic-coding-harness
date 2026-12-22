@@ -14,6 +14,9 @@ import { descriptorTapRows } from '../src/cli/custom-agents.ts';
 import { aggregateDims } from '../src/cli/stats-dims.ts';
 import { withPricingHints } from '../src/core/pricing-hints.ts';
 import * as pricing from '../src/core/pricing.ts';
+import { transcriptView } from '../src/cli/transcript-view.ts';
+import { toLoadedRun } from '../src/report/model.ts';
+import { deriveMetrics } from '../src/web/derive.ts';
 import type { CanonicalTokenRecord } from '../src/core/types.ts';
 
 const { createPricer, priceDetail } = pricing;
@@ -154,6 +157,38 @@ describe('a stated cost of 0', () => {
     const costs = async (costMode: 'auto' | 'display') => (await descriptorTapRows(load, createPricer(), { costMode })).rows.map((r) => r.costUsd);
     assert.deepEqual(await costs('auto'), [0.00035, undefined, 0]);
     assert.deepEqual(await costs('display'), [0, 0, 0]);
+  });
+
+  it('dash rows of a descriptor tap', async () => {
+    const state = tmp();
+    const f = join(state, 'log.jsonl');
+    writeFileSync(f, [TWO_STEP, GONE, ONE_PRICE].map((m) => JSON.stringify({ m, s: m, i: 1_000, o: 500, c: 0 }) + '\n').join(''));
+    mkdirSync(join(state, 'agents.d'));
+    writeFileSync(join(state, 'agents.d', 'zz.json'), JSON.stringify({ name: 'zz', launch: { template: 'zz {prompt}', output: { format: 'text' } }, usageTap: { type: 'transcript', format: 'jsonl', path: f, fields: { model: 'm', sessionId: 's', input: 'i', output: 'o', costUsd: 'c' } } }));
+    const rows = (await transcriptView(state, [])).filter((r) => r.agent === 'zz');
+    const of = (m: string) => rows.find((r) => r.sessionId === m)!;
+    assert.deepEqual([of(TWO_STEP).totals!.costUsd, of(TWO_STEP).totals!.costSource], [0.00035, 'computed']);
+    assert.equal(of(GONE).usage!.usd.available, false);
+    assert.deepEqual([of(ONE_PRICE).totals!.costUsd, of(ONE_PRICE).totals!.costSource, of(ONE_PRICE).usage!.usd.available], [0, 'reported', true]);
+  });
+
+  it('a run in ach report', () => {
+    const loaded = (tokens: CanonicalTokenRecord[], totalCost: number) => {
+      const r = toLoadedRun('claude', { runId: 'r', sessionId: 's', events: [], tokens, totalCost, durationMs: 1, exitStatus: 'success', warnings: [] } as never, '/t/x', 'x', null, false);
+      return [r.costUsd, r.costProvenance];
+    };
+    const zero = (m: string) => rec(m, { costUsd: 0 });
+    assert.deepEqual(loaded([zero(TWO_STEP)], 0.00035), [0.00035, 'computed']);
+    assert.deepEqual(loaded([rec(ONE_PRICE, { costUsd: 0.4 }), zero(TWO_STEP)], 0.40035), [0.40035, 'computed']);
+    assert.deepEqual(loaded([zero(GONE)], 0), [undefined, undefined], 'written by an older ach');
+    assert.deepEqual(loaded([zero(ONE_PRICE)], 0), [0, 'reported']);
+    assert.deepEqual(loaded([rec(TWO_STEP, { costUsd: 0.2 })], 0.2), [0.2, 'reported']);
+  });
+
+  it('the cost line of a run page', () => {
+    const last = (m: string, costUsd: number) =>
+      deriveMetrics([{ type: 'usage', agent: 'claude', sessionId: 's', timestamp: 1, usage: rec(m, { costUsd }) }] as never, createPricer()).at(-1)!.costUsd;
+    assert.deepEqual([last(TWO_STEP, 0), last(GONE, 0), last(ONE_PRICE, 0), last(TWO_STEP, 0.2)], [undefined, undefined, 0, 0.2]);
   });
 
   it('per-model rows of ach stats', () => {

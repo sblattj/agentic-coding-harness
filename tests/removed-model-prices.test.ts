@@ -67,6 +67,19 @@ describe('models whose price was removed', () => {
     assert.ok((cost.find((c) => c.model === 'claude-haiku-4-5')?.costUsd ?? 0) > 0);
   });
 
+  it('other ways to write the version are the same removed model', () => {
+    for (const m of ['anthropic/claude-sonnet-4.5', 'github-copilot/claude-sonnet-4.5', 'claude-4.5-sonnet', 'claude-4.5-sonnet-thinking', 'claude-sonnet-4-5 (high)', 'gpt-5-5', 'gpt-5-4-pro']) {
+      const p = createPricer();
+      assert.ok(Number.isNaN(p.price(rec(m))), m);
+      assert.equal(p.zeroIsNotStated!(m), true, m);
+    }
+    for (const m of ['gpt-5-2025-08-07', 'gpt-5-1', 'gpt-5-4-mini', 'claude-sonnet-4-6 (high)']) {
+      const p = createPricer();
+      assert.ok(p.price(rec(m)) > 0, m);
+      assert.equal(p.zeroIsNotStated!(m), false, m);
+    }
+  });
+
   it('models with a longer or other name keep their own price', () => {
     for (const m of ['claude-sonnet-4-6', 'claude-sonnet-4', 'gpt-5.4-mini', 'gpt-5.4-mini-2026-03-17', 'gpt-5', 'gemini-2.5-pro', 'gemini-3-flash']) {
       assert.ok(createPricer().price(rec(m)) > 0, m);

@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { descriptorDirs, loadAgentDescriptors, readDescriptorTap } from '../core/agent-descriptors.ts';
 import { withPricingHints } from '../core/pricing-hints.ts';
-import { createPricer, joinEstimates, priceDetail, PRICING_OVERRIDE_ENV, pricingMeta } from '../core/pricing.ts';
+import { createPricer, joinEstimates, priceDetail, statedCostUsd, PRICING_OVERRIDE_ENV, pricingMeta } from '../core/pricing.ts';
 import { VERSION } from '../version.ts';
 import { statSync } from 'node:fs';
 import type { RunRecord } from '../core/registry.ts';
@@ -65,9 +65,10 @@ async function addDescriptorTaps(rows: Rows, pricer: Pricer, dir: string): Promi
   for (const descriptor of catalog.descriptors) {
     const priced = descriptor.descriptor.pricingHints ? withPricingHints(pricer, descriptor.descriptor.pricingHints, descriptor.file) : pricer;
     for (const r of await readDescriptorTap(descriptor)) {
-      const own = r.costUsd === undefined && r.model ? priceDetail(priced, { model: r.model, sessionId: r.sessionId, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens }) : undefined;
-      const value = r.costUsd ?? own?.costUsd;
-      addUsage(rows, r.agent, r.sessionId, descriptor.file, r.ts, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens, value !== undefined && Number.isFinite(value) ? value : undefined, r.costUsd !== undefined, undefined, r.model, own?.estimate);
+      const stated = statedCostUsd(priced, r);
+      const own = stated === undefined && r.model ? priceDetail(priced, { model: r.model, sessionId: r.sessionId, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens }) : undefined;
+      const value = stated ?? own?.costUsd;
+      addUsage(rows, r.agent, r.sessionId, descriptor.file, r.ts, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens, value !== undefined && Number.isFinite(value) ? value : undefined, stated !== undefined, undefined, r.model, own?.estimate);
     }
     if (priced !== pricer) warnings.push(...priced.drainWarnings());
   }

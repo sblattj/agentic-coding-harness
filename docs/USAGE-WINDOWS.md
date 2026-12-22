@@ -149,5 +149,6 @@ unchanged):
 `unexplained` lists days (in `--tz`) holding runs whose run record names a raw transcript
 that no longer exists (pruned by `ach gc`) and whose usage the read did not recover (an
 `ach archive` copy read with `--with-warehouse` counts as recovered). Their tokens and cost
-come from the run record's own totals and are NOT added to `totals`: they name the gap
+come from the run record's own totals (`costUsd` is null when none of the runs has a price)
+and are NOT added to `totals`: they name the gap
 instead of letting the older window shrink silently.

@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { z } from "zod";
 import type { AgentEvent } from "../core/types.ts";
+import { createPricer, statedCostUsd } from "../core/pricing.ts";
 import { readAllRecords } from "../core/store.ts";
 import { AtifWriter } from "../emitters/atif.ts";
 import { toOtlpJson } from "../emitters/otel.ts";
@@ -325,6 +326,7 @@ async function harnessStats(args: Record<string, unknown>): Promise<unknown> {
   const a = parseArgs(StatsSchema, args);
   const sinceTs = Date.now() - a.sinceDays * 86_400_000;
   const records = await readAllRecords({ agent: a.agent, sinceTs });
+  const pricer = createPricer();
   const rows: AggregatableRecord[] = records.map((r) => ({
     ts: r.ts,
     agent: r.agent,
@@ -335,7 +337,7 @@ async function harnessStats(args: Record<string, unknown>): Promise<unknown> {
     cacheReadTokens: r.cacheReadTokens,
     cacheWriteTokens: r.cacheWriteTokens,
     reasoningTokens: r.reasoningTokens ?? 0,
-    costUsd: r.costUsd,
+    costUsd: statedCostUsd(pricer, r),
   }));
   const agg = aggregate(rows);
   const credits = statCredits(records);

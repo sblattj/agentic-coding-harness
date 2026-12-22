@@ -1,4 +1,5 @@
 import type { AgentEvent, CanonicalTokenRecord } from "../core/types.ts";
+import { statedCostUsd, type Pricer } from "../core/pricing.ts";
 import { cacheHitRatio } from "../core/cache-ratio.ts";
 import { cachePanel, type CachePanel, type CacheSample } from "../core/cache-ttl.ts";
 import { buildSpanTree, type SpanTreeNode } from "./span-tree.ts";
@@ -219,7 +220,8 @@ function finiteNum(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-export function deriveMetrics(events: AgentEvent[]): MetricPoint[] {
+/** `pricer` tells which stated costs of 0 are no price (statedCostUsd). */
+export function deriveMetrics(events: AgentEvent[], pricer?: Pricer): MetricPoint[] {
   const rows = normalizeTimeline(events);
   const points: MetricPoint[] = [];
   const tot = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, credits: 0 };
@@ -236,7 +238,7 @@ export function deriveMetrics(events: AgentEvent[]): MetricPoint[] {
     tot.output += num(u.outputTokens);
     tot.cacheRead += num(u.cacheReadTokens);
     tot.cacheWrite += num(u.cacheWriteTokens);
-    const cost = finiteNum(u.costUsd);
+    const cost = finiteNum(statedCostUsd(pricer, u));
     if (cost === null || extra?.usdAvailable === false) unpriced = true;
     else { tot.costUsd += cost; sawUsd = true; }
     const cum = finiteNum(extra?.creditsCumulative);
@@ -529,9 +531,10 @@ export function deriveRunObservability(
   events: AgentEvent[],
   credits?: ReconciledCredits | null,
   context?: CompositionInput,
+  pricer?: Pricer,
 ): RunObservability {
   const spans = deriveSpans(events);
-  const metrics = deriveMetrics(events);
+  const metrics = deriveMetrics(events, pricer);
   const logs = deriveLogs(events);
   const last = metrics.length > 0 ? metrics[metrics.length - 1]! : undefined;
   const durationMs = spans.length > 0 ? spans[0]!.durationMs : 0;

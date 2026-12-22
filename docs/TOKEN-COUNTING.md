@@ -303,7 +303,8 @@ cost_usd = ( inputTokens                   × price.input
     already priced in a live run stay as they were.
   - Codex reports running totals. A record is one request when it equals the call Codex names as its
     last; otherwise it is a total. Codex counts cache writes inside `input_tokens`, so its prompt is
-    `inputTokens + cacheReadTokens`.
+    `inputTokens + cacheReadTokens`. A Codex total still adds its cache writes, so one just under
+    the limit can be marked as an estimate although it is exact.
   - A stated cost of 0 for used tokens is no price on a two-step or removed-price model, since
     subscription logins state 0 for every run. Vendor-metered records, desk-host lines and
     `--cost-mode display` keep it, and so does every one-price model.

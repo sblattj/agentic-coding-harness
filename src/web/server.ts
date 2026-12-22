@@ -772,7 +772,7 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
             return res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(body);
           }
           if (action === "observability") {
-            return sendJson(res, 200, deriveRunObservability(events, rec.usage?.credits, compositionInput(rec, hub.snapshotRuns())));
+            return sendJson(res, 200, deriveRunObservability(events, rec.usage?.credits, compositionInput(rec, hub.snapshotRuns()), createPricer()));
           }
           return notFound(res);
         }
