@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-22
+
 ### Added
 
 - `claude-haiku-5-5` is priced at Anthropic's list rates, with its 1M context window. It has two price steps. Prompts up to 100,000 tokens: input 0.10, output 0.50, cache read 0.01, 5m cache write 0.125, 1h cache write 0.20 USD per MTok. Longer prompts: 0.50, 2.50, 0.05, 0.625 and 1 for every token of that request.
