@@ -499,6 +499,29 @@ describe('transcript over the real /ws run socket (#93)', () => {
     }
   });
 
+  it('a stated 0 that is no price is not sent, in the backlog or live', async () => {
+    const usage = (model: string, costUsd: number) =>
+      JSON.stringify({ type: 'usage', agent: 'claude', sessionId: 's', timestamp: T0, usage: { agent: 'claude', sessionId: 's', timestamp: T0, model, inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd } }) + '\n';
+    const zeros = usage('claude-haiku-5-5', 0) + usage('gpt-5.5', 0) + usage('claude-haiku-4-5', 0) + usage('claude-haiku-5-5', 0.2);
+    const raw = join(stateDir, 'raw', 'zeros.jsonl');
+    writeFileSync(raw, zeros);
+    writeRunRecord(stateDir, rec('run-zeros', { rawTranscript: raw, status: 'running', exitStatus: undefined, updatedAt: Date.now() }));
+    const costs: unknown[] = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${server!.port}/ws?runId=run-zeros&token=t`);
+    ws.on('message', (m) => {
+      const msg = JSON.parse(String(m)) as { events?: AgentEvent[]; event?: AgentEvent };
+      for (const e of msg.events ?? (msg.event ? [msg.event] : [])) costs.push((e as { usage: { costUsd?: number } }).usage.costUsd);
+    });
+    try {
+      await until(() => costs.length === 4, 'backlog');
+      appendFileSync(raw, zeros);
+      await until(() => costs.length === 8, 'live tail');
+      assert.deepEqual(costs, [undefined, undefined, 0, 0.2, undefined, undefined, 0, 0.2]);
+    } finally {
+      ws.close();
+    }
+  });
+
   it('a live run updates the transcript as the server tails new events', async () => {
     const live = join(stateDir, 'raw', 'live.jsonl');
     writeFileSync(live, [user('first ask', T0), agent('first answer', T0 + 1)].map((e) => JSON.stringify(e)).join('\n') + '\n');

@@ -17,7 +17,7 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 - `gpt-5.6` and `gpt-5.6-sol` are priced at OpenAI's current list rates: input 5, output 30, cache read 0.50, cache write 6.25 USD per MTok (they were 4, 20, 0.40 and 5, a promotion). Costs ach computes on read, such as `ach stats` over transcripts, use the new rates for older runs too.
 - Text output shows `n/a` instead of `$0.0000` when no record in the row has a price. `ach status --compact` still prints `$0.0000`, with `unpriced=<n>` beside it, and gains a last key, `estimated=<n>`, present only when a cost is an estimate.
 - A run whose tokens could not be priced shows no cost instead of `$0` in notifications, dash, `ach stats --compare` (its `unexplained` days too) and `ach audit`, and the `usage` webhook sends `costUsd: null`. `harness_stats` rows gain `unpricedRecords` when some records state no cost.
-- A stated cost of 0 for used tokens no longer counts as a price on a two-step or removed-price model, in `ach stats`, `status`, `dash`, `report`, `audit`, `harness_stats`, notifications and webhooks. Subscription logins state 0 for every run.
+- A stated cost of 0 for used tokens no longer counts as a price on a two-step or removed-price model, in `ach stats`, `status`, `dash`, `report`, `audit`, `harness_stats`, the web run page, notifications and webhooks. Subscription logins state 0 for every run.
 
 ### Removed
 

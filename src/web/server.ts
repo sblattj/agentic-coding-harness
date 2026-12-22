@@ -29,7 +29,7 @@ import { eventToText, eventsToAsciicast } from "./asciicast.ts";
 import { deriveRunObservability } from "./derive.ts";
 import { createFrameAnnotator, type ContextFrame, type FrameAnnotator } from "./context-frames.ts";
 import { collectQueueViews } from "../core/queue-view.ts";
-import { createPricer, pricingMeta } from "../core/pricing.ts";
+import { createPricer, pricingMeta, statedCostUsd, type Pricer } from "../core/pricing.ts";
 import { renderQueuesPage } from "./queues.ts";
 import { PtyManager } from "./pty-manager.ts";
 import { checkHostOrigin, checkJsonBody } from "./request-guard.ts";
@@ -209,11 +209,19 @@ function vendorContentType(name: string): string {
 
 /** Full raw AgentEvent with the rendered text attached (client reads .text)
  *  and, for metered agents, the per-frame context reading (`ctx`, see
- *  ./context-frames.ts). Both fields are additive and optional. */
+ *  ./context-frames.ts). Both fields are additive and optional. A stated cost
+ *  of 0 that is no price (statedCostUsd) is left out: the client has no pricer. */
 function backlogEvent(
-  ev: AgentEvent,
+  raw: AgentEvent,
+  pricer: Pricer,
   annotator?: FrameAnnotator | null,
 ): AgentEvent & { text?: string; ctx?: ContextFrame } {
+  let ev = raw;
+  const stated = raw.type === "usage" || raw.type === "model_call_end" ? raw.usage : undefined;
+  if (stated?.costUsd === 0 && statedCostUsd(pricer, stated) === undefined) {
+    const { costUsd: _zero, ...usage } = stated;
+    ev = { ...raw, usage } as AgentEvent;
+  }
   const text = eventToText(ev);
   const ctx = annotator?.annotate(ev);
   if (text === null && ctx === undefined) return ev;
@@ -438,6 +446,7 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
     const runId = data.runId;
     const events = await hub.readTranscript(runId);
     let sent = events.length;
+    const pricer = createPricer();
     // One stateful context meter per socket, fed every event exactly once in
     // transcript order: the backlog first, then each tick's new tail.
     const annotator = createFrameAnnotator({
@@ -446,7 +455,7 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
     });
     safeSend(
       ms.ws,
-      JSON.stringify({ type: "backlog", events: events.map((ev) => backlogEvent(ev, annotator)) }),
+      JSON.stringify({ type: "backlog", events: events.map((ev) => backlogEvent(ev, pricer, annotator)) }),
     );
     if (!isRunLive(opts.stateDir, runId)) {
       sendEnd(ms);
@@ -460,7 +469,7 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
           // feed client renders from structure and decides what is visible.
           // `text` stays on the envelope for the legacy text-only consumers
           // (grid/trio) until they migrate to HarnessFeed.
-          const event = backlogEvent(ev, annotator);
+          const event = backlogEvent(ev, pricer, annotator);
           safeSend(
             ms.ws,
             JSON.stringify({ type: "event", ...(event.text === undefined ? {} : { text: event.text }), event }),

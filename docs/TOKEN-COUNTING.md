@@ -325,8 +325,9 @@ cost_usd = ( inputTokens                   × price.input
   `price_removed: "<date>"` and its token limits. A run on it has no price: the cost is `n/a` with a
   warning, never 0 and never the price of a model with a shorter or similar name. Plain
   `claude-sonnet-4` and `gemini-3-pro` are other entries and keep their one price. A cost the CLI
-  stated is still used, a local cost map that names the model can price it, and the context meter
-  still knows its window.
+  stated is still used, and the context meter still knows its window. A local cost map can price it:
+  write the model as the table does (`claude-sonnet-4-5`, `gpt-5.5`), which also covers its other
+  spellings (`claude-sonnet-4.5`, `gpt-5-5`).
 - **Old runs under `ach audit`.** Driver transcripts written before #105 kept no split in their raw
   usage payload, so audit reprices them with every write at 5m, the same rule their recorded cost
   used. Both sit below the CLI-reported cost. A `claude-opus-5-5` run recorded before #105 still
@@ -489,6 +490,8 @@ result.usage.cost = {
   (per-step, summed). Codex and Gemini emit token usage but no native cost;
   kiro is credits-only. In those cases: `'unavailable'` + `null` — never the
   pricer's estimate (`usage.usd`) and never kiro credits laundered into USD.
+  This is the figure as stated: a subscription login states 0, so a `reported` 0 does not mean the
+  run was free. `usage.usd` is the cost to show.
 - `tokens` totals follow the same truth rules as the registry counters:
   placeholder records (`extra.tokensAvailable === false`, kiro 2.21.x) are
   skipped, and the key is omitted entirely when nothing usable remains. For
