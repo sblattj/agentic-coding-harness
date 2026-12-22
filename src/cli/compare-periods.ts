@@ -14,6 +14,7 @@ import {
   shiftCivilDays,
   type TimeWindow,
 } from "./time-window.ts";
+import { markerFor } from "../core/provenance.ts";
 import { HarnessError } from "../core/types.ts";
 
 const usage = (msg: string) => new HarnessError(msg, "USAGE");
@@ -89,6 +90,8 @@ export interface PeriodTotals {
   costUsd: number | null;
   runs: number;
   records: number;
+  /** Records whose cost is only an estimate; absent when there are none. */
+  estimatedRecords?: number;
 }
 
 export interface PeriodBucketLike {
@@ -99,6 +102,7 @@ export interface PeriodBucketLike {
   cacheWriteTokens: number;
   reasoningTokens: number;
   costUsd: number | null;
+  estimatedRecords?: number;
 }
 
 /** `tokens` = input + output + cacheRead + cacheWrite (reasoning is reported apart, it is part of output on most providers). */
@@ -113,6 +117,7 @@ export function periodTotals(b: PeriodBucketLike, runs: number): PeriodTotals {
     costUsd: b.costUsd,
     runs,
     records: b.records,
+    ...(b.estimatedRecords ? { estimatedRecords: b.estimatedRecords } : {}),
   };
 }
 
@@ -252,14 +257,16 @@ export function renderCompareText(
   const t = c.current.totals;
   const p = c.previous.totals;
   const d = c.delta;
+  const est = (x: PeriodTotals): string => (x.estimatedRecords ? markerFor("estimated") : "");
+  const either = est(t) || est(p);
   out.push(row("tokens", fmtInt(t.tokens), fmtInt(p.tokens), signed(d.tokens, fmtInt), signedPct(d.tokensPct)));
   out.push(
     row(
       "cost",
-      t.costUsd === null ? "n/a" : fmtUsd(t.costUsd),
-      p.costUsd === null ? "n/a" : fmtUsd(p.costUsd),
-      d.costUsd === null ? "n/a" : signed(d.costUsd, fmtUsd),
-      signedPct(d.costUsdPct),
+      t.costUsd === null ? "n/a" : fmtUsd(t.costUsd) + est(t),
+      p.costUsd === null ? "n/a" : fmtUsd(p.costUsd) + est(p),
+      d.costUsd === null ? "n/a" : signed(d.costUsd, fmtUsd) + either,
+      signedPct(d.costUsdPct) + (d.costUsdPct === null ? "" : either),
     ),
   );
   out.push(row("runs", fmtInt(t.runs), fmtInt(p.runs), signed(d.runs, fmtInt), signedPct(d.runsPct)));

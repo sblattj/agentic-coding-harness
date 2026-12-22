@@ -12,6 +12,8 @@ export interface JudgeAttempt {
   /** Tokens this attempt used (input + output + cache read + cache write). */
   tokens: number;
   costUsd: number;
+  /** Why costUsd is only an estimate; absent = it is not one. */
+  costEstimate?: string;
   /** Why this attempt produced no score (malformed reply, timeout, token cap). */
   error?: string;
 }
@@ -43,6 +45,8 @@ export interface JudgeResult {
   /** Sums over every attempt: what judging this run cost. */
   tokens: number;
   costUsd: number;
+  /** Why costUsd is only an estimate; absent = it is not one. */
+  costEstimate?: string;
   /** The caps the judge ran under. */
   limits: { maxTokens: number; wallMs: number; retries: number };
   /** True when the transcript sent to the judge was cut to fit the prompt. */

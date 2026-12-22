@@ -17,7 +17,8 @@ import { bucketKey } from "./time-window.ts";
 import { selectCost, type CostMode } from "./cost-mode.ts";
 import path from "node:path";
 import { cacheHitRatio, fmtCacheHit } from "../core/cache-ratio.ts";
-import type { Pricer } from "../core/pricing.ts";
+import { priceDetail, type Pricer } from "../core/pricing.ts";
+import { markerFor } from "../core/provenance.ts";
 import type { RunRecord } from "../core/registry.ts";
 import { HarnessError } from "../core/types.ts";
 import { emptyBucket, fmtInt, fmtUsd, type AggregatableRecord, type UsageBucket } from "./lib.ts";
@@ -38,6 +39,8 @@ export interface DimRecord extends AggregatableRecord {
   extra?: Record<string, unknown>;
   /** 1h-TTL subset of cacheWriteTokens (issue #105), when the producer split it. */
   cacheWrite1hTokens?: number;
+  /** Whole prompt length of the one request this row belongs to; absent = a total. */
+  requestPromptTokens?: number;
   /** Working directory of the run, when known (run registry / transcript). */
   cwd?: string | null;
   /** Git branch label of the run (#47): a branch name, `(detached <sha>)`, or absent. */
@@ -150,11 +153,12 @@ interface Contribution {
   cacheWriteTokens: number;
   reasoningTokens: number;
   costUsd: number | null;
+  estimated?: boolean;
 }
 
-function priceSlice(pricer: Pricer | undefined, s: Slice, oneHourShare: number): number | null {
-  if (!pricer) return null;
-  const cost = pricer.price({
+function priceSlice(pricer: Pricer | undefined, s: Slice, oneHourShare: number): { costUsd?: number; estimated: boolean } {
+  if (!pricer) return { estimated: false };
+  const { costUsd, estimate } = priceDetail(pricer, {
     model: s.model,
     inputTokens: s.input,
     outputTokens: s.output,
@@ -163,7 +167,7 @@ function priceSlice(pricer: Pricer | undefined, s: Slice, oneHourShare: number):
     cacheWrite1hTokens: s.cacheWrite1h ?? s.cacheWrite * oneHourShare,
   });
   pricer.drainWarnings(); // surfaced once as unpricedModels, not per slice
-  return Number.isFinite(cost) ? cost : null;
+  return { ...(Number.isFinite(costUsd) ? { costUsd } : {}), estimated: estimate !== undefined };
 }
 
 function contributions(r: DimRecord, pricer: Pricer | undefined, mode: CostMode = "auto"): Contribution[] {
@@ -174,18 +178,23 @@ function contributions(r: DimRecord, pricer: Pricer | undefined, mode: CostMode 
     const writes = slices.reduce((a, s) => a + s.cacheWrite, 0);
     const share =
       typeof r.cacheWrite1hTokens === "number" && writes > 0 ? Math.min(1, Math.max(0, r.cacheWrite1hTokens / writes)) : 0;
-    return slices.map((s) => ({
-      model: s.model,
-      inputTokens: s.input,
-      outputTokens: s.output,
-      cacheReadTokens: s.cacheRead,
-      cacheWriteTokens: s.cacheWrite,
-      reasoningTokens: s.reasoning,
-      // CLI-reported slice cost first; a lone slice IS the record, so the
-      // record's cost is its cost; otherwise price the slice at its own rates.
-      costUsd:
-        (slices.length === 1 && r.costUsd !== undefined ? r.costUsd : selectCost(mode, s.costUsd, priceSlice(pricer, s, share) ?? undefined).costUsd ?? null),
-    }));
+    return slices.map((s) => {
+      const own = priceSlice(pricer, s, share);
+      const picked = selectCost(mode, s.costUsd, own.costUsd);
+      const lone = slices.length === 1 && r.costUsd !== undefined;
+      return {
+        model: s.model,
+        inputTokens: s.input,
+        outputTokens: s.output,
+        cacheReadTokens: s.cacheRead,
+        cacheWriteTokens: s.cacheWrite,
+        reasoningTokens: s.reasoning,
+        // CLI-reported slice cost first; a lone slice IS the record, so the
+        // record's cost is its cost; otherwise price the slice at its own rates.
+        costUsd: (lone ? r.costUsd : picked.costUsd) ?? null,
+        estimated: lone ? r.costEstimate !== undefined : picked.costSource === "computed" && own.estimated,
+      };
+    });
   }
   return [
     {
@@ -196,6 +205,7 @@ function contributions(r: DimRecord, pricer: Pricer | undefined, mode: CostMode 
       cacheWriteTokens: r.cacheWriteTokens,
       reasoningTokens: r.reasoningTokens,
       costUsd: r.costUsd ?? null,
+      estimated: r.costEstimate !== undefined,
     },
   ];
 }
@@ -213,6 +223,7 @@ function addContribution(b: ModelBucket, c: Contribution): void {
   b.reasoningTokens += c.reasoningTokens;
   b.costUsd = b.costUsd === null || c.costUsd === null ? null : b.costUsd + c.costUsd;
   if (c.costUsd === null) b.unpricedRecords += 1;
+  if (c.estimated) b.estimatedRecords = (b.estimatedRecords ?? 0) + 1;
 }
 
 function finishModel(b: ModelBucket): ModelBucket {
@@ -490,6 +501,7 @@ function addRatio(b: RatioBucket, r: DimRecord): void {
   b.reasoningTokens += r.reasoningTokens;
   b.costUsd = b.costUsd === null || r.costUsd === undefined ? null : b.costUsd + r.costUsd;
   if (r.costUsd === undefined) b.unpricedRecords += 1;
+  if (r.costEstimate !== undefined) b.estimatedRecords = (b.estimatedRecords ?? 0) + 1;
 }
 
 export function aggregateDims(records: DimRecord[], opts: DimOptions = {}): DimAggregates {
@@ -574,7 +586,7 @@ export function baseCacheRatios(agg: {
 
 /** One text row, same columns as the base stats lines plus cacheHit. */
 export function statsLine(label: string, b: Omit<UsageBucket, "costUsd"> & { costUsd: number | null }): string {
-  return `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd)} cacheHit=${fmtCacheHit(cacheHitRatio(b))}`;
+  return `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd) + (b.estimatedRecords ? markerFor("estimated") : "")} cacheHit=${fmtCacheHit(cacheHitRatio(b))}`;
 }
 
 /** Text sections for the extra dimensions. byModel prints only with --by model. */

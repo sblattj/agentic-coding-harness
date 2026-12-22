@@ -295,7 +295,7 @@ function costBarChart(runs: LoadedRun[]): string {
     const bh = Math.max(1, (plotH * v) / max);
     const bx = padL + i * (barW + gap);
     bars.push(
-      `    <rect x="${bx}" y="${(padT + plotH - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" fill="#7dcfff" rx="2"><title>${esc(r.agent)}: ${fmtCost(r.costUsd)}</title></rect>`,
+      `    <rect x="${bx}" y="${(padT + plotH - bh).toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" fill="#7dcfff" rx="2"><title>${esc(r.agent)}: ${fmtCost(r.costUsd)}${r.costProvenance === "estimated" ? markerFor("estimated") : ""}</title></rect>`,
     );
     labels.push(
       `    <text x="${(bx + barW / 2).toFixed(1)}" y="${h - 14}" text-anchor="middle" class="axis agent-label">${esc(r.agent)}</text>`,
@@ -393,7 +393,7 @@ function renderComparisonTable(runs: LoadedRun[], multiTrial: boolean): string {
       const costCell =
         r.usdUnavailable || r.costUsd === undefined
           ? NA_CELL
-          : `<td data-v="${r.costUsd}" class="num">${esc(fmtCost(r.costUsd) + markerFor(r.costProvenance))}</td>`;
+          : `<td data-v="${r.costUsd}" class="num"${r.costProvenance === "estimated" && r.result.costEstimate ? ` title="${esc(`estimate: ${r.result.costEstimate}`)}"` : ""}>${esc(fmtCost(r.costUsd) + markerFor(r.costProvenance))}</td>`;
       const tokenCell = (v: number): string =>
         r.tokensUnavailable ? NA_CELL : `<td data-v="${v}" class="num">${fmtInt(v)}</td>`;
       const cells = [
@@ -574,13 +574,16 @@ ${rows}
  *  `(no branch)` bucket as `ach stats --by branch`. */
 function renderBranchTable(runs: LoadedRun[]): string {
   if (!runs.some((r) => r.branch !== undefined)) return "";
-  const groups = new Map<string, { runs: number; cost: number; unpriced: number; tokens: number }>();
+  const groups = new Map<string, { runs: number; cost: number; unpriced: number; estimated: boolean; tokens: number }>();
   for (const r of runs) {
     const key = r.branch ?? NO_BRANCH;
-    const g = groups.get(key) ?? { runs: 0, cost: 0, unpriced: 0, tokens: 0 };
+    const g = groups.get(key) ?? { runs: 0, cost: 0, unpriced: 0, estimated: false, tokens: 0 };
     g.runs++;
     if (r.usdUnavailable || r.costUsd === undefined) g.unpriced++;
-    else g.cost += r.costUsd;
+    else {
+      g.cost += r.costUsd;
+      if (r.costProvenance === "estimated") g.estimated = true;
+    }
     if (!r.tokensUnavailable) g.tokens += r.inputTokens + r.outputTokens;
     groups.set(key, g);
   }
@@ -588,7 +591,7 @@ function renderBranchTable(runs: LoadedRun[]): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, g]) => {
       const allUnpriced = g.unpriced === g.runs;
-      const cost = allUnpriced ? "n/a" : fmtCost(g.cost) + (g.unpriced > 0 ? ` + ${g.unpriced} unpriced` : "");
+      const cost = allUnpriced ? "n/a" : fmtCost(g.cost) + (g.estimated ? markerFor("estimated") : "") + (g.unpriced > 0 ? ` + ${g.unpriced} unpriced` : "");
       const cells = [
         `<td data-v="${esc(key)}" class="agent-cell">${esc(key)}</td>`,
         `<td data-v="${g.runs}" class="num">${g.runs}</td>`,
@@ -663,7 +666,8 @@ function renderLeagueTable(doc: LeaderboardDoc | undefined): string {
             const note = c.field === "avgCostUsd" || c.field === "medianCostUsd" ? ` title="${r.unpricedRuns} unpriced run(s)"` : "";
             return `<td data-f="${c.field}" data-v="" class="num na"${note}>n/a</td>`;
           }
-          return `<td data-f="${c.field}" data-v="${v}" class="num">${esc(c.text(v))}</td>`;
+          const est = r.estimatedRuns && (c.field === "avgCostUsd" || c.field === "medianCostUsd");
+          return `<td data-f="${c.field}" data-v="${v}" class="num"${est ? ` title="${r.estimatedRuns} run(s) with an estimated cost"` : ""}>${esc(c.text(v) + (est ? markerFor("estimated") : ""))}</td>`;
         }),
         `<td data-f="members" data-v="${esc(r.members.map((m) => m.runId).join(" "))}" class="members">${r.members
           .map(

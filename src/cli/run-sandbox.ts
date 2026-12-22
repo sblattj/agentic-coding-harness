@@ -110,7 +110,7 @@ export interface RunMetrics {
   wallSeconds: number;
   turns: number;
   /** usd is null when the run's usage says usd is unavailable (unknown, not free). */
-  cost: { usd: number | null; provenance: string };
+  cost: { usd: number | null; provenance: string; /** Why usd is only an estimate; absent = it is not one. */ estimate?: string };
   /** null when the run's usage says tokens are unavailable (unknown, not zero). */
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number } | null;
   /** Metering credits (kiro); null when the run reports none. Same value as run.json usage.credits. */
@@ -168,7 +168,7 @@ export function buildRunMetrics(input: {
     exitStatus: result.exitStatus,
     wallSeconds: Math.round(result.durationMs) / 1000,
     turns: runTurns(result, input.agent),
-    cost: { usd: u !== undefined && !u.usd.available ? null : result.totalCost, provenance },
+    cost: { usd: u !== undefined && !u.usd.available ? null : result.totalCost, provenance, ...(result.costEstimate !== undefined && !(u !== undefined && !u.usd.available) ? { estimate: result.costEstimate } : {}) },
     tokens: u !== undefined && !u.tokens.available ? null : tokens,
     credits:
       u !== undefined && u.credits.available && u.credits.value !== undefined

@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { descriptorDirs, loadAgentDescriptors, readDescriptorTap } from '../core/agent-descriptors.ts';
 import { withPricingHints } from '../core/pricing-hints.ts';
-import { createPricer, PRICING_OVERRIDE_ENV, pricingMeta } from '../core/pricing.ts';
+import { createPricer, joinEstimates, priceDetail, PRICING_OVERRIDE_ENV, pricingMeta } from '../core/pricing.ts';
 import { VERSION } from '../version.ts';
 import { statSync } from 'node:fs';
 import type { RunRecord } from '../core/registry.ts';
@@ -16,7 +16,7 @@ type Pricer = ReturnType<typeof createPricer>;
 type Rows = Map<string, RunRecord>;
 
 /** Fold one usage record into `rows` (keyed agent + session, or origin). */
-function addUsage(rows: Rows, agent: string, session: string | null, origin: string, ts: string | null, input: number, output: number, read: number, write: number, cost: number | undefined, reported: boolean, credits?: number, model?: string | null): void {
+function addUsage(rows: Rows, agent: string, session: string | null, origin: string, ts: string | null, input: number, output: number, read: number, write: number, cost: number | undefined, reported: boolean, credits?: number, model?: string | null, estimate?: string): void {
   const key = `${agent}\0${session ?? origin}`;
   const time = ts ? Date.parse(ts) : NaN;
   const at = Number.isFinite(time) ? time : 0;
@@ -42,6 +42,7 @@ function addUsage(rows: Rows, agent: string, session: string | null, origin: str
   r.totals!.costUsd += cost ?? 0;
   if (credits !== undefined) r.totals!.credits = (r.totals!.credits ?? 0) + credits;
   if (cost === undefined) r.usage!.usd.available = false;
+  if (cost !== undefined && estimate !== undefined) r.totals!.costEstimate = joinEstimates(r.totals!.costEstimate, estimate);
   if (cost !== undefined) r.totals!.costSource = !reported || r.totals!.costSource === 'computed' ? 'computed' : 'reported';
 }
 
@@ -52,8 +53,8 @@ function addTranscriptRecord(rows: Rows, pricer: Pricer, r: CanonicalTokenRecord
     addUsage(rows, r.agent, r.sessionId, r.sourcePath ?? '', r.timestamp, r.input, r.output, r.cacheRead, r.cacheWrite, r.costUsd, true, aiu, r.model);
     return;
   }
-  const price = r.model ? pricer.price({ model: r.model, sessionId: r.sessionId, inputTokens: r.input, outputTokens: r.output, cacheReadTokens: r.cacheRead, cacheWriteTokens: r.cacheWrite, ...(r.cacheWrite1h !== undefined ? { cacheWrite1hTokens: r.cacheWrite1h } : {}) }) : NaN;
-  addUsage(rows, r.agent, r.sessionId, r.sourcePath ?? '', r.timestamp, r.input, r.output, r.cacheRead, r.cacheWrite, Number.isFinite(price) ? price : undefined, false, undefined, r.model);
+  const price = r.model ? priceDetail(pricer, { model: r.model, sessionId: r.sessionId, inputTokens: r.input, outputTokens: r.output, cacheReadTokens: r.cacheRead, cacheWriteTokens: r.cacheWrite, ...(r.cacheWrite1h !== undefined ? { cacheWrite1hTokens: r.cacheWrite1h } : {}), ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}) }) : undefined;
+  addUsage(rows, r.agent, r.sessionId, r.sourcePath ?? '', r.timestamp, r.input, r.output, r.cacheRead, r.cacheWrite, price && Number.isFinite(price.costUsd) ? price.costUsd : undefined, false, undefined, r.model, price?.estimate);
 }
 
 /** agents.d usage taps (custom agents), read fresh each pass: small, user-owned files. */
@@ -64,8 +65,9 @@ async function addDescriptorTaps(rows: Rows, pricer: Pricer, dir: string): Promi
   for (const descriptor of catalog.descriptors) {
     const priced = descriptor.descriptor.pricingHints ? withPricingHints(pricer, descriptor.descriptor.pricingHints, descriptor.file) : pricer;
     for (const r of await readDescriptorTap(descriptor)) {
-      const value = r.costUsd ?? (r.model ? priced.price({ model: r.model, sessionId: r.sessionId, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens }) : NaN);
-      addUsage(rows, r.agent, r.sessionId, descriptor.file, r.ts, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens, Number.isFinite(value) ? value : undefined, r.costUsd !== undefined, undefined, r.model);
+      const own = r.costUsd === undefined && r.model ? priceDetail(priced, { model: r.model, sessionId: r.sessionId, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens }) : undefined;
+      const value = r.costUsd ?? own?.costUsd;
+      addUsage(rows, r.agent, r.sessionId, descriptor.file, r.ts, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens, value !== undefined && Number.isFinite(value) ? value : undefined, r.costUsd !== undefined, undefined, r.model, own?.estimate);
     }
     if (priced !== pricer) warnings.push(...priced.drainWarnings());
   }
@@ -101,6 +103,7 @@ function mergeRow(into: RunRecord, add: RunRecord): void {
   if (b.credits !== undefined) a.credits = (a.credits ?? 0) + b.credits;
   if (a.costSource === 'computed' || b.costSource === 'computed') a.costSource = 'computed';
   else if (b.costSource === 'reported') a.costSource = 'reported';
+  if (b.costEstimate !== undefined) a.costEstimate = joinEstimates(a.costEstimate, b.costEstimate);
   if (!add.usage!.usd.available) into.usage!.usd.available = false;
   const observed = add.usage!.model?.observed;
   if (observed !== undefined && observed.length > 0) {
@@ -251,7 +254,8 @@ export class TranscriptIndex {
   }
 }
 
-const CACHE_VERSION = 1;
+// 2: totals.costEstimate (two-step prices).
+const CACHE_VERSION = 2;
 
 /**
  * Cached rows are parser output priced with the current table: a new ach

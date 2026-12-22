@@ -6,7 +6,8 @@
 //   token lanes  `reported` when any record in the bucket carried token counts
 //                (extra.tokensAvailable !== false); absent otherwise (n/a)
 //   costUsd      the one source every cost-bearing record shares; a blend of
-//                reported + computed is `computed`; absent when none had a cost
+//                reported + computed is `computed`; one estimated record makes
+//                the bucket `estimated`; absent when none had a cost
 import { bucketKey, type TimeGranularity } from "./time-window.ts";
 import type { CostSource } from "./lib.ts";
 import type { ProvenanceMap } from "../core/provenance.ts";
@@ -16,6 +17,8 @@ export interface StatsProvenanceRecord {
   agent: string;
   costUsd?: number;
   costSource?: CostSource;
+  /** Why costUsd is only an estimate; undefined = it is not one. */
+  costEstimate?: string;
   /** False when the producer stated it has no token counts (kiro credits-only). */
   tokensAvailable?: boolean;
 }
@@ -34,20 +37,23 @@ interface Tally {
   tokens: boolean;
   reported: boolean;
   computed: boolean;
+  estimated: boolean;
 }
 
-const empty = (): Tally => ({ tokens: false, reported: false, computed: false });
+const empty = (): Tally => ({ tokens: false, reported: false, computed: false, estimated: false });
 
 function tally(t: Tally, r: StatsProvenanceRecord): void {
   if (r.tokensAvailable !== false) t.tokens = true;
   if (r.costUsd !== undefined && r.costSource === "reported") t.reported = true;
   if (r.costUsd !== undefined && r.costSource === "computed") t.computed = true;
+  if (r.costUsd !== undefined && r.costEstimate !== undefined) t.estimated = true;
 }
 
 function toMap(t: Tally): ProvenanceMap {
   const out: ProvenanceMap = {};
   if (t.tokens) for (const k of LANES) out[k] = "reported";
-  if (t.computed) out.costUsd = "computed";
+  if (t.estimated) out.costUsd = "estimated";
+  else if (t.computed) out.costUsd = "computed";
   else if (t.reported) out.costUsd = "reported";
   return out;
 }

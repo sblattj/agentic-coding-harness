@@ -250,6 +250,30 @@
     "supports_native_structured_output": true,
     "source": "https://platform.claude.com/docs/en/models/fable-5-2/overview"
   },
+  "claude-haiku-5-5": {
+    "price_step_prompt_tokens": 100000,
+    "cache_creation_input_token_cost": 1.25e-7,
+    "cache_creation_input_token_cost_above_100k_tokens": 6.25e-7,
+    "cache_creation_input_token_cost_above_1hr": 2e-7,
+    "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.000001,
+    "cache_read_input_token_cost": 1e-8,
+    "cache_read_input_token_cost_above_100k_tokens": 5e-8,
+    "input_cost_per_token": 1e-7,
+    "input_cost_per_token_above_100k_tokens": 5e-7,
+    "litellm_provider": "anthropic",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 128000,
+    "max_tokens": 128000,
+    "mode": "chat",
+    "output_cost_per_token": 5e-7,
+    "output_cost_per_token_above_100k_tokens": 0.0000025,
+    "supports_prompt_caching": true,
+    "prompt_cache_min_tokens": 512,
+    "provider_specific_entry": {
+      "us": 1.1
+    },
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing (both price steps; also https://platform.claude.com/docs/en/models/haiku-5-5/overview, read 2026-12-21)"
+  },
   "claude-haiku-4-5": {
     "deprecation_date": "2026-10-15",
     "cache_creation_input_token_cost": 0.00000125,

@@ -290,11 +290,28 @@ cost_usd = ( inputTokens                   × price.input
   slice carries its own `cacheWrite1h`. This apportionment is an estimate. It only affects
   computed costs (`--cost-mode calculate`, `ach audit`), because `auto` prefers each slice's
   CLI-reported `costUsd`.
+- **Two-step prices.** Claude Haiku 5.5 costs more when a request's prompt is over 100,000 tokens,
+  and then every token of that request does, output included. The prompt is
+  `inputTokens + cacheReadTokens + cacheWriteTokens`; exactly at the limit is still the lower
+  step. The step is chosen per request, never per run: a parser that reads one usage row per
+  request sets `CanonicalTokenRecord.requestPromptTokens` (the whole prompt of the request the
+  record belongs to, also when the record is only a streamed piece of it).
+  - A record without `requestPromptTokens` is a total. At or under the limit its cost is exact,
+    since no request in it can be longer. Over the limit the step is unknown: a cost stated by the
+    CLI is used when there is one, else the cost uses the lower price and is marked as an
+    **estimate**, with the reason, because it may be too low. See
+    [PROVENANCE.md](PROVENANCE.md#cost-estimates).
+  - In the data file an entry turns this on with `price_step_prompt_tokens` (a multiple of 1000)
+    plus the per-token `*_above_<N>k_tokens` fields for that limit. A missing upper price is an
+    error, not a 0. A local cost map uses the same fields (a broken map is
+    ignored with a warning, as always). Entries that carry `*_above_*` fields
+    without `price_step_prompt_tokens` are priced at their base rate, as before.
 - **Old runs under `ach audit`.** Driver transcripts written before #105 kept no split in their raw
   usage payload, so audit reprices them with every write at 5m, the same rule their recorded cost
   used. Both sit below the CLI-reported cost. A `claude-opus-5-5` run recorded before #105 still
   shows cost drift, because audit reprices it with the corrected rates (any pricing-table change
-  surfaces that way).
+  surfaces that way). A replay whose two-step price is unknown has no cost to compare, so audit
+  does not report cost drift for it.
 - External LiteLLM-style cost maps are accepted via `createPricer(costMapPath)`, in per-1M fields
   or per-token fields (auto-scaled ×1e6); `resolveAlias` strips provider prefixes, date stamps,
   and `-latest/-preview` so `anthropic/claude-sonnet-4-20250514` matches `claude-sonnet-4`.
@@ -388,7 +405,8 @@ source nothing used). In `display`/`calculate`, a bucket with no cost of the acc
 `unpricedRecords` (0.11.1): how many of its records got no cost under the active mode (in `auto`,
 an unknown model with nothing reported). They count in `records` and the token sums but not in
 `costUsd`, which is then a lower bound; text rows append `unpriced=N`, and `ach status` reports the
-same count as `today.unpricedRecords`. One deliberate change
+same count as `today.unpricedRecords`. A bucket with estimated costs in it carries
+`estimatedRecords`, present only when > 0. One deliberate change
 from pre-0.11.0 `auto`: a harness-state line that carried NO `costUsd` used to contribute `$0`
 (the store defaulted it); it is now priced from its tokens like any other unreported record, and
 labelled `computed`. Machine

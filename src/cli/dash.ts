@@ -209,6 +209,7 @@ function footer(visible: RunRecord[]): string {
   const credits = new CreditTotals();
   // A sum with any computed part is itself computed (issue #33).
   let costComputed = false;
+  let costEstimated = false;
   for (const r of visible) {
     // Unavailable rows contribute nothing: a fleet total must not silently
     // absorb a credits-only run as "0 tokens, $0".
@@ -219,7 +220,9 @@ function footer(visible: RunRecord[]): string {
     }
     if (t !== undefined && !usdUnavailable(r)) {
       cost += t.costUsd;
-      if (provenanceOf(r).costUsd === "computed") costComputed = true;
+      const p = provenanceOf(r).costUsd;
+      if (p === "computed") costComputed = true;
+      if (p === "estimated") costEstimated = true;
     }
     if (t?.credits !== undefined) {
       credits.add(creditUnitOfAgent(r.agent), t.credits);
@@ -229,7 +232,7 @@ function footer(visible: RunRecord[]): string {
     `${visible.length} run${visible.length === 1 ? "" : "s"}`,
     `in ${compact(input)}`,
     `out ${compact(output)}`,
-    `cost ${fmtCost(cost)}${costComputed ? PROVENANCE_MARKER.computed : ""}`,
+    `cost ${fmtCost(cost)}${costEstimated ? PROVENANCE_MARKER.estimated : costComputed ? PROVENANCE_MARKER.computed : ""}`,
   ];
   if (!credits.isEmpty) parts.push(credits.format((n) => fmtCredits(n)));
   parts.push("? help", "q quit");
@@ -289,13 +292,14 @@ function hhmmLocal(isoTs: string): string {
 }
 
 function paceRow(rec: RunRecord, p: Pace): string {
+  const est = provenanceOf(rec).costUsd === "estimated" ? PROVENANCE_MARKER.estimated : "";
   const cell = (w: Pace["windows"]["1h"]): string =>
-    `${w.usdPerHour === null ? "n/a" : `$${w.usdPerHour.toFixed(4)}/h`} ${w.tokensPerMinute === null ? "n/a" : `${w.tokensPerMinute.toFixed(1)} tok/min`}`;
+    `${w.usdPerHour === null ? "n/a" : `$${w.usdPerHour.toFixed(4)}/h${est}`} ${w.tokensPerMinute === null ? "n/a" : `${w.tokensPerMinute.toFixed(1)} tok/min`}`;
   const parts = [`pace  ${rec.runId.slice(0, COL.runId)}`, `15m ${cell(p.windows["15m"])}`, `1h ${cell(p.windows["1h"])}`];
-  if (p.budget === "exhausted") parts.push(`budget exhausted ($${p.spentUsd?.toFixed(4)} of $${p.budgetUsd})`);
+  if (p.budget === "exhausted") parts.push(`budget exhausted ($${p.spentUsd?.toFixed(4)}${est} of $${p.budgetUsd})`);
   else if (p.budget === "ok") {
     const eta = p.windows["1h"].etaBudgetHit ?? p.windows["15m"].etaBudgetHit;
-    parts.push(`budget $${p.budgetUsd} hit at ${eta === null ? "n/a" : hhmmLocal(eta)}`);
+    parts.push(`budget $${p.budgetUsd} hit at ${eta === null ? "n/a" : hhmmLocal(eta) + est}`);
   }
   return parts.join("  ");
 }
@@ -322,6 +326,7 @@ export function sparkCostLine(visible: RunRecord[], ascii: boolean): string {
   const byDay: Record<string, { costUsd: number; inputTokens: number; outputTokens: number }> = {};
   let first = Infinity;
   let last = -Infinity;
+  let est = "";
   for (const r of visible) {
     if (r.totals === undefined || usdUnavailable(r)) continue;
     const ms = r.startedAt;
@@ -332,10 +337,11 @@ export function sparkCostLine(visible: RunRecord[], ascii: boolean): string {
     last = Math.max(last, t);
     const b = (byDay[day] ??= { costUsd: 0, inputTokens: 0, outputTokens: 0 });
     b.costUsd += r.totals.costUsd;
+    if (provenanceOf(r).costUsd === "estimated") est = PROVENANCE_MARKER.estimated;
   }
   const span = Number.isFinite(first) ? Math.round((last - first) / 86_400_000) + 1 : 0;
   const values = span === 0 ? [] : lastNDays(byDay, Math.min(span, SPARK_MAX_DAYS), "cost");
-  return `cost trend: ${sparkline(values, { ascii, fmt: fmtCost })}`;
+  return `cost trend: ${sparkline(values, { ascii, fmt: (n) => fmtCost(n) + est })}`;
 }
 
 /** The "Queues" section: a summary line per queue, then one row per slice. Pure. */
@@ -526,6 +532,8 @@ export interface TitleStats {
   total: number;
   /** Summed USD of runs started today (local day); unpriced runs add nothing. */
   spendUsd: number;
+  /** True when part of spendUsd is only an estimate. */
+  spendEstimated?: boolean;
 }
 
 /**
@@ -539,14 +547,18 @@ export function titleStats(recs: RunRecord[], showAll: boolean, now: number = Da
   let active = 0;
   let total = 0;
   let spendUsd = 0;
+  let spendEstimated = false;
   for (const r of recs) {
     if (r.metadata?.source === "transcript") continue;
-    if (r.startedAt >= dayStart.getTime() && r.totals !== undefined && !usdUnavailable(r)) spendUsd += r.totals.costUsd;
+    if (r.startedAt >= dayStart.getTime() && r.totals !== undefined && !usdUnavailable(r)) {
+      spendUsd += r.totals.costUsd;
+      if (provenanceOf(r).costUsd === "estimated") spendEstimated = true;
+    }
     if (!isVisible(r, now, showAll)) continue;
     total++;
     if (isLive(r, now)) active++;
   }
-  return { active, done: total - active, total, spendUsd };
+  return { active, done: total - active, total, spendUsd, ...(spendEstimated ? { spendEstimated: true } : {}) };
 }
 
 /** Renders FORMAT; an unknown `{token}` stays as written. */
@@ -556,7 +568,7 @@ export function renderTitle(format: string, s: TitleStats): string {
     done: String(s.done),
     total: String(s.total),
     pct: String(s.total === 0 ? 0 : Math.round((s.done / s.total) * 100)),
-    spend: `$${s.spendUsd.toFixed(2)}`,
+    spend: `$${s.spendUsd.toFixed(2)}${s.spendEstimated ? PROVENANCE_MARKER.estimated : ""}`,
   };
   return format.replace(/\{(\w+)\}/g, (m, k: string) => values[k] ?? m);
 }

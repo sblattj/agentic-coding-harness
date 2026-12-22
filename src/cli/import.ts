@@ -47,7 +47,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import path from "node:path";
 import { HarnessError } from "../core/types.ts";
 import { stateDir as defaultStateDir } from "../core/store.ts";
-import { createPricer, type Pricer } from "../core/pricing.ts";
+import { createPricer, joinEstimates, priceDetail, type Pricer } from "../core/pricing.ts";
 import { readRunRecord, scanRunRecords, writeRunRecord, type RunRecord } from "../core/registry.ts";
 import type { ProvenanceMap } from "../core/provenance.ts";
 import {
@@ -165,6 +165,7 @@ export function buildImportedRecord(agent: string, acc: SessionAcc, pricer: Pric
   let cacheWrite = 0;
   let cost = 0;
   let unpriced = 0;
+  let costEstimate: string | undefined;
   let first = Infinity;
   let last = -Infinity;
   let cwd: string | undefined;
@@ -182,10 +183,12 @@ export function buildImportedRecord(agent: string, acc: SessionAcc, pricer: Pric
     if (cwd === undefined && r.cwd) cwd = r.cwd;
     if (r.model) models.set(r.model, (models.get(r.model) ?? 0) + 1);
     const price = r.model
-      ? pricer.price({ model: r.model, sessionId: r.sessionId, inputTokens: r.input, outputTokens: r.output, cacheReadTokens: r.cacheRead, cacheWriteTokens: r.cacheWrite, ...(r.cacheWrite1h !== undefined ? { cacheWrite1hTokens: r.cacheWrite1h } : {}) })
-      : NaN;
-    if (Number.isFinite(price)) cost += price;
-    else unpriced++;
+      ? priceDetail(pricer, { model: r.model, sessionId: r.sessionId, inputTokens: r.input, outputTokens: r.output, cacheReadTokens: r.cacheRead, cacheWriteTokens: r.cacheWrite, ...(r.cacheWrite1h !== undefined ? { cacheWrite1hTokens: r.cacheWrite1h } : {}), ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}) })
+      : undefined;
+    if (price && Number.isFinite(price.costUsd)) {
+      cost += price.costUsd;
+      if (price.estimate !== undefined) costEstimate = joinEstimates(costEstimate, price.estimate);
+    } else unpriced++;
   }
   // No timestamps at all: fall back to the newest file mtime (stable across re-imports).
   if (!Number.isFinite(first)) first = last = Math.floor(acc.mtimeMs);
@@ -195,7 +198,7 @@ export function buildImportedRecord(agent: string, acc: SessionAcc, pricer: Pric
     outputTokens: "reported",
     cacheReadTokens: "reported",
     cacheWriteTokens: "reported",
-    ...(allPriced ? { costUsd: "computed" as const } : {}),
+    ...(allPriced ? { costUsd: costEstimate !== undefined ? ("estimated" as const) : ("computed" as const) } : {}),
   };
   const modelList = [...models.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([m]) => m);
   return {
@@ -214,6 +217,7 @@ export function buildImportedRecord(agent: string, acc: SessionAcc, pricer: Pric
       cacheWriteTokens: cacheWrite,
       costUsd: Math.round(cost * 1e9) / 1e9,
       ...(allPriced ? { costSource: "computed" as const } : {}),
+      ...(costEstimate !== undefined ? { costEstimate } : {}),
       provenance,
     },
     lastEvent: "source: imported",

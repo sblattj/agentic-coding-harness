@@ -36,7 +36,7 @@ import { AGENTS, HarnessError, isKnownAgent, type CanonicalTokenRecord } from ".
 import { stateDir as defaultStateDir } from "../core/store.ts";
 import { resolveDirFlag } from "./lib.ts";
 import { normalizeAuto } from "../core/normalize.ts";
-import { createPricer, type Pricer } from "../core/pricing.ts";
+import { createPricer, priceDetail, type Pricer } from "../core/pricing.ts";
 import {
   isLive,
   listRunRecords,
@@ -306,7 +306,7 @@ export function extractRawTokens(agent: string, data: unknown): RawTokens | null
 
 interface Replay {
   tok: Tok;
-  cost: number | null; // null = unpriceable
+  cost: number | null; // null = unpriceable, or only an estimate: nothing to check against
   derivation: Record<Derivation, number>;
 }
 
@@ -374,10 +374,13 @@ function replayLines(agent: string, lines: Record<string, unknown>[], pricer: Pr
       model: typeof pre?.model === "string" && pre.model !== "" ? pre.model : (model ?? "unknown"),
       ...t,
       ...(cacheWrite1h !== undefined ? { cacheWrite1hTokens: cacheWrite1h } : {}),
+      // A two-step price needs the request's prompt length, or the CLI's own cost.
+      ...(isNum(pre?.requestPromptTokens) ? { requestPromptTokens: pre.requestPromptTokens } : {}),
+      ...(isNum(pre?.costUsd) && extra?.vendorMetered !== true ? { costUsd: pre.costUsd } : {}),
       ...(extra !== undefined || data !== undefined ? { extra: { ...(extra ?? {}), ...(data !== undefined ? { raw: data } : {}) } } : {}),
     };
-    const c = pricer.price(rec);
-    cost = Number.isNaN(c) ? null : cost + c;
+    const c = priceDetail(pricer, rec);
+    cost = Number.isNaN(c.costUsd) || c.estimate !== undefined ? null : cost + c.costUsd;
   }
   return { tok, cost, derivation };
 }
@@ -598,6 +601,11 @@ function applyFix(
     totals[f] = to;
     // RunRecord.usage.usd.value mirrors totals.costUsd; keep the mirror honest.
     if (f === "costUsd") {
+      // The new value is never an estimate (see Replay.cost), so the old label goes.
+      if (totals.costEstimate !== undefined) {
+        delete totals.costEstimate;
+        if (isObj(totals.provenance)) totals.provenance.costUsd = "computed";
+      }
       const usd = isObj(doc.usage) && isObj(doc.usage.usd) ? doc.usage.usd : undefined;
       if (usd && isNum(usd.value)) {
         corrections.push({ at, field: "usage.usd.value", from: usd.value, to, by: "ach audit --fix" });

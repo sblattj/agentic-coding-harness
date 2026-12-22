@@ -34,6 +34,7 @@ test("parseClaudeTranscript: filters, dedupes, and maps assistant usage exactly"
       cacheRead: 30,
       cacheWrite: 25,
       reasoning: 8,
+      requestPromptTokens: 155,
     },
     {
       agent: "claude",
@@ -45,6 +46,7 @@ test("parseClaudeTranscript: filters, dedupes, and maps assistant usage exactly"
       cacheRead: 5,
       cacheWrite: 0,
       reasoning: 0,
+      requestPromptTokens: 15,
     },
   ];
   assert.deepStrictEqual(records, expected);
@@ -190,6 +192,7 @@ test("toCanonicalTokenRecord: bridges to the central src/core/types.ts shape", a
     outputTokens: 55,
     cacheReadTokens: 30,
     cacheWriteTokens: 25,
+    requestPromptTokens: 155,
     reasoningTokens: 8,
     timestamp: Date.parse("2026-09-09T12:00:02.000Z"),
     extra: {

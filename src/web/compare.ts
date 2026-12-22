@@ -28,6 +28,8 @@ export interface CompareRow {
   avgCostUsd: number | null;
   /** Runs lacking a trustworthy USD value. */
   unpricedRuns?: number;
+  /** Runs whose cost is only an estimate; present only when > 0. */
+  estimatedRuns?: number;
   avgDurationMs: number;
   /** successes / runs with a verdict (success, error, aborted); the same rule
    *  as the `ach web` header and `ach stats`. Unavailable (#60), interrupted,
@@ -108,6 +110,7 @@ export function computeCompareGroups(records: RunRecord[], groupBy: string[], no
     let totalTokens = 0;
     let costUsd = 0;
     let unpricedRuns = 0;
+    let estimatedRuns = 0;
     let durationMs = 0;
     let successes = 0;
     // CLI/service outages (#60) carry no task verdict: counted, but kept
@@ -126,7 +129,10 @@ export function computeCompareGroups(records: RunRecord[], groupBy: string[], no
       totalTokens += (rec.totals?.inputTokens ?? 0) + (rec.totals?.outputTokens ?? 0);
       const value = rec.totals?.costUsd;
       if (rec.metering === "none" || rec.usage?.usd.available === false || value === undefined || !Number.isFinite(value)) unpricedRuns++;
-      else costUsd += value;
+      else {
+        costUsd += value;
+        if (rec.totals?.costEstimate !== undefined) estimatedRuns++;
+      }
       const end = rec.endedAt ?? rec.updatedAt ?? rec.startedAt;
       durationMs += Math.max(0, end - rec.startedAt);
       const v = runVerdict(rec, now);
@@ -143,6 +149,7 @@ export function computeCompareGroups(records: RunRecord[], groupBy: string[], no
       avgTotalTokens: totalTokens / runs,
       avgCostUsd: unpricedRuns ? null : costUsd / runs,
       ...(unpricedRuns ? { unpricedRuns } : {}),
+      ...(estimatedRuns ? { estimatedRuns } : {}),
       avgDurationMs: durationMs / runs,
       // A group with no verdicts (all unavailable, interrupted or running):
       // null (rendered n/a), never a fabricated 0%.

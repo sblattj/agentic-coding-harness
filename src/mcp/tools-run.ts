@@ -301,7 +301,7 @@ export function registerRunTools(
   server.registerTool({
     name: "harness_run",
     description:
-      "Run one harness agent (claude|opencode|kiro|codex|gemini|agy|prime|kiro-ide|copilot|cursor) with a prompt and optional model/cwd/budget/turn limits and sandbox policy (permissionMode/allowedTools/disallowedTools/mcpConfig; fields the agent cannot honor are dropped and listed in warnings); resolves with the full RunResult (sessionId, events, tokens, totalCost, durationMs, exitStatus, warnings; below content-capture tier full, events and token extras are stripped, see docs/CAPTURE.md).",
+      "Run one harness agent (claude|opencode|kiro|codex|gemini|agy|prime|kiro-ide|copilot|cursor) with a prompt and optional model/cwd/budget/turn limits and sandbox policy (permissionMode/allowedTools/disallowedTools/mcpConfig; fields the agent cannot honor are dropped and listed in warnings); resolves with the full RunResult (sessionId, events, tokens, totalCost, costEstimate when totalCost is only an estimate, durationMs, exitStatus, warnings; below content-capture tier full, events and token extras are stripped, see docs/CAPTURE.md).",
     inputSchema: {
       type: "object",
       properties: {

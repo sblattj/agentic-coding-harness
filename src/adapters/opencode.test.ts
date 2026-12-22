@@ -161,6 +161,7 @@ describe('opencode adapter', () => {
         cacheWriteTokens: 67624,
         outputTokens: 5,
         reasoningTokens: 0,
+        requestPromptTokens: 67627,
         totalTokens: 67632,
         durationMs: null,
         raw: {

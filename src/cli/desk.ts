@@ -19,6 +19,7 @@ import type { HostSpec } from "../desks/types.ts";
 import type * as ServiceModule from "../desks/service.ts";
 import type * as HostClientModule from "../desks/host-client.ts";
 import type { HostTarget } from "../desks/host-client.ts";
+import { markerFor } from "../core/provenance.ts";
 import { fmtInt, fmtUsd } from "./lib.ts";
 
 /** `ach desk host --spec <file>`: the per-desk host process (src/desks/host.ts). */
@@ -184,15 +185,24 @@ const goalCell = (r: RosterRow): string => {
   return g.plan !== undefined ? `${g.state} ${g.plan.verified}/${g.plan.total}` : g.state;
 };
 
+/** A cost, marked when it is only an estimate; "-" = unknown. */
+const costCell = (usd: number | null, estimate: string | undefined): string =>
+  usd === null ? "-" : `${fmtUsd(usd)}${estimate !== undefined ? markerFor("estimated") : ""}`;
+
+/** One line per reason a cost above it is an estimate; "" when none is. */
+const estimateNotes = (reasons: Array<string | undefined>): string =>
+  [...new Set(reasons.filter((r): r is string => r !== undefined))].map((r) => `${markerFor("estimated")} estimate: ${r}\n`).join("");
+
 export function formatRoster(view: RosterView): string {
   const rows: string[][] = [["NAME", "KIND", "STATE", "AGENT", "MODEL", "PORT", "QUEUE", "GOAL", "COST"]];
   for (const r of view.rows) {
     rows.push([
       r.name, r.kind, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r),
-      (r.kind === "desk" ? r.treeCostUsd : r.costUsd) === null ? "-" : fmtUsd((r.kind === "desk" ? r.treeCostUsd : r.costUsd) as number),
+      r.kind === "desk" ? costCell(r.treeCostUsd, r.treeCostEstimate) : costCell(r.costUsd, r.costEstimate),
     ]);
   }
   let out = view.rows.length === 0 ? `stack ${view.stack}: no desks running\n` : pad(rows);
+  out += estimateNotes(view.rows.map((r) => (r.kind === "desk" ? r.treeCostEstimate : r.costEstimate)));
   if (view.pendingLanes.length > 0) {
     out += "\npending lanes:\n";
     for (const p of view.pendingLanes) out += `  ${p.id}  ${p.request.name}  by ${p.request.launchedBy}  ${clip(p.request.goal, 80)}\n`;
@@ -222,9 +232,9 @@ export function formatLaneStatus(rows: RosterRow[]): string {
   if (rows.length === 0) return "no lanes\n";
   const t: string[][] = [["NAME", "STATE", "AGENT", "MODEL", "PORT", "QUEUE", "GOAL", "COST", "BY"]];
   for (const r of rows) {
-    t.push([r.name, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r), r.costUsd === null ? "-" : fmtUsd(r.costUsd), r.launchedBy ?? "-"]);
+    t.push([r.name, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r), costCell(r.costUsd, r.costEstimate), r.launchedBy ?? "-"]);
   }
-  return pad(t);
+  return pad(t) + estimateNotes(rows.map((r) => r.costEstimate));
 }
 
 function formatMessages(ms: DeskMessage[]): string {
@@ -571,20 +581,22 @@ async function runDesk(sub: string, args: string[], d: DeskDeps): Promise<void> 
       }
       const t: string[][] = [["NAME", "KIND", "INPUT", "OUTPUT", "COST", "LOST"]];
       let lost = 0;
+      const estimates: Array<string | undefined> = [];
       const walk = (r: (typeof rows)[number], depth: number): void => {
         lost += r.tokenRecordFailures ?? 0;
+        estimates.push(r.costEstimate);
         t.push([
           `${"  ".repeat(depth)}${r.name}`,
           r.kind,
           fmtInt(r.inputTokens),
           fmtInt(r.outputTokens),
-          r.costUsd === null ? "-" : fmtUsd(r.costUsd),
+          costCell(r.costUsd, r.costEstimate),
           r.tokenRecordFailures ? fmtInt(r.tokenRecordFailures) : "",
         ]);
         r.lanes.forEach((l) => walk(l, depth + 1));
       };
       rows.forEach((r) => walk(r, 0));
-      d.stdout(rows.length === 0 ? "no costs yet\n" : pad(t));
+      d.stdout(rows.length === 0 ? "no costs yet\n" : pad(t) + estimateNotes(estimates));
       if (lost > 0) d.stdout(`warning: ${lost} token record(s) could not be written; these totals undercount\n`);
       return;
     }

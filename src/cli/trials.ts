@@ -369,6 +369,8 @@ export interface RepeatGroupRollup {
   /** undefined when any member's USD cost is unknowable (usage.usd.available === false). */
   totalCostUsd?: number;
   meanCostUsd?: number;
+  /** Members whose cost is only an estimate; present only when > 0. */
+  estimatedRuns?: number;
   /** Present when at least one member carries a run-time verify verdict. */
   verified?: number;
   passed?: number;
@@ -391,6 +393,7 @@ export function repeatGroupRollup(records: readonly RunRecord[]): RepeatGroupRol
     const first = recs[0]!;
     const costKnown = recs.every((r) => r.usage?.usd.available !== false);
     const total = recs.reduce((s, r) => s + (r.totals?.costUsd ?? 0), 0);
+    const estimatedRuns = recs.filter((r) => r.totals?.costEstimate !== undefined).length;
     const verified = recs.filter((r) => r.verify !== undefined);
     const stats = repeatStats(verified.map((r) => r.verify!.status === "pass"));
     out.push({
@@ -402,6 +405,7 @@ export function repeatGroupRollup(records: readonly RunRecord[]): RepeatGroupRol
       runs: recs.length,
       succeeded: recs.filter((r) => r.exitStatus === "success").length,
       ...(costKnown ? { totalCostUsd: total, meanCostUsd: total / recs.length } : {}),
+      ...(costKnown && estimatedRuns > 0 ? { estimatedRuns } : {}),
       ...(stats !== undefined ? { verified: stats.k, passed: stats.passes, stats } : {}),
       startedAt: Math.min(...recs.map((r) => r.startedAt)),
     });
@@ -419,8 +423,8 @@ export function formatRepeatGroupLine(g: RepeatGroupRollup, fmtUsd: (n: number) 
     `runs=${g.runs}/${g.count}`,
     `succeeded=${g.succeeded}`,
     ...(g.stats !== undefined ? [`pass=${g.passed}/${g.verified}`, formatStatsInline(g.stats)] : []),
-    `cost=${g.totalCostUsd === undefined ? "n/a" : fmtUsd(g.totalCostUsd)}`,
-    `mean=${g.meanCostUsd === undefined ? "n/a" : fmtUsd(g.meanCostUsd)}`,
+    `cost=${g.totalCostUsd === undefined ? "n/a" : fmtUsd(g.totalCostUsd)}${g.estimatedRuns ? "≈" : ""}`,
+    `mean=${g.meanCostUsd === undefined ? "n/a" : fmtUsd(g.meanCostUsd)}${g.estimatedRuns ? "≈" : ""}`,
   ];
   return parts.join(" ");
 }

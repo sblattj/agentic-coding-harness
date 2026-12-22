@@ -109,7 +109,7 @@ import { dashboardSpan, inDashboardSpan, reconcileDashboardWithState, type Dashb
 import { statsFromDb } from "../adapters/opencode.ts";
 import { cacheHitRatio, fmtCacheHit } from "../core/cache-ratio.ts";
 import { cachePanel, cachePanelsBySession, fmtCacheTtl, type CacheSample } from "../core/cache-ttl.ts";
-import { createPricer, pricingMeta, pricingStaleNotice } from "../core/pricing.ts";
+import { createPricer, joinEstimates, priceDetail, pricingMeta, pricingStaleNotice } from "../core/pricing.ts";
 import { OfflineViolation, installOfflineGuard } from "../core/offline.ts";
 import { autoUpdateNotice, checkForUpdate, formatUpdateResult } from "./update-check.ts";
 import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, orderedExtraArgs, resolveDirFlags, wantsHelp } from "./lib.ts";
@@ -1484,6 +1484,7 @@ function runSummaryText(agent: string, result: RunResult, modelFlag: string | un
     model: modelFlag ?? lastModel,
     tokens: sum,
     costUsd: result.totalCost,
+    ...(result.costEstimate !== undefined ? { costEstimate: result.costEstimate } : {}),
     durationMs: result.durationMs,
     exitStatus: result.exitStatus,
     ...(result.usage !== undefined ? { usage: result.usage } : {}),
@@ -1686,7 +1687,7 @@ async function cmdWatch(rest: string[]): Promise<number> {
   // #64: the envelope runId for watch posts: one id per watch process (watch
   // owns no run); each payload names the agent session it summarizes.
   const watchId = `watch-${randomUUID()}`;
-  type WatchTotals = { agent: string; sessionId: string; model: string | null; input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number; vendorCost?: number; vendorMetered?: boolean };
+  type WatchTotals = { agent: string; sessionId: string; model: string | null; input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number; vendorCost?: number; vendorMetered?: boolean; stepCost?: number; costEstimate?: string };
   const seenByFile = new Map<string, Map<string, WatchTotals>>();
   const seenOpencode = new Set<string>();
   const pricer = createPricer();
@@ -1725,6 +1726,7 @@ async function cmdWatch(rest: string[]): Promise<number> {
         cacheRead: number;
         cacheWrite: number;
         cacheWrite1h?: number;
+        requestPromptTokens?: number;
         reasoning: number;
         costUsd?: number;
         extra?: Record<string, unknown>;
@@ -1747,8 +1749,8 @@ async function cmdWatch(rest: string[]): Promise<number> {
         watched.push({ file, agent: src.agent, parse: src.parse, ...(tagRoots && src.root !== undefined ? { root: src.root } : {}) });
       }
     }
-    const deltas = new Map<string, { agent: string; sessionId: string; root?: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; priced: boolean }>();
-    const bump = (r: { agent?: string; sessionId?: string | null; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number }, root?: string) => {
+    const deltas = new Map<string, { agent: string; sessionId: string; root?: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; priced: boolean; costEstimate?: string }>();
+    const bump = (r: { agent?: string; sessionId?: string | null; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number; costEstimate?: string }, root?: string) => {
       const agent = r.agent ?? "unknown";
       const sessionId = r.sessionId ?? "unknown";
       // The same session under two roots stays two lines, one per root (#99).
@@ -1760,6 +1762,7 @@ async function cmdWatch(rest: string[]): Promise<number> {
       d.cacheWrite += r.cacheWriteTokens;
       d.cost += r.costUsd ?? 0;
       if (r.costUsd === undefined) d.priced = false;
+      if (r.costEstimate !== undefined) d.costEstimate = joinEstimates(d.costEstimate, r.costEstimate);
       deltas.set(key, d);
     };
     // Only records scanAll cannot see (opencode SQLite) are persisted to the
@@ -1791,6 +1794,16 @@ async function cmdWatch(rest: string[]): Promise<number> {
         if (rec.extra?.vendorMetered === true) {
           value.vendorMetered = true;
           if (rec.costUsd !== undefined) value.vendorCost = (value.vendorCost ?? 0) + rec.costUsd;
+        } else if (rec.model && pricer.stepLimit?.(rec.model) !== undefined) {
+          // Two price steps: the step belongs to each request, so records are priced before they are merged.
+          const priced = priceDetail(pricer, {
+            model: rec.model, inputTokens: rec.input, outputTokens: rec.output, cacheReadTokens: rec.cacheRead, cacheWriteTokens: rec.cacheWrite,
+            ...(rec.cacheWrite1h !== undefined ? { cacheWrite1hTokens: rec.cacheWrite1h } : {}),
+            ...(rec.requestPromptTokens !== undefined ? { requestPromptTokens: rec.requestPromptTokens } : {}),
+            ...(rec.costUsd !== undefined ? { costUsd: rec.costUsd } : {}),
+          });
+          value.stepCost = (value.stepCost ?? 0) + priced.costUsd;
+          if (priced.estimate !== undefined) value.costEstimate = joinEstimates(value.costEstimate, priced.estimate);
         }
         map.set(key, value);
       };
@@ -1811,9 +1824,10 @@ async function cmdWatch(rest: string[]): Promise<number> {
         const cacheWrite1hTokens = Math.max(0, value.cacheWrite1h - (before?.cacheWrite1h ?? 0));
         const vendorCost = value.vendorMetered ? Math.max(0, (value.vendorCost ?? 0) - (before?.vendorCost ?? 0)) : undefined;
         if (inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens === 0 && !vendorCost) continue;
-        const priced = value.vendorMetered ? (value.vendorCost !== undefined ? vendorCost! : NaN) : value.model ? pricer.price({ model: value.model, sessionId: value.sessionId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens }) : NaN;
+        const priced = value.vendorMetered ? (value.vendorCost !== undefined ? vendorCost! : NaN) : value.stepCost !== undefined ? Math.max(0, value.stepCost - (before?.stepCost ?? 0)) : value.model ? pricer.price({ model: value.model, sessionId: value.sessionId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens }) : NaN;
         bump({ agent: value.agent, sessionId: value.sessionId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-          ...(Number.isFinite(priced) ? { costUsd: priced } : {}) }, w.root);
+          ...(Number.isFinite(priced) ? { costUsd: priced } : {}),
+          ...(value.costEstimate !== undefined ? { costEstimate: value.costEstimate } : {}) }, w.root);
       }
       seenByFile.set(w.file, totals);
       offsets.files[w.file] = fingerprint;
@@ -1853,9 +1867,10 @@ async function cmdWatch(rest: string[]): Promise<number> {
         ...(d.root !== undefined ? { root: rewritePath(d.root, rewrites) } : {}),
         delta: { inputTokens: d.input, outputTokens: d.output, cacheReadTokens: d.cacheRead, cacheWriteTokens: d.cacheWrite },
         costUsd: d.priced ? d.cost : null,
+        ...(d.priced && d.costEstimate !== undefined ? { costEstimate: d.costEstimate } : {}),
       });
       process.stdout.write(
-        `${d.agent.padEnd(8)} ${d.sessionId.slice(0, 12).padEnd(12)} +${fmtInt(d.input)} input +${fmtInt(d.output)} output +${fmtInt(d.cacheRead)} cacheR +${fmtInt(d.cacheWrite)} cacheW ${d.priced ? fmtUsd(d.cost) : "n/a"} source: transcript${d.root !== undefined ? ` dir: ${rewritePath(d.root, rewrites)}` : ""}\n`,
+        `${d.agent.padEnd(8)} ${d.sessionId.slice(0, 12).padEnd(12)} +${fmtInt(d.input)} input +${fmtInt(d.output)} output +${fmtInt(d.cacheRead)} cacheR +${fmtInt(d.cacheWrite)} cacheW ${d.priced ? `${fmtUsd(d.cost)}${d.costEstimate !== undefined ? markerFor("estimated") : ""}` : "n/a"} source: transcript${d.root !== undefined ? ` dir: ${rewritePath(d.root, rewrites)}` : ""}${d.priced && d.costEstimate !== undefined ? ` (estimate: ${d.costEstimate})` : ""}\n`,
       );
     }
     firstTick = false;
@@ -2025,14 +2040,16 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
   const clippedDeskMsgs = new Set<string>();
   const deskDelta = new WeakMap<object, { key: string; label: string; reported?: number; computed?: number }>();
   const costFor = (
-    r: Pick<StatRecord, "agent" | "sessionId" | "model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens" | "extra">,
+    r: Pick<StatRecord, "agent" | "sessionId" | "model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens" | "requestPromptTokens" | "extra">,
     reported: number | undefined,
   ) => {
     const needComputed = costMode === "calculate" || (costMode === "auto" && reported === undefined);
     let computed: number | undefined;
+    let estimate: string | undefined;
     const priceable = r.model && r.model !== "unknown" && r.extra?.tokensAvailable !== false;
     if (priceable && (needComputed || reported !== undefined)) {
-      const c = (needComputed ? pricer : probe).price(
+      const d = priceDetail(
+        needComputed ? pricer : probe,
         {
           model: r.model,
           inputTokens: r.inputTokens,
@@ -2040,20 +2057,28 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
           cacheReadTokens: r.cacheReadTokens,
           cacheWriteTokens: r.cacheWriteTokens,
           ...(r.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: r.cacheWrite1hTokens } : {}),
+          ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}),
           ...(r.extra !== undefined ? { extra: r.extra } : {}),
         },
         { computedOnly: true },
       );
-      if (!Number.isNaN(c)) computed = c;
+      if (!Number.isNaN(d.costUsd)) {
+        computed = d.costUsd;
+        estimate = d.estimate;
+      }
     }
     const label = `${r.agent} session=${r.sessionId ?? "unknown"} model=${r.model ?? "unknown"}`;
+    const chosen = selectCost(costMode, reported, computed);
+    const picked = { ...chosen, ...(chosen.costSource === "computed" && estimate !== undefined ? { costEstimate: estimate } : {}) };
+    // An estimate is no evidence that the reported cost is wrong.
+    const comparable = estimate === undefined ? computed : undefined;
     const ex = r.extra;
     if (ex && ex.source === "desk-host" && typeof ex.messageId === "string" && ex.messageId !== "") {
-      deskDelta.set(ex, { key: `${r.agent}\0${r.sessionId ?? ""}\0${String(ex.runId ?? "")}\0${ex.messageId}`, label, reported, computed });
-      return selectCost(costMode, reported, computed);
+      deskDelta.set(ex, { key: `${r.agent}\0${r.sessionId ?? ""}\0${String(ex.runId ?? "")}\0${ex.messageId}`, label, reported, computed: comparable });
+      return picked;
     }
-    const d = costDisagreement(reported, computed);
-    return { ...selectCost(costMode, reported, computed), ...(d ? { costDisagreement: formatDisagreement(`${r.agent} session=${r.sessionId ?? "unknown"} model=${r.model ?? "unknown"}`, d) } : {}) };
+    const d = costDisagreement(reported, comparable);
+    return { ...picked, ...(d ? { costDisagreement: formatDisagreement(label, d) } : {}) };
   };
 
   const dimsBy = parseByDims(byDims);
@@ -2147,6 +2172,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     cacheReadTokens: r.cacheReadTokens,
     cacheWriteTokens: r.cacheWriteTokens,
     ...(r.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: r.cacheWrite1hTokens } : {}),
+    ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}),
     reasoningTokens: r.reasoningTokens ?? 0,
     ...costFor(r, r.reportedCostUsd),
     ...(r.extra?.tokensAvailable === false ? { tokensAvailable: false } : {}),
@@ -2214,6 +2240,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
         cacheReadTokens: rec.cacheRead,
         cacheWriteTokens: rec.cacheWrite,
         ...(rec.cacheWrite1h !== undefined ? { cacheWrite1hTokens: rec.cacheWrite1h } : {}),
+        ...(rec.requestPromptTokens !== undefined ? { requestPromptTokens: rec.requestPromptTokens } : {}),
         reasoningTokens: rec.reasoning,
         ...(rec.extra !== undefined ? { extra: rec.extra } : {}),
       };
@@ -2290,6 +2317,8 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     }
   }
   const agg = aggregate(records, { timeZone, by });
+  // Why some costs are only estimates (a two-step price and an unknown step).
+  const costEstimates = [...new Set(records.flatMap((r) => (r.costEstimate !== undefined ? [r.costEstimate] : [])))].sort();
   // #142: codex parent/child reconciliation over the windowed codex rows —
   // which totals include child sessions, and which trees miss some.
   const codexRows = records.filter((r) => r.agent === "codex");
@@ -2356,6 +2385,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     ...(plan !== undefined ? { plan } : {}),
     ...(statsBudgetUsd !== undefined ? { budgetUsd: statsBudgetUsd } : {}),
     spentUsd: agg.totals.costUsd,
+    spentEstimated: agg.totals.estimatedRecords !== undefined,
   });
   // metering=none runs (#37) carry no token records: counted as runs, apart.
   const unmetered = unmeteredRuns(src.primaryStateDir, { agent, sinceTs, records: runRecords });
@@ -2430,6 +2460,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
       JSON.stringify(
         {
           total: { ...view(agg.totals), costDisagreements: disagreements.length, provenance: prov.total },
+          ...(costEstimates.length > 0 ? { costEstimates } : {}),
           byAgent: mapView(agg.byAgent, prov.byAgent),
           ...(hasTranscripts ? { sources } : {}),
           ...(showOrigins ? { origin: wantOrigin, origins } : {}),
@@ -2481,6 +2512,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
             fmt: sparkMetric === "cost" ? fmtUsd : fmtInt,
           })}`;
     process.stdout.write(line("totals", view(agg.totals), prov.total) + ` costMode=${costMode}` + sparkText + "\n");
+    for (const reason of costEstimates) process.stdout.write(`${"estimate".padEnd(9)} ${reason}\n`);
     if (cache.ttl !== null) {
       process.stdout.write(`${"cache".padEnd(9)} read=${fmtInt(cache.cacheRead)} creation=${fmtInt(cache.cacheCreation)} input=${fmtInt(cache.input)} ttl=${fmtCacheTtl(cache.ttl)} sessions=${fmtInt(cache.bySession.length)}\n`);
     }

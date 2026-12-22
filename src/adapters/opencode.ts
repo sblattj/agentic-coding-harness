@@ -141,6 +141,8 @@ function mapTokens(tokens: OpencodeTokens, cost: number | null | undefined): Can
     cacheWriteTokens: tokens.cache?.write ?? 0,
     outputTokens: tokens.output ?? 0,
     reasoningTokens: tokens.reasoning ?? null,
+    // A step is one model call.
+    requestPromptTokens: (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.cache?.write ?? 0),
     // opencode 2.x omits `total`; derive it from the parts so usage stays comparable.
     totalTokens:
       tokens.total ??

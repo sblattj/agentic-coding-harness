@@ -30,7 +30,7 @@ import path from "node:path";
 import { createDriver } from "./driver.ts";
 import { JudgeResultSchema, type JudgeAttempt, type JudgeResult, type RunOutcomeScore } from "./judge-result.ts";
 import { maskForExport, NO_MASK, type Finding, type MaskPolicy } from "./masking.ts";
-import type { Pricer } from "./pricing.ts";
+import { joinEstimates, type Pricer } from "./pricing.ts";
 import { patchRunRecord, resolveRawTranscript, type RunRecord } from "./registry.ts";
 import type { CapturePolicy, CaptureMode } from "./capture.ts";
 import type { AgentAdapter, AgentEvent, CanonicalTokenRecord, RunResult } from "./types.ts";
@@ -396,6 +396,7 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
   const attempts: JudgeAttempt[] = [];
   let tokens = 0;
   let costUsd = 0;
+  let costEstimate: string | undefined;
   let lastModel: string | undefined;
   const finish = (r: { status: "scored"; score: number; criteria: Record<string, number>; summary?: string; judgeRunId: string } | { status: "error"; error: string }, truncated?: boolean): JudgeResult => {
     const judgeRunId = r.status === "scored" ? r.judgeRunId : attempts.at(-1)?.runId;
@@ -407,6 +408,7 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
       attempts,
       tokens,
       costUsd: round(costUsd),
+      ...(costEstimate !== undefined ? { costEstimate } : {}),
       ...(truncated === true ? { transcriptTruncated: true } : {}),
       at: now(),
     } as JudgeResult;
@@ -488,9 +490,10 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
     const used = result.tokens.reduce((s, t) => s + tokenSum(t), 0);
     tokens += used;
     costUsd += Number.isFinite(result.totalCost) ? result.totalCost : 0;
+    if (result.costEstimate !== undefined) costEstimate = joinEstimates(costEstimate, result.costEstimate);
     for (const t of result.tokens) if (t.model) lastModel = t.model;
     const record = (error?: string): void => {
-      attempts.push({ runId: result!.runId, exitStatus: result!.exitStatus, tokens: used, costUsd: round(Number.isFinite(result!.totalCost) ? result!.totalCost : 0), ...(error !== undefined ? { error } : {}) });
+      attempts.push({ runId: result!.runId, exitStatus: result!.exitStatus, tokens: used, costUsd: round(Number.isFinite(result!.totalCost) ? result!.totalCost : 0), ...(result!.costEstimate !== undefined ? { costEstimate: result!.costEstimate } : {}), ...(error !== undefined ? { error } : {}) });
     };
     if (capHit || tokens > maxTokens) {
       const why = `judge token cap ${maxTokens} exceeded (${tokens} tokens used)`;

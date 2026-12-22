@@ -147,6 +147,7 @@ export function primeUsageEvent(
       cacheWriteTokens: u.cacheWrite,
       outputTokens: u.output,
       reasoningTokens: null,
+      requestPromptTokens: u.input + u.cacheRead + u.cacheWrite,
       totalTokens: u.totalTokens ?? null,
       durationMs: null,
       raw: u,

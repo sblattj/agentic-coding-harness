@@ -16,6 +16,31 @@ export interface ModelPrice {
    * every write is billed at cache_creation.
    */
   cache_creation_1h?: number;
+  /** Second price step: used for every token of a request whose whole prompt is over the limit. */
+  above?: PriceStep;
+}
+
+/**
+ * The prices of a request whose prompt (input + cache reads + cache writes) is
+ * longer than `prompt_tokens`. Exactly at the limit is still the lower step.
+ */
+export interface PriceStep extends Omit<ModelPrice, 'above'> {
+  prompt_tokens: number;
+}
+
+/** What {@link Pricer.detail} knows about one record's cost. */
+export interface PriceDetail {
+  /** Same number as {@link Pricer.price}; NaN = unpriced. */
+  costUsd: number;
+  /** Some of the cost was stated by the agent CLI. */
+  reported: boolean;
+  /** Some of the cost is token x price math. */
+  computed: boolean;
+  /**
+   * Set when the cost is an estimate, with the reason: the record is a total
+   * over a two-step model's limit, so which requests paid the higher step is unknown.
+   */
+  estimate?: string;
 }
 
 /** One model's share of a priced record or run (issue #67). costUsd null = unpriced. */
@@ -24,12 +49,14 @@ export interface ModelCost {
   costUsd: number | null;
   /** input + output + cacheRead + cacheWrite tokens attributed to this model. */
   tokens: number;
+  /** True when costUsd is an estimate (see {@link PriceDetail.estimate}). */
+  estimated?: true;
 }
 
 /** Accumulated per-model costs ordered by cost desc; unpriced (null) models last, ties by name. */
-export function sortModelCosts(m: Map<string, { costUsd: number | null; tokens: number }>): ModelCost[] {
+export function sortModelCosts(m: Map<string, { costUsd: number | null; tokens: number; estimated?: true }>): ModelCost[] {
   return [...m.entries()]
-    .map(([model, v]) => ({ model, costUsd: v.costUsd, tokens: v.tokens }))
+    .map(([model, v]) => ({ model, costUsd: v.costUsd, tokens: v.tokens, ...(v.estimated ? { estimated: true as const } : {}) }))
     .sort((a, b) => {
       if ((a.costUsd === null) !== (b.costUsd === null)) return a.costUsd === null ? 1 : -1;
       return (b.costUsd ?? 0) - (a.costUsd ?? 0) || a.model.localeCompare(b.model);
@@ -55,6 +82,14 @@ export interface Pricer {
    * optional, so a custom Pricer that ignores it still type-checks.
    */
   price(record: CanonicalTokenRecord, opts?: PriceOptions): number;
+  /**
+   * {@link price} plus where the number came from and whether it is only an
+   * estimate. Optional, so a custom Pricer still type-checks; read it through
+   * {@link priceDetail}, which falls back to price().
+   */
+  detail?(record: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail;
+  /** Prompt-token limit of a model's lower price step; undefined for a one-price or unknown model. */
+  stepLimit?(model: string): number | undefined;
   /**
    * Per-model cost split of one record (issue #67): one entry per
    * extra.raw.models slice, or a single entry for the record's own model.
@@ -91,6 +126,13 @@ const FALLBACK_PRICES: Record<string, ModelPrice> = {
   // https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21).
   'claude-sonnet-5-6': { input: 2, output: 10, cache_read: 0.1, cache_creation: 2.5, cache_creation_1h: 4 },
   'claude-haiku-4-5': { input: 1, output: 5, cache_read: 0.1, cache_creation: 1.25, cache_creation_1h: 2 },
+  // claude-haiku-5-5: two steps. A request whose prompt is over 100,000 tokens
+  // pays the `above` prices for all of its tokens,
+  // https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21).
+  'claude-haiku-5-5': {
+    input: 0.1, output: 0.5, cache_read: 0.01, cache_creation: 0.125, cache_creation_1h: 0.2,
+    above: { prompt_tokens: 100_000, input: 0.5, output: 2.5, cache_read: 0.05, cache_creation: 0.625, cache_creation_1h: 1 },
+  },
   'claude-opus-4': { input: 15, output: 75, cache_read: 1.5, cache_creation: 18.75, cache_creation_1h: 30 },
   'claude-opus-4-8': { input: 5, output: 25, cache_read: 0.5, cache_creation: 6.25, cache_creation_1h: 10 },
   'claude-opus-5': { input: 5, output: 25, cache_read: 0.5, cache_creation: 6.25, cache_creation_1h: 10 },
@@ -136,6 +178,9 @@ const ExternalPrice = z
     cache_read_input_token_cost: z.number().nonnegative().optional(),
     cache_creation_input_token_cost: z.number().nonnegative().optional(),
     cache_creation_input_token_cost_above_1hr: z.number().nonnegative().optional(),
+    // Turns on the second price step, read from the per-token
+    // `*_above_<N>k_tokens` fields. Without it those fields are ignored.
+    price_step_prompt_tokens: z.number().int().positive().multipleOf(1000).optional(),
   })
   .passthrough();
 
@@ -186,10 +231,36 @@ function parsePriceMap(raw: unknown): Record<string, ModelPrice> {
     };
     const oneHour = entry.cache_creation_1h ?? per1m(entry.cache_creation_input_token_cost_above_1hr);
     if (oneHour !== undefined) price.cache_creation_1h = oneHour;
+    if (entry.price_step_prompt_tokens !== undefined) price.above = parsePriceStep(key, entry, entry.price_step_prompt_tokens);
     map[key.toLowerCase()] = price;
     map[resolveAlias(key)] = price;
   }
   return map;
+}
+
+/** The second step of a two-step entry. A missing price is an error, never a silent 0 or lower-step price. */
+function parsePriceStep(model: string, entry: Record<string, unknown>, limit: number): PriceStep {
+  const suffix = `_above_${limit / 1000}k_tokens`;
+  // Rounded to 1e-6 USD per 1M so 5e-7 per token reads as 0.5, not 0.49999999999999994.
+  const read = (name: string): number | undefined => {
+    const v = entry[`${name}${suffix}`];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 1e12) / 1e6 : undefined;
+  };
+  const need = (name: string): number => {
+    const v = read(name);
+    if (v === undefined) throw new Error(`"${model}" sets price_step_prompt_tokens but has no valid ${name}${suffix}`);
+    return v;
+  };
+  const oneHour = read('cache_creation_input_token_cost_above_1hr');
+  if (oneHour === undefined && entry.cache_creation_input_token_cost_above_1hr !== undefined) need('cache_creation_input_token_cost_above_1hr');
+  return {
+    prompt_tokens: limit,
+    input: need('input_cost_per_token'),
+    output: need('output_cost_per_token'),
+    cache_read: need('cache_read_input_token_cost'),
+    cache_creation: need('cache_creation_input_token_cost'),
+    ...(oneHour !== undefined ? { cache_creation_1h: oneHour } : {}),
+  };
 }
 
 /** Top-level non-model keys in pricing-data.json (and any stamped cost map). */
@@ -316,9 +387,53 @@ interface ModelUsageSlice {
  * bills more tokens than were written. A model with no 1h rate bills every
  * write at the 5m rate.
  */
-function cacheWriteCost(total: number, oneHour: number | undefined, p: ModelPrice): number {
+function cacheWriteCost(total: number, oneHour: number | undefined, p: Omit<ModelPrice, 'above'>): number {
   const oneH = Math.min(Math.max(0, oneHour ?? 0), Math.max(0, total));
   return (total - oneH) * p.cache_creation + oneH * (p.cache_creation_1h ?? p.cache_creation);
+}
+
+interface PricedTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite1h: number | undefined;
+}
+
+/**
+ * USD cost of one model's tokens. Cache-aware, per 1M: each token class is
+ * billed exactly once at its own rate; `input` is uncached-only by canonical
+ * convention, so fresh input is never double-billed against cache reads/writes.
+ *
+ * A two-step model picks its step per request, by the whole prompt. A prompt
+ * at or under the limit is the lower step even for a total (no request in it
+ * can be longer). Over the limit, only a record that names its request's prompt
+ * length is certainly the upper step; a total is priced at the lower step and flagged.
+ */
+function tokenCost(t: PricedTokens, p: ModelPrice, requestPrompt: number | undefined): { costUsd: number; stepUnknown: boolean } {
+  const over = p.above !== undefined && (requestPrompt ?? t.input + t.cacheRead + t.cacheWrite) > p.above.prompt_tokens;
+  const rate = over && requestPrompt !== undefined ? p.above! : p;
+  return {
+    costUsd:
+      (t.input * rate.input + t.cacheRead * rate.cache_read + cacheWriteCost(t.cacheWrite, t.cacheWrite1h, rate) + t.output * rate.output) /
+      1_000_000,
+    stepUnknown: over && requestPrompt === undefined,
+  };
+}
+
+/** Why a two-step model's cost is an estimate. */
+function stepEstimateReason(model: string, limit: number): string {
+  return `${model} costs more for prompts over ${limit.toLocaleString('en-US')} tokens, and this usage is a total of several requests, so the cost uses the lower price and may be too low`;
+}
+
+/** Two estimate reasons as one text, each reason once. */
+export function joinEstimates(a: string | undefined, b: string): string {
+  return [...new Set([...(a ?? '').split('; '), ...b.split('; ')])].filter((s) => s !== '').join('; ');
+}
+
+/** A pricer's cost with its sources and estimate reason; a custom Pricer without `detail` is read through price(). */
+export function priceDetail(pricer: Pricer, rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail {
+  return pricer.detail?.(rec, opts) ?? { costUsd: pricer.price(rec, opts), ...pricedSources(rec) };
 }
 
 /**
@@ -458,13 +573,53 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
     return undefined;
   };
 
-  const pricer: Pricer = {
-    price(rec: CanonicalTokenRecord, opts?: PriceOptions): number {
+  const UNPRICED: PriceDetail = { costUsd: NaN, reported: false, computed: false };
+
+  /** Slice costs of a multi-model record; the one place slices are priced. */
+  const priceSlices = (rec: CanonicalTokenRecord, slices: ModelUsageSlice[], computedOnly: boolean) => {
+    // TTL split for slices (issue #105): claude's result.modelUsage carries
+    // no per-model split, only result.usage does (aggregate). A slice with
+    // its own cacheWrite1h uses it; otherwise the record-level 1h share
+    // (cacheWrite1hTokens / sum of slice writes, clamped to [0,1]) is
+    // applied to each slice's writes proportionally. `auto` cost mode
+    // prefers a slice's CLI-reported costUsd, so the apportionment only
+    // matters for computed (`calculate` / audit) costs.
+    const sliceWrites = slices.reduce((a, s) => a + s.cacheWrite, 0);
+    const share =
+      typeof rec.cacheWrite1hTokens === 'number' && sliceWrites > 0
+        ? Math.min(1, Math.max(0, rec.cacheWrite1hTokens / sliceWrites))
+        : 0;
+    return function* (): Generator<{ slice: ModelUsageSlice; detail: PriceDetail }> {
+      for (const s of slices) {
+        if (s.costUsd !== undefined && !computedOnly) {
+          yield { slice: s, detail: { costUsd: s.costUsd, reported: true, computed: false } };
+          continue;
+        }
+        const p = lookup(s.model);
+        if (!p) {
+          noteUnknown(s.model, ' in per-model breakdown', rec.sessionId);
+          yield { slice: s, detail: UNPRICED };
+          continue;
+        }
+        // A slice is always a run total, never one request.
+        const c = tokenCost({ ...s, cacheWrite1h: s.cacheWrite1h ?? s.cacheWrite * share }, p, undefined);
+        yield {
+          slice: s,
+          detail: {
+            costUsd: c.costUsd, reported: false, computed: true,
+            ...(c.stepUnknown ? { estimate: stepEstimateReason(s.model, p.above!.prompt_tokens) } : {}),
+          },
+        };
+      }
+    };
+  };
+
+  function detail(rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail {
     const computedOnly = opts?.computedOnly === true;
     // Vendor-metered record (copilot AIU): the stated cost or nothing. A
     // computed-only call (pure token math) has no valid answer for it.
     if (isVendorMetered(rec)) {
-      return !computedOnly && typeof rec.costUsd === 'number' && Number.isFinite(rec.costUsd) ? rec.costUsd : NaN;
+      return { costUsd: !computedOnly && typeof rec.costUsd === 'number' && Number.isFinite(rec.costUsd) ? rec.costUsd : NaN, reported: true, computed: false };
     }
     // Multi-model record (claude runs route sub-agent/probe turns through a
     // second model): the aggregate token counts mix models, so pricing them
@@ -476,37 +631,17 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
     // silent partial sum.
     const slices = modelSlices(rec);
     if (slices) {
-      // TTL split for slices (issue #105): claude's result.modelUsage carries
-      // no per-model split, only result.usage does (aggregate). A slice with
-      // its own cacheWrite1h uses it; otherwise the record-level 1h share
-      // (cacheWrite1hTokens / sum of slice writes, clamped to [0,1]) is
-      // applied to each slice's writes proportionally. `auto` cost mode
-      // prefers a slice's CLI-reported costUsd, so the apportionment only
-      // matters for computed (`calculate` / audit) costs.
-      const sliceWrites = slices.reduce((a, s) => a + s.cacheWrite, 0);
-      const share =
-        typeof rec.cacheWrite1hTokens === 'number' && sliceWrites > 0
-          ? Math.min(1, Math.max(0, rec.cacheWrite1hTokens / sliceWrites))
-          : 0;
-      let total = 0;
-      for (const s of slices) {
-        if (s.costUsd !== undefined && !computedOnly) {
-          total += s.costUsd;
-          continue;
-        }
-        const p = lookup(s.model);
-        if (!p) {
-          noteUnknown(s.model, ' in per-model breakdown', rec.sessionId);
-          return NaN;
-        }
-        total +=
-          (s.input * p.input +
-            s.cacheRead * p.cache_read +
-            cacheWriteCost(s.cacheWrite, s.cacheWrite1h ?? s.cacheWrite * share, p) +
-            s.output * p.output) /
-          1_000_000;
+      const out: PriceDetail = { costUsd: 0, reported: false, computed: false };
+      const reasons: string[] = [];
+      for (const { detail: d } of priceSlices(rec, slices, computedOnly)()) {
+        if (Number.isNaN(d.costUsd)) return UNPRICED;
+        out.costUsd += d.costUsd;
+        out.reported ||= d.reported;
+        out.computed ||= d.computed;
+        if (d.estimate !== undefined) reasons.push(d.estimate);
       }
-      return total;
+      if (reasons.length > 0) out.estimate = [...new Set(reasons)].join('; ');
+      return out;
     }
     const model = rec.model;
     // Credit-metered records (kiro MITM tap carriers): extra.credits is the
@@ -521,30 +656,43 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       typeof credits === 'number' &&
       Number.isFinite(credits)
     ) {
-      return 0;
+      return { costUsd: 0, reported: false, computed: true };
     }
     if (!model) {
       warnings.push('pricing: record has no model field; cost not computed');
-      return NaN;
+      return UNPRICED;
     }
     const p = lookup(model);
     if (!p) {
       noteUnknown(model, '', rec.sessionId);
-      return NaN;
+      return UNPRICED;
     }
-    // Cache-aware, per 1M: each token class billed exactly once at its own
-    // rate. inputTokens is uncached-only by canonical convention, so fresh
-    // input is never double-billed against cache reads/writes. Cache writes
-    // bill per TTL bucket when the record carries the 1h split (issue #105);
-    // with no split every write is billed at the 5m rate.
-    return (
-      ((rec.inputTokens ?? 0) * p.input +
-        (rec.cacheReadTokens ?? 0) * p.cache_read +
-        cacheWriteCost(rec.cacheWriteTokens ?? 0, rec.cacheWrite1hTokens, p) +
-        (rec.outputTokens ?? 0) * p.output) /
-      1_000_000
+    // With no TTL split every cache write is billed at the 5m rate (issue #105).
+    const c = tokenCost(
+      {
+        input: rec.inputTokens ?? 0,
+        output: rec.outputTokens ?? 0,
+        cacheRead: rec.cacheReadTokens ?? 0,
+        cacheWrite: rec.cacheWriteTokens ?? 0,
+        cacheWrite1h: rec.cacheWrite1hTokens,
+      },
+      p,
+      rec.requestPromptTokens,
     );
-  },
+    if (!c.stepUnknown) return { costUsd: c.costUsd, reported: false, computed: true };
+    // The step cannot be known from a total. The CLI's own figure, when it
+    // stated one, was added up per request: better than any guess. 0 is what
+    // subscription logins state, not a price.
+    if (!computedOnly && typeof rec.costUsd === 'number' && Number.isFinite(rec.costUsd) && rec.costUsd > 0) {
+      return { costUsd: rec.costUsd, reported: true, computed: false };
+    }
+    return { costUsd: c.costUsd, reported: false, computed: true, estimate: stepEstimateReason(model, p.above!.prompt_tokens) };
+  }
+
+  const pricer: Pricer = {
+    price: (rec: CanonicalTokenRecord, opts?: PriceOptions): number => detail(rec, opts).costUsd,
+    detail: (rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail => detail(rec, opts),
+    stepLimit: (model: string): number | undefined => lookup(model)?.above?.prompt_tokens,
     meta(mo?: { now?: number; env?: Record<string, string | undefined> }): PricingMeta {
       return buildMeta(bundled, overrideKeys !== null ? 'cost-map' : bundled.ok ? 'bundled' : 'embedded-fallback', mo);
     },
@@ -560,37 +708,22 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       if (isVendorMetered(rec)) return [];
       const slices = modelSlices(rec);
       if (slices) {
-        // Price each slice through the same single-model path price() uses
-        // for a slice-less record, so the split sums to price().
-        const sliceWrites = slices.reduce((a, s) => a + s.cacheWrite, 0);
-        const share =
-          typeof rec.cacheWrite1hTokens === 'number' && sliceWrites > 0
-            ? Math.min(1, Math.max(0, rec.cacheWrite1hTokens / sliceWrites))
-            : 0;
-        return slices.map((s) => {
-          const tokens = s.input + s.output + s.cacheRead + s.cacheWrite;
-          if (s.costUsd !== undefined && opts?.computedOnly !== true) return { model: s.model, costUsd: s.costUsd, tokens };
-          const p = lookup(s.model);
-          if (!p) {
-            noteUnknown(s.model, ' in per-model breakdown', rec.sessionId);
-            return { model: s.model, costUsd: null, tokens };
-          }
-          const cost =
-            (s.input * p.input +
-              s.cacheRead * p.cache_read +
-              cacheWriteCost(s.cacheWrite, s.cacheWrite1h ?? s.cacheWrite * share, p) +
-              s.output * p.output) /
-            1_000_000;
-          return { model: s.model, costUsd: cost, tokens };
-        });
+        // The same slice costs price() sums, so the split adds up to it.
+        return [...priceSlices(rec, slices, opts?.computedOnly === true)()].map(({ slice: s, detail: d }) => ({
+          model: s.model,
+          costUsd: Number.isNaN(d.costUsd) ? null : d.costUsd,
+          tokens: s.input + s.output + s.cacheRead + s.cacheWrite,
+          ...(d.estimate !== undefined ? { estimated: true as const } : {}),
+        }));
       }
       if (!rec.model || rec.model === 'unknown') return [];
-      const cost = pricer.price(rec, opts);
+      const d = detail(rec, opts);
       return [
         {
           model: rec.model,
-          costUsd: Number.isNaN(cost) ? null : cost,
+          costUsd: Number.isNaN(d.costUsd) ? null : d.costUsd,
           tokens: (rec.inputTokens ?? 0) + (rec.outputTokens ?? 0) + (rec.cacheReadTokens ?? 0) + (rec.cacheWriteTokens ?? 0),
+          ...(d.estimate !== undefined ? { estimated: true as const } : {}),
         },
       ];
     },

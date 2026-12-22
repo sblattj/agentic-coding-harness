@@ -102,6 +102,7 @@ export async function parsePrimeSession(
         cacheRead,
         cacheWrite,
         reasoning: 0,
+        requestPromptTokens: input + cacheRead + cacheWrite,
         ...(cwd !== undefined ? { cwd } : {}),
       });
     });

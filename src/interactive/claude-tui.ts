@@ -18,6 +18,7 @@ import { liveSocketPath, removeLiveInfo, writeLiveInfo, type LiveRunInfo } from 
 import { StepController } from "./steps.ts";
 import { TranscriptTail, claudeProjectsRoot } from "./transcript-tail.ts";
 import { EventQueue } from "../core/event-retention.ts";
+import { createPricer, type Pricer } from "../core/pricing.ts";
 import { CHORD_HELP, bridgeTerminal, type TerminalBridge } from "./terminal-bridge.ts";
 
 export { EventQueue };
@@ -154,8 +155,10 @@ export class ClaudeInteractiveAdapter implements AgentAdapter {
 
     const steps = o.then !== undefined && o.then.length > 0 ? new StepController({ prompts: o.then, pauseBetween: o.pauseBetween === true, write: (d) => void live.write(d), log }) : null;
     let meterErrorWarned = false;
+    let pricer: Pricer | undefined;
     const tail = new TranscriptTail({
       sessionId,
+      perRequest: (model) => (pricer ??= createPricer()).stepLimit?.(model) !== undefined,
       root: o.projectsRoot ?? claudeProjectsRoot(cleanEnv),
       ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
       onEvent: push,

@@ -106,6 +106,8 @@ export interface RunNotice {
   prompt?: string;
   exitStatus: ExitStatus;
   costUsd?: number;
+  /** True when costUsd is only an estimate (marked in the message). */
+  costEstimated?: boolean;
 }
 
 const TITLES: Record<NotifyEvent, string> = {
@@ -123,7 +125,7 @@ export function formatRunNotice(event: NotifyEvent, n: RunNotice): { title: stri
     `agent: ${clean(n.agent)}`,
     `run ${clean(n.runId).slice(0, 8)}`,
     `status: ${n.exitStatus}`,
-    typeof n.costUsd === "number" && Number.isFinite(n.costUsd) ? `cost: $${n.costUsd.toFixed(4)}` : undefined,
+    typeof n.costUsd === "number" && Number.isFinite(n.costUsd) ? `cost: $${n.costUsd.toFixed(4)}${n.costEstimated ? "≈ (estimate)" : ""}` : undefined,
   ].filter((p): p is string => p !== undefined);
   return { title: TITLES[event], body: parts.join(" | ") };
 }

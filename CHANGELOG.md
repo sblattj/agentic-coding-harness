@@ -4,6 +4,16 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Added
+
+- `claude-haiku-5-5` is priced at Anthropic's list rates, with its 1M context window. It has two price steps. Prompts up to 100,000 tokens: input 0.10, output 0.50, cache read 0.01, 5m cache write 0.125, 1h cache write 0.20 USD per MTok. Longer prompts: 0.50, 2.50, 0.05, 0.625 and 1 for every token of that request.
+- The price table can hold a second price step per model (`price_step_prompt_tokens` with the `*_above_<N>k_tokens` fields, in the bundled data or a local cost map). The step is chosen per request, by input plus cache reads plus cache writes.
+- When a run reports only totals and they are over a model's limit, the step is unknown. ach then uses the cost the CLI stated, or else marks its own cost as an estimate (`≈`) and says why on every surface that shows it: the run warning, dash, stats, status, desks, web, report, notifications, webhooks and exports. JSON gains `costEstimate` (the reason), `estimatedRecords` and `estimatedRuns`, present only when a cost is an estimate.
+
+### Changed
+
+- `stats.csv` has a new last column, `estimatedRecords`.
+
 ## [0.51.0] - 2026-12-21
 
 ### Added

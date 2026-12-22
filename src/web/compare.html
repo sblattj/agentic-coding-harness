@@ -359,6 +359,10 @@ td.num.succ { color: var(--cyan); }
         var nd = document.createElement("td");
         nd.className = "num" + (cells[m][1] ? " " + cells[m][1] : "");
         nd.textContent = cells[m][2](row[cells[m][0]]);
+        if (cells[m][0] === "avgCostUsd" && row.avgCostUsd != null && row.estimatedRuns) {
+          nd.textContent += "\u2248";
+          nd.title = row.estimatedRuns + " run(s) with an estimated cost";
+        }
         if (cells[m][0] === "avgCostUsd" && row.unpricedRuns) nd.textContent += " (" + row.unpricedRuns + " unpriced)";
         tr.appendChild(nd);
       }

@@ -17,7 +17,7 @@ import {
   type TapUsageRow,
 } from "../core/agent-descriptors.ts";
 import { withPricingHints } from "../core/pricing-hints.ts";
-import type { Pricer } from "../core/pricing.ts";
+import { priceDetail, type Pricer } from "../core/pricing.ts";
 import { listRunRecords } from "../core/registry.ts";
 import { stateDir } from "../core/store.ts";
 
@@ -135,8 +135,8 @@ export async function descriptorTapRows(
   load: DescriptorLoad,
   pricer: Pricer,
   opts: { agent?: string; sinceTs?: number; costMode?: CostMode } = {},
-): Promise<{ rows: (TapUsageRow & { costSource?: "reported" | "computed" })[]; warnings: string[] }> {
-  const out: (TapUsageRow & { costSource?: "reported" | "computed" })[] = [];
+): Promise<{ rows: (TapUsageRow & { costSource?: "reported" | "computed"; costEstimate?: string })[]; warnings: string[] }> {
+  const out: (TapUsageRow & { costSource?: "reported" | "computed"; costEstimate?: string })[] = [];
   const warnings: string[] = [];
   for (const d of load.descriptors) {
     if (!d.descriptor.usageTap) continue;
@@ -149,18 +149,23 @@ export async function descriptorTapRows(
         if (!Number.isFinite(ms) || ms < opts.sinceTs) continue;
       }
       let computed: number | undefined;
+      let estimate: string | undefined;
       if (row.model && (row.costUsd === undefined || opts.costMode === "calculate")) {
-        const c = p.price({
+        const d = priceDetail(p, {
           model: row.model,
           inputTokens: row.inputTokens,
           outputTokens: row.outputTokens,
           cacheReadTokens: row.cacheReadTokens,
           cacheWriteTokens: row.cacheWriteTokens,
         });
-        if (!Number.isNaN(c)) computed = c;
+        if (!Number.isNaN(d.costUsd)) {
+          computed = d.costUsd;
+          estimate = d.estimate;
+        }
       }
       const { costUsd: reported, ...rest } = row;
-      out.push({ ...rest, ...selectCost(opts.costMode ?? "auto", reported, computed) });
+      const chosen = selectCost(opts.costMode ?? "auto", reported, computed);
+      out.push({ ...rest, ...chosen, ...(chosen.costSource === "computed" && estimate !== undefined ? { costEstimate: estimate } : {}) });
     }
     // A hint-priced model is announced, never silent (drains base warnings too).
     if (p !== pricer) warnings.push(...p.drainWarnings());

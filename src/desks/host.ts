@@ -422,6 +422,7 @@ export async function runHost(spec: HostSpec, deps: HostDeps = {}): Promise<numb
         messageId: typeof d.messageId === "string" ? d.messageId : undefined,
         at: Date.now(),
         ...(d.recorded === true ? { recorded: true } : {}),
+        ...(typeof d.costEstimate === "string" && d.costEstimate !== "" ? { costEstimate: d.costEstimate } : {}),
       };
       try {
         meter?.usage(sample);

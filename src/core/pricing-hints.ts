@@ -9,7 +9,7 @@
 //    warning per model naming the hint source, so a hint is never silent;
 //  - any other model falls through to the bundled pricer untouched.
 // The stamp lives on record.extra.pricing, which rides RunResult.tokens.
-import type { Pricer } from './pricing.js';
+import { priceDetail, type PriceDetail, type Pricer, type PriceOptions } from './pricing.js';
 import type { CanonicalTokenRecord } from './types.js';
 
 /** Per-1M-token USD prices for one model. */
@@ -39,28 +39,33 @@ export function withPricingHints(base: Pricer, hints: Record<string, PricingHint
   const warned = new Set<string>();
   const warnings: string[] = [];
 
-  return {
-    price(rec: CanonicalTokenRecord): number {
+  const detail = (rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail => {
       if (typeof rec.costUsd === 'number' && Number.isFinite(rec.costUsd)) {
         stamp(rec, { provenance: 'reported' });
-        return rec.costUsd;
+        return { costUsd: rec.costUsd, reported: true, computed: false };
       }
       const model = rec.model;
       const hint = model ? (byKey.get(model.toLowerCase()) ?? byKey.get(base.resolveAlias(model))) : undefined;
-      if (!hint || !model) return base.price(rec);
+      if (!hint || !model) return priceDetail(base, rec, opts);
       if (!warned.has(model)) {
         warned.add(model);
         warnings.push(`pricing: model "${model}" priced from ${source} (provenance: computed)`);
       }
       stamp(rec, { provenance: 'computed', source });
-      return (
+      const costUsd =
         ((rec.inputTokens ?? 0) * hint.input +
           (rec.cacheReadTokens ?? 0) * (hint.cacheRead ?? 0) +
           (rec.cacheWriteTokens ?? 0) * (hint.cacheWrite ?? 0) +
           (rec.outputTokens ?? 0) * hint.output) /
-        1_000_000
-      );
-    },
+        1_000_000;
+      return { costUsd, reported: false, computed: true };
+  };
+
+  return {
+    price: (rec: CanonicalTokenRecord, opts?: PriceOptions): number => detail(rec, opts).costUsd,
+    detail,
+    stepLimit: (model: string): number | undefined =>
+      byKey.has(model.toLowerCase()) || byKey.has(base.resolveAlias(model)) ? undefined : base.stepLimit?.(model),
     resolveAlias: base.resolveAlias,
     drainWarnings(): string[] {
       return [...warnings.splice(0, warnings.length), ...base.drainWarnings()];

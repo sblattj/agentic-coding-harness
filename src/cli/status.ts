@@ -24,9 +24,10 @@ import { HarnessError } from "../core/types.ts";
 import { stateDir, readAllRecords } from "../core/store.ts";
 import { effectiveStatus, listRunRecords, type RunRecord } from "../core/registry.ts";
 import { writeJsonAtomic } from "../core/run-artifacts.ts";
-import { createPricer } from "../core/pricing.ts";
+import { createPricer, priceDetail } from "../core/pricing.ts";
+import { markerFor } from "../core/provenance.ts";
 import { scanAll } from "../monitors/transcripts.ts";
-import { aggregate, fmtUsd, type AggregatableRecord } from "./lib.ts";
+import { aggregate, fmtUsd, type AggregatableRecord, type UsageBucket } from "./lib.ts";
 import { currentBlock } from "../core/usage-windows.ts";
 import { noDataExitCode, parseExitCodesMode } from "./exit-codes.ts";
 
@@ -87,12 +88,20 @@ export const StatusSnapshotSchema = z.object({
     records: z.number().int(),
     byAgent: z.record(
       z.string(),
-      z.object({ costUsd: z.number(), records: z.number().int(), unpricedRecords: z.number().int().optional() }),
+      z.object({
+        costUsd: z.number(),
+        records: z.number().int(),
+        unpricedRecords: z.number().int().optional(),
+        estimatedRecords: z.number().int().optional(),
+      }),
     ),
     /** Records with no cost (unknown model, nothing reported): excluded from
      *  costUsd, which is then a lower bound. Optional only so snapshots written
      *  before 0.11.1 still parse; every current snapshot carries it. */
     unpricedRecords: z.number().int().optional(),
+    /** Records whose cost is only an estimate, and why; absent when there are none. */
+    estimatedRecords: z.number().int().optional(),
+    costEstimates: z.array(z.string()).optional(),
   }),
   block: z.object({ costUsd: z.number().nullable(), source: z.enum(["unavailable", "provider"]) }),
   budget: BudgetSchema,
@@ -226,8 +235,10 @@ async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean)
       reasoningTokens: r.reasoningTokens ?? 0,
     };
     let costUsd = r.reportedCostUsd;
+    let costEstimate: string | undefined;
     if (costUsd === undefined && r.model && r.model !== "unknown" && r.extra?.tokensAvailable !== false) {
-      const c = pricer.price(
+      const d = priceDetail(
+        pricer,
         {
           model: r.model,
           inputTokens: r.inputTokens,
@@ -235,13 +246,17 @@ async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean)
           cacheReadTokens: r.cacheReadTokens,
           cacheWriteTokens: r.cacheWriteTokens,
           ...(r.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: r.cacheWrite1hTokens } : {}),
+          ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}),
           ...(r.extra !== undefined ? { extra: r.extra } : {}),
         },
         { computedOnly: true },
       );
-      if (!Number.isNaN(c)) costUsd = c;
+      if (!Number.isNaN(d.costUsd)) {
+        costUsd = d.costUsd;
+        costEstimate = d.estimate;
+      }
     }
-    return costUsd === undefined ? row : { ...row, costUsd };
+    return costUsd === undefined ? row : { ...row, costUsd, ...(costEstimate !== undefined ? { costEstimate } : {}) };
   });
   if (!includeTranscripts) {
     pricer.drainWarnings();
@@ -267,21 +282,26 @@ async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean)
     if (seen.has(key)) continue;
     seen.add(key);
     let costUsd: number | undefined;
+    let costEstimate: string | undefined;
     // Vendor-metered rows (copilot AIU) carry their own USD and no token price.
     if (rec.extra?.vendorMetered === true) {
       if (rec.costUsd !== undefined) costUsd = rec.costUsd;
     } else if (rec.model) {
-      const cost = pricer.price({
+      const d = priceDetail(pricer, {
         model: rec.model,
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
         cacheReadTokens: row.cacheReadTokens,
         cacheWriteTokens: row.cacheWriteTokens,
         ...(row.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: row.cacheWrite1hTokens } : {}),
+        ...(rec.requestPromptTokens !== undefined ? { requestPromptTokens: rec.requestPromptTokens } : {}),
       });
-      if (!Number.isNaN(cost)) costUsd = cost;
+      if (!Number.isNaN(d.costUsd)) {
+        costUsd = d.costUsd;
+        costEstimate = d.estimate;
+      }
     }
-    records.push(costUsd === undefined ? { ...row } : { ...row, costUsd });
+    records.push(costUsd === undefined ? { ...row } : { ...row, costUsd, ...(costEstimate !== undefined ? { costEstimate } : {}) });
   }
   pricer.drainWarnings();
   return records;
@@ -316,9 +336,11 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
 
   const todayRecords = await collectTodayRecords(since, includeTranscripts);
   const agg = aggregate(todayRecords);
-  const byAgent: Record<string, { costUsd: number; records: number; unpricedRecords: number }> = {};
+  const estimated = (b: UsageBucket) => (b.estimatedRecords ? { estimatedRecords: b.estimatedRecords } : {});
+  const costEstimates = [...new Set(todayRecords.flatMap((r) => (r.costEstimate !== undefined ? [r.costEstimate] : [])))].sort();
+  const byAgent: Record<string, { costUsd: number; records: number; unpricedRecords: number; estimatedRecords?: number }> = {};
   for (const [agent, b] of Object.entries(agg.byAgent).sort(([a], [b]) => a.localeCompare(b))) {
-    byAgent[agent] = { costUsd: b.costUsd, records: b.records, unpricedRecords: b.unpricedRecords };
+    byAgent[agent] = { costUsd: b.costUsd, records: b.records, unpricedRecords: b.unpricedRecords, ...estimated(b) };
   }
 
   let blockCostUsd: number | null = null;
@@ -346,7 +368,7 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
           durationMs: end === undefined ? null : Math.max(0, end - newest.rec.startedAt),
         }
       : null,
-    today: { costUsd: agg.totals.costUsd, records: agg.totals.records, byAgent, unpricedRecords: agg.totals.unpricedRecords },
+    today: { costUsd: agg.totals.costUsd, records: agg.totals.records, byAgent, unpricedRecords: agg.totals.unpricedRecords, ...estimated(agg.totals), ...(costEstimates.length > 0 ? { costEstimates } : {}) },
     block: { costUsd: blockCostUsd, source: blockCostUsd === null ? "unavailable" : "provider" },
     budget: deriveBudget(agg.totals.costUsd, budgetUsd),
   };
@@ -358,7 +380,8 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
 /**
  * `runs=N running=N success=N error=N cost_today=$X.XXXX[ budget_left=$X.XXXX][ unpriced=N]`
  * Fixed key order; budget_left only when a budget is configured; unpriced
- * only when some record in the window carried no cost (cost_today excludes it).
+ * only when some record in the window carried no cost (cost_today excludes it);
+ * estimated=N only when the cost of N records is an estimate.
  */
 export function formatCompact(s: StatusSnapshot): string {
   const parts = [
@@ -372,6 +395,7 @@ export function formatCompact(s: StatusSnapshot): string {
   // Additive trailing key, only when some record in the window has no cost.
   const unpriced = s.today.unpricedRecords ?? 0;
   if (unpriced > 0) parts.push(`unpriced=${unpriced}`);
+  if (s.today.estimatedRecords) parts.push(`estimated=${s.today.estimatedRecords}`);
   return parts.join(" ");
 }
 
@@ -389,6 +413,8 @@ export function formatBudgetCell(b: BudgetView): string {
   return `${fmtUsd(b.remainingUsd)} left of ${fmtUsd(b.usd)} (${pct}% used, ${b.state})`;
 }
 
+const EST = markerFor("estimated");
+
 export function formatHuman(s: StatusSnapshot): string {
   const r = s.runs;
   const active = Object.entries(s.activeByAgent)
@@ -396,16 +422,17 @@ export function formatHuman(s: StatusSnapshot): string {
     .map(([a, n]) => `${a}=${n}`)
     .join(" ");
   const perAgent = Object.entries(s.today.byAgent)
-    .map(([a, b]) => `${a}=${fmtUsd(b.costUsd)}`)
+    .map(([a, b]) => `${a}=${fmtUsd(b.costUsd)}${b.estimatedRecords ? EST : ""}`)
     .join(" ");
   const nr = s.newestRun;
   const lines = [
     `runs       ${r.total} (running=${r.running} success=${r.success} error=${r.error} aborted=${r.aborted} interrupted=${r.interrupted} unavailable=${r.unavailable}) · trailing 24h`,
     `active     ${r.running}${active ? ` (${active})` : ""}`,
-    `today      ${fmtUsd(s.today.costUsd)}${perAgent ? ` (${perAgent})` : ""}${(s.today.unpricedRecords ?? 0) > 0 ? ` (+${s.today.unpricedRecords} unpriced)` : ""}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
+    `today      ${fmtUsd(s.today.costUsd)}${s.today.estimatedRecords ? EST : ""}${perAgent ? ` (${perAgent})` : ""}${(s.today.unpricedRecords ?? 0) > 0 ? ` (+${s.today.unpricedRecords} unpriced)` : ""}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
     `block      ${s.block.costUsd === null ? "n/a" : fmtUsd(s.block.costUsd)}`,
-    `budget     ${formatBudgetCell(s.budget)}`,
+    `budget     ${formatBudgetCell(s.budget)}${s.budget.configured && s.today.estimatedRecords ? " (cost is an estimate)" : ""}`,
     `newest     ${nr ? `${nr.agent} ${nr.status} ${nr.runId} · ${nr.durationMs === null ? "n/a" : fmtDuration(nr.durationMs)} wall-clock` : "-"}`,
+    ...(s.today.costEstimates ?? []).map((reason) => `estimate   ${reason}`),
   ];
   return lines.join("\n");
 }

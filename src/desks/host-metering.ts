@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRunAlerts, describeAlert, type RunAlerts } from "../core/budget-alerts.ts";
 import { parseNotifyConfig, sendNotification } from "../core/notify.ts";
-import { createPricer, type Pricer } from "../core/pricing.ts";
+import { createPricer, joinEstimates, priceDetail, type Pricer } from "../core/pricing.ts";
 import { patchRunRecord, readRunRecord, writeRunRecord, type RunAlert, type RunRecord } from "../core/registry.ts";
 import { sanitizeSession } from "../core/store.ts";
 import type { CanonicalTokenRecord } from "../core/types.ts";
@@ -41,6 +41,8 @@ export interface UsageSample {
    * totals and budget but writes no raw line, so `ach stats` never counts it twice.
    */
   recorded?: boolean;
+  /** Why costUsd is only an estimate, when the turn's own run says so. */
+  costEstimate?: string;
 }
 
 export interface HostMeter {
@@ -78,6 +80,8 @@ interface MessageState {
   reported: number | null;
   /** Pricer cost when the engine reported none and the model is known, else null. */
   computed: number | null;
+  /** Why the effective cost is only an estimate. */
+  estimate?: string;
 }
 
 const d = (next: number, prev: number): number => Math.max(0, next - prev);
@@ -108,13 +112,14 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
       ? createRunAlerts({ runId, stateDir, usd: spec.budgetUsd, alerts: [1], onWarning: warn, now })
       : null;
 
-  const priceTokens = (model: string | undefined, t: Pick<MessageState, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">): number | null => {
+  const priceTokens = (model: string | undefined, t: Pick<MessageState, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">, requestPromptTokens: number | undefined): { costUsd: number; estimate?: string } | null => {
     if (!model || model === "unknown") return null;
-    const rec: CanonicalTokenRecord = { model, ...t };
+    const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = t;
+    const rec: CanonicalTokenRecord = { model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, ...(requestPromptTokens !== undefined ? { requestPromptTokens } : {}) };
     const p = getPricer();
-    const c = p.price(rec, { computedOnly: true });
+    const c = priceDetail(p, rec, { computedOnly: true });
     for (const w of p.drainWarnings()) warn(w);
-    return Number.isFinite(c) ? c : null;
+    return Number.isFinite(c.costUsd) ? c : null;
   };
 
   const effective = (m: MessageState): number | null => m.reported ?? m.computed;
@@ -129,6 +134,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
     let anyUnpriced = false;
     let anyReported = false;
     let anyComputed = false;
+    let costEstimate: string | undefined;
     for (const m of messages.values()) {
       inputTokens += m.inputTokens;
       outputTokens += m.outputTokens;
@@ -140,6 +146,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
         anyCost = true;
         if (m.reported !== null) anyReported = true;
         else anyComputed = true;
+        if (m.estimate !== undefined) costEstimate = joinEstimates(costEstimate, m.estimate);
       } else if (m.inputTokens + m.outputTokens + m.cacheReadTokens + m.cacheWriteTokens > 0) {
         anyUnpriced = true;
       }
@@ -152,6 +159,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
       knownCostUsd: anyCost ? cost : null,
       anyUnpriced,
       anyReported, anyComputed,
+      ...(costEstimate !== undefined ? { costEstimate } : {}),
     };
   };
 
@@ -179,6 +187,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
         // costUsd 0 here means "unknown" whenever costUnpriced is set, including a mixed run (readers print null).
         ...(s.costUsd === null && s.inputTokens + s.outputTokens + s.cacheReadTokens + s.cacheWriteTokens > 0 ? { costUnpriced: true } : {}),
         ...(s.anyReported !== s.anyComputed ? { costSource: s.anyReported ? ("reported" as const) : ("computed" as const) } : {}),
+        ...(s.costUsd !== null && s.costEstimate !== undefined ? { costEstimate: s.costEstimate } : {}),
       },
       updatedAt: now(),
     };
@@ -274,6 +283,10 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
       // Once a message has a reported cost it stays engine-priced: a later sample without one keeps the
       // earlier figure, so its token delta is never handed to the stats pricer on top of that figure.
       const reported = sampleReported ?? prev?.reported ?? null;
+      // An engine message is one model request; a driver turn (recorded) is a whole run's total.
+      const requestPromptTokens = s.recorded !== true && s.messageId !== undefined ? s.inputTokens + s.cacheReadTokens + s.cacheWriteTokens : undefined;
+      const computed = reported === null ? priceTokens(model, s, requestPromptTokens) : null;
+      const estimate = reported === null ? computed?.estimate : sampleReported !== null ? s.costEstimate : prev?.estimate;
       const next: MessageState = {
         inputTokens: s.inputTokens,
         outputTokens: s.outputTokens,
@@ -281,7 +294,8 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
         cacheWriteTokens: s.cacheWriteTokens,
         reasoningTokens: s.reasoningTokens ?? 0,
         reported,
-        computed: reported === null ? priceTokens(model, s) : null,
+        computed: computed?.costUsd ?? null,
+        ...(estimate !== undefined ? { estimate } : {}),
       };
       const delta = {
         inputTokens: d(next.inputTokens, prev?.inputTokens ?? 0),
@@ -304,6 +318,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
           sessionId: sessionId ?? runId,
           ...(model !== undefined ? { model } : {}),
           ...delta,
+          ...(requestPromptTokens !== undefined ? { requestPromptTokens } : {}),
           reasoningTokens: deltaReasoning,
           // An engine-REPORTED message always carries costUsd, its reported delta, even when that is 0:
           // the reported figure already covers every token of the message, and a line without costUsd

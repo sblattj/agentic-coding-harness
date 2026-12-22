@@ -678,6 +678,8 @@ export interface HouseTokens {
   cacheWriteTokens: number;
   /** 1h-TTL subset of cacheWriteTokens, when the producer split it (issue #105). */
   cacheWrite1hTokens?: number;
+  /** Whole prompt length when these tokens are exactly one model request (core/types.ts). */
+  requestPromptTokens?: number;
   outputTokens: number;
   reasoningTokens: number | null;
   totalTokens: number | null;
@@ -712,6 +714,7 @@ export function toCoreTokenRecord(
     cacheReadTokens: tokens.cacheReadTokens ?? 0,
     cacheWriteTokens: tokens.cacheWriteTokens ?? 0,
     ...(tokens.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: tokens.cacheWrite1hTokens } : {}),
+    ...(tokens.requestPromptTokens !== undefined ? { requestPromptTokens: tokens.requestPromptTokens } : {}),
     ...(tokens.reasoningTokens !== null && tokens.reasoningTokens !== undefined
       ? { reasoningTokens: tokens.reasoningTokens }
       : {}),

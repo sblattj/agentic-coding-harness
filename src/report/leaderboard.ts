@@ -50,6 +50,8 @@ export interface LeaderboardRow {
   /** Median USD per run; null under the same rule as avgCostUsd. */
   medianCostUsd: number | null;
   unpricedRuns: number;
+  /** Runs whose cost is only an estimate; present only when > 0. */
+  estimatedRuns?: number;
   /** Mean of input + output tokens per run. */
   avgTotalTokens: number;
   medianTotalTokens: number;
@@ -135,6 +137,7 @@ export function computeLeaderboard(
       avgCostUsd: row.avgCostUsd,
       medianCostUsd: allPriced ? median(costs as number[]) : null,
       unpricedRuns: row.unpricedRuns ?? 0,
+      ...(row.estimatedRuns ? { estimatedRuns: row.estimatedRuns } : {}),
       avgTotalTokens: row.avgTotalTokens,
       medianTotalTokens: median(recs.map((r) => (r.totals?.inputTokens ?? 0) + (r.totals?.outputTokens ?? 0))),
       avgDurationMs: row.avgDurationMs,
@@ -206,6 +209,7 @@ export function recordFromLoadedRun(run: LoadedRun): RunRecord {
       cacheReadTokens: run.cacheReadTokens,
       cacheWriteTokens: run.cacheWriteTokens,
       // NaN marks "no price" for the compare rollup's unpriced rule.
+      ...(run.costProvenance === "estimated" ? { costEstimate: run.result.costEstimate ?? "estimated" } : {}),
       costUsd: run.usdUnavailable || run.costUsd === undefined ? Number.NaN : run.costUsd,
     },
   };

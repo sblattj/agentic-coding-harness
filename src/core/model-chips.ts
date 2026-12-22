@@ -20,6 +20,6 @@ export function shortModelName(model: string): string {
 export function modelChipsText(byModel: readonly Chip[] | undefined): string | null {
   if (!byModel || byModel.length < 2) return null;
   return byModel
-    .map((c) => `${shortModelName(c.model)} ${c.costUsd === null ? "n/a" : `$${c.costUsd.toFixed(4)}`}`)
+    .map((c) => `${shortModelName(c.model)} ${c.costUsd === null ? "n/a" : `$${c.costUsd.toFixed(4)}${c.estimated ? "≈" : ""}`}`)
     .join(" + ");
 }

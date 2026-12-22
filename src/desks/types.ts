@@ -447,6 +447,9 @@ export interface RosterRow extends RosterEntry {
   /** Cost of this run; for desks also the sum over its lane tree. */
   costUsd: number | null;
   treeCostUsd: number | null;
+  /** Why costUsd / treeCostUsd is only an estimate; absent = it is not one. */
+  costEstimate?: string;
+  treeCostEstimate?: string;
 }
 
 export interface RosterView {
@@ -467,6 +470,8 @@ export interface DeskCostRow {
   runId: string;
   parentRunId?: string;
   costUsd: number | null;
+  /** Why costUsd is only an estimate; absent = it is not one. */
+  costEstimate?: string;
   inputTokens: number;
   outputTokens: number;
   /** Token records the host could not write (present only when > 0): the totals undercount. */

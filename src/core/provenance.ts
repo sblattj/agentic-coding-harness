@@ -48,6 +48,8 @@ export interface RunTotalsLike {
   cacheWriteTokens: number;
   costUsd: number;
   costSource?: "reported" | "computed";
+  /** Why costUsd is only an estimate; absent = it is not one. */
+  costEstimate?: string;
   credits?: number;
   contextTokens?: number;
   provenance?: ProvenanceMap;
@@ -57,7 +59,8 @@ export interface RunTotalsLike {
  * Provenance of a run's totals.
  *  - token lanes: `reported` unless the usage verdict says tokens are
  *    unavailable, or (no verdict yet) nothing was counted — then absent;
- *  - costUsd: absent when usd is unavailable; else the driver's costSource;
+ *  - costUsd: absent when usd is unavailable; `estimated` when any part of it
+ *    is an estimate (costEstimate says why); else the driver's costSource;
  *    a cost with no single source (reported slices + token math) is
  *    `computed`, the conservative label; absent when nothing was priced;
  *  - credits: `reported` (vendor metering) when present;
@@ -70,7 +73,8 @@ export function runTotalsProvenance(totals: RunTotalsLike, usage?: UsageAvailabi
   if (tokensKnown) for (const k of TOKEN_LANES) out[k] = "reported";
   const usdKnown = usage ? usage.usd.available !== false : true;
   if (usdKnown) {
-    if (totals.costSource !== undefined) out.costUsd = totals.costSource;
+    if (totals.costEstimate !== undefined) out.costUsd = "estimated";
+    else if (totals.costSource !== undefined) out.costUsd = totals.costSource;
     else if (totals.costUsd > 0) out.costUsd = "computed";
   }
   if (totals.credits !== undefined) {

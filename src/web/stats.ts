@@ -39,6 +39,8 @@ export interface StatsGroup {
   /** Sum over priced runs only. */
   costUsd: number;
   unpricedRuns: number;
+  /** Priced runs whose cost is only an estimate; present only when > 0. */
+  estimatedRuns?: number;
 }
 
 export interface GlobalStats {
@@ -48,6 +50,8 @@ export interface GlobalStats {
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
   costUsd: number;
   unpricedRuns: number;
+  /** Priced runs whose cost is only an estimate; present only when > 0. */
+  estimatedRuns?: number;
   /** Same definition as StatsGroup.successRate, over every rolled-up run. */
   successRate: number | null;
   /** Runs with no verdict: effective status `interrupted` or `running` (not `unavailable`). */
@@ -98,9 +102,10 @@ interface Acc {
   tokens: number;
   costUsd: number;
   unpricedRuns: number;
+  estimatedRuns: number;
 }
 
-const newAcc = (): Acc => ({ runs: 0, successes: 0, verdicts: 0, tokens: 0, costUsd: 0, unpricedRuns: 0 });
+const newAcc = (): Acc => ({ runs: 0, successes: 0, verdicts: 0, tokens: 0, costUsd: 0, unpricedRuns: 0, estimatedRuns: 0 });
 
 function finish(a: Acc): StatsGroup {
   return {
@@ -109,6 +114,7 @@ function finish(a: Acc): StatsGroup {
     tokens: a.tokens,
     costUsd: a.costUsd,
     unpricedRuns: a.unpricedRuns,
+    ...(a.estimatedRuns > 0 ? { estimatedRuns: a.estimatedRuns } : {}),
   };
 }
 
@@ -168,8 +174,10 @@ export function computeGlobalStats(
     for (const a of [all, slot(agents, rec.agent), slot(models, runModel(rec))]) {
       a.runs++;
       a.tokens += runTokens;
-      if (priced) a.costUsd += cost;
-      else a.unpricedRuns++;
+      if (priced) {
+        a.costUsd += cost;
+        if (rec.totals!.costEstimate !== undefined) a.estimatedRuns++;
+      } else a.unpricedRuns++;
       if (isVerdict) a.verdicts++;
       if (success) a.successes++;
     }
@@ -184,6 +192,7 @@ export function computeGlobalStats(
     tokens: { ...tok, total: tok.input + tok.output + tok.cacheRead + tok.cacheWrite },
     costUsd: all.costUsd,
     unpricedRuns: all.unpricedRuns,
+    ...(all.estimatedRuns > 0 ? { estimatedRuns: all.estimatedRuns } : {}),
     successRate: finish(all).successRate,
     noVerdictRuns: noVerdict,
     window,

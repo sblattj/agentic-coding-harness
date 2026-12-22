@@ -849,7 +849,8 @@ function runCost(r) {
     st.dom.tok.appendChild(bTok);
     st.dom.cost.textContent = "";
     var bCost = document.createElement("b");
-    bCost.textContent = runCost(rec) == null ? "n/a" : "$" + runCost(rec).toFixed(2);
+    bCost.textContent = runCost(rec) == null ? "n/a" : "$" + runCost(rec).toFixed(2) + (rec.totals.costEstimate ? "\u2248" : "");
+    st.dom.cost.title = runCost(rec) != null && rec.totals.costEstimate ? "estimate: " + rec.totals.costEstimate : "";
     st.dom.cost.appendChild(document.createTextNode("cost "));
     st.dom.cost.appendChild(bCost);
     st.dom.tile.setAttribute("aria-label", "run " + (rec.agent || "?") + " " + statusLabel(rec.status, live));
@@ -1187,17 +1188,17 @@ function runCost(r) {
 
   function updateAggregates() {
     var now = Date.now();
-    var live = 0, tok = 0, cost = 0, priced = 0, unpriced = 0;
+    var live = 0, tok = 0, cost = 0, priced = 0, unpriced = 0, est = "";
     runs.forEach(function (st) {
       if (isLive(st.rec, now)) live++;
       tok += tokensOf(st.rec);
       var value = runCost(st.rec);
       if (value == null) unpriced++;
-      else { cost += value; priced++; }
+      else { cost += value; priced++; if (st.rec.totals.costEstimate) est = "\u2248"; }
     });
     elRuns.textContent = String(live);
     elTok.textContent = fmtTok(tok);
-    elCost.textContent = (priced ? "$" + cost.toFixed(2) : "n/a") + (unpriced ? " + " + unpriced + " unpriced" : "");
+    elCost.textContent = (priced ? "$" + cost.toFixed(2) + est : "n/a") + (unpriced ? " + " + unpriced + " unpriced" : "");
   }
 
   // Which tiles a run-list message removes (pure; tested in

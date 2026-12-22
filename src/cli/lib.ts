@@ -4,6 +4,7 @@
 import path from "node:path";
 
 import { HarnessError, type AgentEvent, type UsageAvailability } from "../core/types.ts";
+import { markerFor } from "../core/provenance.ts";
 import { modelProvenanceText, usageScopeBadge } from "../core/usage-scope.ts";
 import { bucketKey, type TimeGranularity } from "./time-window.ts";
 import type { LatencyMetrics } from "../web/derive.ts";
@@ -226,6 +227,8 @@ export interface RunSummaryInput {
   model?: string;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number };
   costUsd: number;
+  /** Why costUsd is only an estimate (RunResult.costEstimate). */
+  costEstimate?: string;
   durationMs: number;
   exitStatus: string;
   /** Truthful-usage verdict (RunResult.usage). Absent => render as before. */
@@ -247,7 +250,7 @@ export function formatSummary(r: RunSummaryInput): string {
     tokensUnavailable
       ? `tokens     input=n/a output=n/a cacheRead=n/a cacheWrite=n/a reasoning=n/a`
       : `tokens     input=${fmtInt(t.input)} output=${fmtInt(t.output)} cacheRead=${fmtInt(t.cacheRead)} cacheWrite=${fmtInt(t.cacheWrite)} reasoning=${fmtInt(t.reasoning)}`,
-    `cost       ${usdUnavailable ? "n/a" : fmtUsd(r.costUsd)}`,
+    `cost       ${usdUnavailable ? "n/a" : `${fmtUsd(r.costUsd)}${r.costEstimate !== undefined ? `${markerFor("estimated")} (estimate: ${r.costEstimate})` : ""}`}`,
   ];
   // #142: what the counters include and whether anything is missing.
   const badge = usageScopeBadge(r.usage);
@@ -359,6 +362,8 @@ export interface UsageBucket {
    * count means costUsd is a lower bound.
    */
   unpricedRecords: number;
+  /** Records whose cost is only an estimate (two-step price, step unknown). Absent when there are none. */
+  estimatedRecords?: number;
 }
 
 /** Cost provenance label (issue #28). Exactly these two values; #33 builds on them. */
@@ -379,7 +384,7 @@ export function emptyBucket(): UsageBucket {
   };
 }
 
-function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; reasoningTokens: number; costUsd?: number; costSource?: CostSource }): void {
+function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; reasoningTokens: number; costUsd?: number; costSource?: CostSource; costEstimate?: string }): void {
   a.records += 1;
   a.inputTokens += r.inputTokens;
   a.outputTokens += r.outputTokens;
@@ -388,6 +393,7 @@ function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cac
   a.reasoningTokens += r.reasoningTokens;
   a.costUsd += r.costUsd ?? 0;
   if (r.costUsd === undefined) a.unpricedRecords += 1;
+  if (r.costEstimate !== undefined) a.estimatedRecords = (a.estimatedRecords ?? 0) + 1;
   if (r.costSource !== undefined && r.costUsd !== undefined) {
     a.costBySource[r.costSource] = (a.costBySource[r.costSource] ?? 0) + r.costUsd;
   }
@@ -430,6 +436,8 @@ export interface AggregatableRecord {
   costUsd?: number;
   /** Provenance of costUsd (issue #28); undefined = untagged, not tallied by source. */
   costSource?: CostSource;
+  /** Why costUsd is only an estimate; undefined = it is not one. */
+  costEstimate?: string;
 }
 
 /** Optional calendar bucketing (#44 week/month rollups, #84 time zones). */

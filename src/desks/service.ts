@@ -16,6 +16,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, 
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { listRunRecords, type RunRecord } from "../core/registry.ts";
+import { joinEstimates } from "../core/pricing.ts";
 import { AGENTS, isKnownAgent } from "../core/types.ts";
 import { resolveCaptureMode, STRIPPED } from "../core/capture.ts";
 import { configuredCapturePolicy } from "../cli/config.ts";
@@ -857,7 +858,7 @@ async function rowsFor(stateDir: string, stack: string, entries: RosterEntry[], 
       if (e.off !== undefined) {
         // No host to ask: an off desk is listed, never probed (its port may be someone else's now).
         const { feedPid: _f, terminal: _t, ...rest } = e;
-        return { ...rest, state: "off", queueDepth: 0, costUsd: c0?.costUsd ?? null, treeCostUsd: c0 ? treeCost(c0) : null };
+        return { ...rest, state: "off", queueDepth: 0, costUsd: c0?.costUsd ?? null, treeCostUsd: c0 ? treeCost(c0) : null, ...rowEstimates(c0) };
       }
       const h = await hostHealth(e.url, 1500);
       const ok = h !== null && h.runId === e.runId;
@@ -871,6 +872,7 @@ async function rowsFor(stateDir: string, stack: string, entries: RosterEntry[], 
         ...(ok && h.goal !== undefined ? { goalStatus: h.goal } : {}),
         costUsd: c?.costUsd ?? null,
         treeCostUsd: c ? treeCost(c) : null,
+        ...rowEstimates(c),
       };
     }),
   );
@@ -2307,14 +2309,18 @@ function stoppedLaneRow(stateDir: string, stack: string, name: string): RosterRo
     ...(typeof start?.by === "string" ? { launchedBy: start.by } : {}),
   };
   let costUsd: number | null = null;
+  let costEstimate: string | undefined;
   try {
     const rec = listRunRecords(stateDir).find((r) => r.runId === runId);
-    if (rec) costUsd = recordCost(rec);
+    if (rec) {
+      costUsd = recordCost(rec);
+      if (costUsd !== null) costEstimate = rec.totals?.costEstimate;
+    }
   } catch {
     /* no registry */
   }
   // The events file wins over a log entry written before laneStop read it after the stop.
-  return { ...base, state: "stopped", queueDepth: 0, goalState: lastGoalState(stateDir, stack, runId) ?? (stop.goalState as RosterRow["goalState"]), costUsd, treeCostUsd: costUsd };
+  return { ...base, state: "stopped", queueDepth: 0, goalState: lastGoalState(stateDir, stack, runId) ?? (stop.goalState as RosterRow["goalState"]), costUsd, treeCostUsd: costUsd, ...(costEstimate !== undefined ? { costEstimate, treeCostEstimate: costEstimate } : {}) };
 }
 
 export async function laneStatus(o: StackOpts & { name?: string } = {}): Promise<RosterView["rows"]> {
@@ -2411,6 +2417,17 @@ function treeCost(r: DeskCostRow): number | null {
   return sum;
 }
 
+/** Estimate reasons of a row's own cost and of its tree cost, each only beside a known cost. */
+function rowEstimates(r: DeskCostRow | undefined): Pick<RosterRow, "costEstimate" | "treeCostEstimate"> {
+  if (r === undefined) return {};
+  const reasons = (x: DeskCostRow): string[] => [...(x.costEstimate !== undefined ? [x.costEstimate] : []), ...x.lanes.flatMap(reasons)];
+  const tree = treeCost(r) === null ? [] : reasons(r);
+  return {
+    ...(r.costEstimate !== undefined ? { costEstimate: r.costEstimate } : {}),
+    ...(tree.length > 0 ? { treeCostEstimate: tree.reduce((a, b) => joinEstimates(a, b)) } : {}),
+  };
+}
+
 /**
  * A record's own cost, or null when it is unknown. The meter writes 0 for usage it could not price
  * (RunRecord.totals.costUsd is a required number): costUnpriced marks those; records written before
@@ -2474,6 +2491,7 @@ export async function deskCosts(o: StackOpts = {}): Promise<DeskCostRow[]> {
       runId,
       ...(parentRunId !== undefined ? { parentRunId } : {}),
       costUsd: rec ? recordCost(rec) : null,
+      ...(rec?.totals?.costEstimate !== undefined && recordCost(rec) !== null ? { costEstimate: rec.totals.costEstimate } : {}),
       inputTokens: rec?.totals?.inputTokens ?? 0,
       outputTokens: rec?.totals?.outputTokens ?? 0,
       ...(lostRecords(rec) > 0 ? { tokenRecordFailures: lostRecords(rec) } : {}),
@@ -2495,9 +2513,13 @@ export async function deskCosts(o: StackOpts = {}): Promise<DeskCostRow[]> {
     const parts = [row(e.runId, e.name, "desk", undefined, seen), ...earlier.map((id) => row(id, e.name, "desk", undefined, seen))];
     const first = parts[0]!;
     if (parts.length === 1) return first;
+    const { costEstimate: _own, ...rest } = first;
+    const costUsd = parts.some((x) => x.costUsd === null) ? null : parts.reduce((sum, x) => sum + (x.costUsd as number), 0);
+    const costEstimate = parts.reduce<string | undefined>((a, x) => (x.costEstimate !== undefined ? joinEstimates(a, x.costEstimate) : a), undefined);
     return {
-      ...first,
-      costUsd: parts.some((x) => x.costUsd === null) ? null : parts.reduce((sum, x) => sum + (x.costUsd as number), 0),
+      ...rest,
+      costUsd,
+      ...(costUsd !== null && costEstimate !== undefined ? { costEstimate } : {}),
       inputTokens: parts.reduce((sum, x) => sum + x.inputTokens, 0),
       outputTokens: parts.reduce((sum, x) => sum + x.outputTokens, 0),
       ...(parts.some((x) => (x.tokenRecordFailures ?? 0) > 0)

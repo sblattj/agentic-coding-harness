@@ -12,13 +12,15 @@
 //   <sessionId>/subagents/agent-*.jsonl, deduped on message id + request id
 //   exactly as `ach watch` does), emitted as non-negative per-model DELTAS on
 //   every poll. The deltas sum to the parseClaudeSession totals, so the
-//   RunRecord matches what `ach watch` reports for the session.
+//   RunRecord matches what `ach watch` reports for the session. A model with two
+//   price steps gets its deltas per request instead, because the step depends on
+//   the length of each request's prompt.
 // - turn ends: Claude Code writes {type:"system", subtype:"turn_duration"}
 //   when a turn finishes. `--then` waits on that marker.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
-import { parseClaudeSession } from "../monitors/transcripts.ts";
+import { parseClaudeSession, parseClaudeSessionFiles } from "../monitors/transcripts.ts";
 import type { AgentEvent, CanonicalTokenRecord } from "../core/types.ts";
 import { homeDir } from "../core/home.ts";
 
@@ -62,19 +64,46 @@ function zero(): ModelTotals {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0 };
 }
 
+function addRecord(t: ModelTotals, r: Awaited<ReturnType<typeof parseClaudeSession>>[number]): void {
+  t.input += r.input;
+  t.output += r.output;
+  t.cacheRead += r.cacheRead;
+  t.cacheWrite += r.cacheWrite;
+  t.cacheWrite1h += r.cacheWrite1h ?? 0;
+  t.reasoning += r.reasoning;
+}
+
 /** Per-model totals of a session, the way `ach watch` groups them. */
 export async function sessionTotalsByModel(dir: string, sessionId: string): Promise<Map<string, ModelTotals>> {
   const out = new Map<string, ModelTotals>();
   for (const r of await parseClaudeSession(dir, sessionId)) {
     const key = r.model ?? "unknown";
     const t = out.get(key) ?? zero();
-    t.input += r.input;
-    t.output += r.output;
-    t.cacheRead += r.cacheRead;
-    t.cacheWrite += r.cacheWrite;
-    t.cacheWrite1h += r.cacheWrite1h ?? 0;
-    t.reasoning += r.reasoning;
+    addRecord(t, r);
     out.set(key, t);
+  }
+  return out;
+}
+
+interface UsageGroup {
+  model: string;
+  totals: ModelTotals;
+  /** Set when the group is one request. */
+  requestPromptTokens?: number;
+}
+
+/** Session totals per model, or per request for the models `perRequest` names. */
+async function sessionUsageGroups(dir: string, sessionId: string, perRequest: (model: string) => boolean): Promise<Map<string, UsageGroup>> {
+  const out = new Map<string, UsageGroup>();
+  for (const { file, records } of await parseClaudeSessionFiles(dir, sessionId)) {
+    records.forEach((r, i) => {
+      const model = r.model ?? "unknown";
+      const single = r.requestPromptTokens !== undefined && perRequest(model);
+      const key = single ? `${model}\0${file}\0${i}` : model;
+      const g = out.get(key) ?? { model, totals: zero(), ...(single ? { requestPromptTokens: r.requestPromptTokens } : {}) };
+      addRecord(g.totals, r);
+      out.set(key, g);
+    });
   }
   return out;
 }
@@ -227,6 +256,8 @@ export interface TranscriptTailOptions {
   root?: string;
   /** Poll interval, ms (default 1000). */
   pollMs?: number;
+  /** Models whose usage is emitted per request: those with two price steps. Default: none. */
+  perRequest?: (model: string) => boolean;
   onEvent: (e: AgentEvent) => void;
   /** Called once per end-of-turn marker, with the running count. */
   onTurnEnd?: (count: number) => void;
@@ -359,12 +390,13 @@ export class TranscriptTail {
 
   async #emitUsage(): Promise<void> {
     const dir = path.dirname(this.#file!);
-    const totals = await sessionTotalsByModel(dir, this.#opts.sessionId);
+    const groups = await sessionUsageGroups(dir, this.#opts.sessionId, this.#opts.perRequest ?? (() => false));
     const now = Date.now();
-    for (const [model, t] of totals) {
-      const delta = usageDelta(model, t, this.#emitted.get(model), this.#opts.sessionId, now);
-      this.#emitted.set(model, { ...t });
+    for (const [key, g] of groups) {
+      const delta = usageDelta(g.model, g.totals, this.#emitted.get(key), this.#opts.sessionId, now);
+      this.#emitted.set(key, { ...g.totals });
       if (delta === null) continue;
+      if (g.requestPromptTokens !== undefined) delta.requestPromptTokens = g.requestPromptTokens;
       this.#opts.onEvent({ type: "usage", agent: "claude", sessionId: this.#opts.sessionId, usage: delta, timestamp: now });
     }
   }

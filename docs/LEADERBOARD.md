@@ -116,6 +116,7 @@ Row fields (every row has every field; `null` means not known, never omitted):
 | `avgCostUsd` | number or null | mean USD per run; `null` when any run in the row is unpriced |
 | `medianCostUsd` | number or null | median USD per run; `null` under the same rule |
 | `unpricedRuns` | number | runs with no trustworthy USD value |
+| `estimatedRuns` | number, optional | runs whose cost is only an estimate ([PROVENANCE.md](PROVENANCE.md#cost-estimates)); present only when > 0 |
 | `avgTotalTokens` | number | mean input + output tokens per run |
 | `medianTotalTokens` | number | median input + output tokens per run |
 | `avgDurationMs` | number | mean wall time (end minus start), ms |

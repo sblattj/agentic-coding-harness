@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { normalizeAuto } from './normalize.js';
-import { createPricer, isVendorMetered, pricedSources, sortModelCosts, type Pricer } from './pricing.js';
+import { createPricer, isVendorMetered, priceDetail, sortModelCosts, type Pricer } from './pricing.js';
 import { notifyRunEnd, type NotifyExec } from './notify.ts';
 import { sumWebhookTokens, type EventWebhook } from './event-webhook.ts';
 import { writeRunRecord, type RunRecord } from './registry.ts';
@@ -89,6 +89,7 @@ function fromPreNormalized(agent: string, u: CanonicalTokenRecord, timestamp: nu
     cacheReadTokens: u.cacheReadTokens ?? u.cachedTokens ?? 0,
     cacheWriteTokens: u.cacheWriteTokens ?? 0,
     ...(u.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: u.cacheWrite1hTokens } : {}),
+    ...(u.requestPromptTokens !== undefined ? { requestPromptTokens: u.requestPromptTokens } : {}),
     ...(u.reasoningTokens !== undefined ? { reasoningTokens: u.reasoningTokens } : {}),
     ...(u.costUsd !== undefined ? { costUsd: u.costUsd } : {}),
     // Producer extras ride through untouched: the kiro MITM tap carries its
@@ -665,7 +666,9 @@ export function createDriver(options: DriverOptions): Driver {
         let costFromReported = false;
         let costFromComputed = false;
         // Per-model cost split (#67) across every priced usage record.
-        const modelCosts = new Map<string, { costUsd: number | null; tokens: number }>();
+        const modelCosts = new Map<string, { costUsd: number | null; tokens: number; estimated?: true }>();
+        // Why the cost is only an estimate (a total over a two-step model's limit); empty = it is not.
+        const costEstimates = new Set<string>();
 
         // --- wall-clock / idle budget timers ---
         // Armed right after launch (wallMs measures from launch) and the idle
@@ -745,6 +748,7 @@ export function createDriver(options: DriverOptions): Driver {
           totals.costUsd = cumulativeCost;
           if (costFromReported !== costFromComputed) totals.costSource = costFromReported ? 'reported' : 'computed';
           else delete totals.costSource;
+          if (costEstimates.size > 0) totals.costEstimate = [...costEstimates].join('; ');
           totals.provenance = runTotalsProvenance(totals, rec.usage);
           if (modelCosts.size >= 2) totals.byModel = sortModelCosts(modelCosts);
           try {
@@ -932,6 +936,7 @@ export function createDriver(options: DriverOptions): Driver {
           elapsedMs: Date.now() - start,
           turns: steps,
           costUsd: cumulativeCost,
+          ...(costEstimates.size > 0 ? { costEstimate: [...costEstimates].join('; ') } : {}),
           tokens: sumWebhookTokens(tokens),
         });
         let webhookUsageTimer: ReturnType<typeof setInterval> | null = null;
@@ -1000,11 +1005,13 @@ export function createDriver(options: DriverOptions): Driver {
                   // (cursor `Auto`: no served model) and already warned about:
                   // pricing them would only add an "unknown model" warning.
                 } else {
-                  const cost = pricer.price(normalized);
+                  const priced = priceDetail(pricer, normalized);
+                  const cost = priced.costUsd;
                   for (const m of pricer.priceByModel?.(normalized) ?? []) {
-                    const cur = modelCosts.get(m.model) ?? { costUsd: 0, tokens: 0 };
+                    const cur: { costUsd: number | null; tokens: number; estimated?: true } = modelCosts.get(m.model) ?? { costUsd: 0, tokens: 0 };
                     cur.costUsd = cur.costUsd === null || m.costUsd === null ? null : cur.costUsd + m.costUsd;
                     cur.tokens += m.tokens;
+                    if (m.estimated) cur.estimated = true;
                     modelCosts.set(m.model, cur);
                   }
                   if (Number.isNaN(cost)) {
@@ -1020,9 +1027,12 @@ export function createDriver(options: DriverOptions): Driver {
                   } else {
                     cumulativeCost += cost;
                     pricerPriced = true;
-                    const src = pricedSources(normalized);
-                    if (src.reported) costFromReported = true;
-                    if (src.computed) costFromComputed = true;
+                    if (priced.reported) costFromReported = true;
+                    if (priced.computed) costFromComputed = true;
+                    if (priced.estimate !== undefined && !costEstimates.has(priced.estimate)) {
+                      costEstimates.add(priced.estimate);
+                      warnings.push(`pricing: cost is an estimate: ${priced.estimate}`);
+                    }
                   }
                 }
               }
@@ -1328,6 +1338,7 @@ export function createDriver(options: DriverOptions): Driver {
           // strings); below `full` only their numbers and structural fields stay.
           tokens: captureFull ? tokens : stripContent(tokens),
           totalCost: cumulativeCost,
+          ...(costEstimates.size > 0 ? { costEstimate: [...costEstimates].join('; ') } : {}),
           durationMs: Date.now() - start,
           exitStatus,
           warnings,
@@ -1349,7 +1360,7 @@ export function createDriver(options: DriverOptions): Driver {
         await settleArtifacts(exitStatusToRunStatus(exitStatus, budgetTripKind), result);
         // Run lifecycle notification (#63): fired only here, after the RunRecord
         // (finalizeRunRecord) and status.json are durable. Metadata only.
-        notifyRunEnd({ runId, agent: agentName, ...(captureFull ? { prompt: parsed.prompt } : {}), exitStatus, costUsd: cumulativeCost }, options.notify);
+        notifyRunEnd({ runId, agent: agentName, ...(captureFull ? { prompt: parsed.prompt } : {}), exitStatus, costUsd: cumulativeCost, ...(costEstimates.size > 0 ? { costEstimated: true } : {}) }, options.notify);
         // #64: exit event with the full verdict and cost summary, built from the
         // settled RunResult; then a bounded flush. Nothing below touches `result`.
         postWebhook('exit', () => ({
@@ -1363,6 +1374,7 @@ export function createDriver(options: DriverOptions): Driver {
           cost: {
             usd: cumulativeCost,
             usdAvailable: usage.usd.available,
+            ...(result.costEstimate !== undefined ? { estimate: result.costEstimate } : {}),
             ...(costFromReported !== costFromComputed ? { source: costFromReported ? 'reported' : 'computed' } : {}),
             ...(modelCosts.size >= 2 ? { byModel: sortModelCosts(modelCosts) } : {}),
             ...(usage.credits.available && usage.credits.value !== undefined ? { credits: usage.credits.value } : {}),

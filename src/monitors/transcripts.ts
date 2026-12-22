@@ -57,6 +57,8 @@ export interface CanonicalTokenRecord {
    * .ephemeral_1h_input_tokens, issue #105). Absent when the source has no split.
    */
   cacheWrite1h?: number;
+  /** Whole prompt length of the one model request this record is (see core/types.ts); absent for a total. */
+  requestPromptTokens?: number;
   /** Thinking/reasoning tokens (subset of output). */
   reasoning: number;
   /** Working directory the session ran in, when the source records it (claude line `cwd`, codex session_meta). */
@@ -123,8 +125,10 @@ const ClaudeUsageSchema = z.object({
     (v) => (typeof v === "object" && v !== null && !Array.isArray(v) ? v : undefined),
     z.object({ ephemeral_1h_input_tokens: z.number().nullish() }).optional(),
   ),
-  // usage.iterations[] (if present) is deliberately NOT declared: reading it
-  // would double-count tokens already covered by the top-level fields.
+  // Only the LENGTH of usage.iterations[] is read (several model calls in one
+  // message = not a single request). Its tokens are never read: they are
+  // already covered by the top-level fields.
+  iterations: z.preprocess((v) => (Array.isArray(v) ? v : undefined), z.array(z.unknown()).optional()),
   output_tokens_details: z
     .object({ thinking_tokens: z.number().nullish() })
     .nullish(),
@@ -183,6 +187,10 @@ export async function parseClaudeTranscript(
         ? { cacheWrite1h: usage.cache_creation.ephemeral_1h_input_tokens }
         : {}),
       reasoning: usage.output_tokens_details?.thinking_tokens ?? 0,
+      // One message is one request, unless it lists several model calls.
+      ...((usage.iterations?.length ?? 0) > 1
+        ? {}
+        : { requestPromptTokens: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) }),
       ...(rec.cwd ? { cwd: rec.cwd } : {}),
     });
   }
@@ -199,10 +207,18 @@ export async function parseClaudeSession(
   dir: string,
   sessionId: string,
 ): Promise<CanonicalTokenRecord[]> {
-  const records: CanonicalTokenRecord[] = [];
+  return (await parseClaudeSessionFiles(dir, sessionId)).flatMap((f) => f.records);
+}
+
+/** {@link parseClaudeSession} per file. Within a file a record keeps its position as the file grows. */
+export async function parseClaudeSessionFiles(
+  dir: string,
+  sessionId: string,
+): Promise<Array<{ file: string; records: CanonicalTokenRecord[] }>> {
+  const out: Array<{ file: string; records: CanonicalTokenRecord[] }> = [];
   const main = join(dir, `${sessionId}.jsonl`);
   if (existsSync(main)) {
-    records.push(...(await parseClaudeTranscript(main)));
+    out.push({ file: main, records: await parseClaudeTranscript(main) });
   }
   const subDir = join(dir, sessionId, "subagents");
   if (existsSync(subDir)) {
@@ -210,10 +226,10 @@ export async function parseClaudeSession(
       .filter((f) => SUBAGENT_FILE_RE.test(f))
       .sort();
     for (const f of files) {
-      records.push(...(await parseClaudeTranscript(join(subDir, f))));
+      out.push({ file: join(subDir, f), records: await parseClaudeTranscript(join(subDir, f)) });
     }
   }
-  return records;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1217,6 +1233,7 @@ export function toCanonicalTokenRecord(
     cacheReadTokens: record.cacheRead,
     cacheWriteTokens: record.cacheWrite,
     ...(record.cacheWrite1h !== undefined ? { cacheWrite1hTokens: record.cacheWrite1h } : {}),
+    ...(record.requestPromptTokens !== undefined ? { requestPromptTokens: record.requestPromptTokens } : {}),
     reasoningTokens: record.reasoning,
     ...(Number.isFinite(ts) ? { timestamp: ts } : {}),
     ...(record.costUsd !== undefined ? { costUsd: record.costUsd } : {}),

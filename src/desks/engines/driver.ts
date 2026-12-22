@@ -409,6 +409,7 @@ export class DriverEngine implements Engine {
           data: {
             ...u,
             costUsd: result.totalCost,
+            ...(result.costEstimate !== undefined ? { costEstimate: result.costEstimate } : {}),
             messageId: runId,
             // The turn's own run already wrote these token records (see UsageSample.recorded).
             recorded: true,

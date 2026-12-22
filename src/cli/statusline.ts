@@ -22,6 +22,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
 import { stateDir } from "../core/store.ts";
+import { markerFor } from "../core/provenance.ts";
 import { fmtUsd } from "./lib.ts";
 import {
   StatusSnapshotSchema,
@@ -175,7 +176,7 @@ export async function renderStatusline(o: StatuslineOptions): Promise<Statusline
   const parts = [
     input.modelName ?? input.modelId ?? "n/a",
     `session ${input.sessionCostUsd === undefined ? "n/a" : fmtUsd(input.sessionCostUsd)}`,
-    `today ${snap ? fmtUsd(snap.today.costUsd) + ((snap.today.unpricedRecords ?? 0) > 0 ? ` (+${snap.today.unpricedRecords} unpriced)` : "") : "n/a"}`,
+    `today ${snap ? fmtUsd(snap.today.costUsd) + (snap.today.estimatedRecords ? markerFor("estimated") : "") + ((snap.today.unpricedRecords ?? 0) > 0 ? ` (+${snap.today.unpricedRecords} unpriced)` : "") : "n/a"}`,
     `block ${snap && snap.block.costUsd !== null ? fmtUsd(snap.block.costUsd) : "n/a"}`,
   ];
   // Budget is re-derived from the CURRENT env against the (possibly cached)
@@ -184,7 +185,7 @@ export async function renderStatusline(o: StatuslineOptions): Promise<Statusline
     const b = deriveBudget(snap.today.costUsd, budgetUsd);
     if (b.configured) {
       const marker = b.state === "exceeded" ? " [OVER BUDGET]" : b.state === "near" ? " [NEAR LIMIT]" : "";
-      parts.push(`budget ${signedUsd(b.remainingUsd)} left${marker}`);
+      parts.push(`budget ${signedUsd(b.remainingUsd)} left${snap.today.estimatedRecords ? markerFor("estimated") : ""}${marker}`);
     }
   }
   const segment = parts.join(" · ");

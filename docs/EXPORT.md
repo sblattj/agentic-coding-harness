@@ -38,13 +38,14 @@ RFC 4180: a header row, CRLF line ends, and a field quoted when it holds a comma
 LF (quotes doubled). Columns:
 
 ```
-section,key,subkey,records,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,reasoningTokens,costUsd,costSource,unpricedRecords
+section,key,subkey,records,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,reasoningTokens,costUsd,costSource,unpricedRecords,estimatedRecords
 ```
 
 One row per aggregation bucket in `stats.json`: `total` (empty key), then one row per entry of
 `byAgent`, `byDay` / `byWeek` / `byMonth`, `byModel`, `sources`, `origins`, `byProject`,
 `byBranch`, `byPr`, `byDesk`, whichever are present, and one row per (model, day) of
-`byModelDay` (`subkey` = the day). An unpriced cost (`null` in JSON) is an empty field. The rows
+`byModelDay` (`subkey` = the day). An unpriced cost (`null` in JSON) is an empty field, and so is
+`estimatedRecords` when no cost in the row is an estimate. The rows
 are read from the `stats.json` object, never aggregated a second time. Non-token rollups
 (`runOutcomes`, `runs`, `pace`) stay in `stats.json`.
 

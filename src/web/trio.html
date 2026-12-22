@@ -483,7 +483,8 @@ function provOf(r) {
   var out = {};
   var usdKnown = !(r.usage && r.usage.usd && r.usage.usd.available === false);
   if (usdKnown) {
-    if (t.costSource) out.costUsd = t.costSource;
+    if (t.costEstimate) out.costUsd = "estimated";
+    else if (t.costSource) out.costUsd = t.costSource;
     else if (t.costUsd > 0) out.costUsd = "computed";
   }
   if (t.contextTokens != null) out.contextTokens = "estimated";
@@ -528,6 +529,7 @@ function costView(r, o) {
   var p = fromRec ? provOf(r).costUsd : undefined;
   var mark = p ? PROV_MARK[p] || "" : "";
   var title = fromRec ? (p ? PROV_TITLE[p] : "run record total") : "sum of the run's usage events";
+  if (fromRec && r.totals.costEstimate) title += ": " + r.totals.costEstimate;
   var alt = null;
   var s = o.totalCostUsd;
   if (fromRec && s != null && isFinite(s) && Math.abs(s - v) > Math.max(0.0005, 0.005 * Math.max(Math.abs(s), Math.abs(v)))) {
@@ -866,7 +868,7 @@ function chartMove(e) {
   cu.setAttribute("cx", xx); cu.setAttribute("cy", yu);
   var tip = $("tip");
   tip.style.display = "block";
-  tip.textContent = "+" + S(p.tMs) + " \u00b7 " + K(tokOf(p)) + " tok \u00b7 " + USD(costUnavailable() ? null : p.costUsd);
+  tip.textContent = "+" + S(p.tMs) + " \u00b7 " + K(tokOf(p)) + " tok \u00b7 " + USD(costUnavailable() ? null : p.costUsd) + (!costUnavailable() && p.costUsd != null && rec && rec.totals && rec.totals.costEstimate ? PROV_MARK.estimated : "");
   tip.style.left = Math.min(76, Math.max(2, fx * 100)) + "%";
 }
 function chartLeave() {

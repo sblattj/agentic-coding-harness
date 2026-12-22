@@ -140,6 +140,7 @@ the judge records an error naming the capture mode instead of launching.
 
 `judge`: `status` (`scored` | `error`), `score`, `criteria`, `weights`, `summary`, `error`,
 `judgeRunId`, `attempts[]`, `agent`, `model`, `rubric` (`path`, `sha256`), `tokens`, `costUsd`,
+`costEstimate` (only when the cost is an estimate: the reason),
 `limits` (`maxTokens`, `wallMs`, `retries`), `transcriptTruncated`, `at`.
 
 `outcome`: `status`, `score`, `pass`, `failedBy`, `threshold`, `weight`, `judge`, `verify`, `error`, `at`.

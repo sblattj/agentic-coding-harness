@@ -76,6 +76,8 @@ export interface RunRecord {
     costUsd: number;
     /** Which cost path fed costUsd (issue #28); absent when both or neither did. */
     costSource?: "reported" | "computed";
+    /** Why costUsd is only an estimate (a run total over a two-step model's price limit); absent = it is not one. */
+    costEstimate?: string;
     /** Desk host meter: tokens were seen but no cost could be priced (unknown model), so costUsd 0 means unknown, not free. */
     costUnpriced?: boolean;
     credits?: number;
@@ -87,7 +89,7 @@ export interface RunRecord {
      * Per-model cost split (#67), present only when the run used 2+ models,
      * ordered by cost desc (unpriced last). costUsd null = unpriced model.
      */
-    byModel?: Array<{ model: string; costUsd: number | null; tokens: number }>;
+    byModel?: Array<{ model: string; costUsd: number | null; tokens: number; estimated?: true }>;
   };
   lastEvent?: string; // one-line preview of the latest event
   lastEventAt?: number; // ms epoch of the latest agent event (#74 idle alerts); unlike updatedAt, a keepalive write never moves it
@@ -220,11 +222,12 @@ const TotalsSchema = z.object({
   cacheWriteTokens: z.number(),
   costUsd: z.number(),
   costSource: z.enum(["reported", "computed"]).optional(),
+  costEstimate: z.string().optional(),
   costUnpriced: z.boolean().optional(),
   credits: z.number().optional(),
   contextTokens: z.number().optional(),
   provenance: z.record(z.string(), z.enum(PROVENANCE_CLASSES)).optional(),
-  byModel: z.array(z.object({ model: z.string(), costUsd: z.number().nullable(), tokens: z.number() })).optional(),
+  byModel: z.array(z.object({ model: z.string(), costUsd: z.number().nullable(), tokens: z.number(), estimated: z.literal(true).optional() })).optional(),
 });
 
 export const RunRecordSchema = z.object({

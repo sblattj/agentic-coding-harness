@@ -113,6 +113,14 @@ export interface CanonicalTokenRecord {
    * split; the pricer then bills every write at the 5m rate.
    */
   cacheWrite1hTokens?: number;
+  /**
+   * Whole prompt length (input + cache reads + cache writes) of the ONE model
+   * request these tokens belong to; the record may hold only a part of that
+   * request (a later output-only delta). A model with two price steps picks its
+   * step from this. Absent = the record is a total, or may be, and a cost over
+   * the limit is an estimate.
+   */
+  requestPromptTokens?: number;
   reasoningTokens?: number;
   costUsd?: number;
   /** @deprecated Legacy alias: prompt = uncached input + cache slices. */
@@ -137,6 +145,7 @@ export const CanonicalTokenRecordSchema = z
     cacheReadTokens: z.number().default(0),
     cacheWriteTokens: z.number().default(0),
     cacheWrite1hTokens: z.number().optional(),
+    requestPromptTokens: z.number().optional(),
     reasoningTokens: z.number().optional(),
     costUsd: z.number().optional(),
     promptTokens: z.number().optional(),
@@ -205,6 +214,8 @@ export interface AdapterTokenRecord {
   cacheReadTokens: number;
   /** Tokens written to the provider cache (0 when the CLI does not report it). */
   cacheWriteTokens: number;
+  /** Whole prompt length when these tokens are exactly one model request; absent for a total. */
+  requestPromptTokens?: number;
   /** Completion/output tokens. */
   outputTokens: number;
   /** Tokens spent on hidden reasoning, when the CLI reports it. */
@@ -1509,6 +1520,8 @@ export interface RunResult {
   eventSummary?: RunEventSummary;
   tokens: CanonicalTokenRecord[];
   totalCost: number;
+  /** Why totalCost is only an estimate (a two-step price whose step is not known); absent = it is not one. */
+  costEstimate?: string;
   durationMs: number;
   exitStatus: ExitStatus;
   warnings: string[];
@@ -1608,6 +1621,7 @@ export const RunResultSchema = z.object({
     .optional(),
   tokens: z.array(CanonicalTokenRecordSchema),
   totalCost: z.number(),
+  costEstimate: z.string().optional(),
   durationMs: z.number(),
   exitStatus: z.enum([
     "success",

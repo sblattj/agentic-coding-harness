@@ -19,6 +19,8 @@ export interface UsageWindowRecord {
   reasoningTokens?: number;
   /** Undefined when the record has no price (unknown model): contributes no cost. */
   costUsd?: number;
+  /** Why costUsd is only an estimate; undefined = it is not one. */
+  costEstimate?: string;
 }
 
 const HOUR_MS = 3_600_000;
@@ -80,6 +82,8 @@ export interface UsageBlock {
   costUsd: number;
   /** Records with no price: their tokens count, their cost is unknown. */
   unpricedRecords: number;
+  /** Records whose cost is only an estimate; absent when there are none. */
+  estimatedRecords?: number;
   /** now ∈ [start, end). */
   active: boolean;
   /** Burn rate + block-end projection for the active block; null otherwise. */
@@ -139,6 +143,7 @@ function finishBlock(
   let cacheWriteTokens = 0;
   let costUsd = 0;
   let unpriced = 0;
+  let estimated = 0;
   for (const r of recs) {
     inputTokens += r.inputTokens;
     outputTokens += r.outputTokens;
@@ -146,6 +151,7 @@ function finishBlock(
     cacheWriteTokens += r.cacheWriteTokens;
     if (r.costUsd === undefined || !Number.isFinite(r.costUsd)) unpriced += 1;
     else costUsd += r.costUsd;
+    if (r.costEstimate !== undefined) estimated += 1;
   }
   const endMs = startMs + BLOCK_MS;
   const tokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
@@ -163,6 +169,7 @@ function finishBlock(
     tokens,
     costUsd: round6(costUsd),
     unpricedRecords: unpriced,
+    ...(estimated > 0 ? { estimatedRecords: estimated } : {}),
     active,
     projection: null,
   };
@@ -223,6 +230,8 @@ export interface PaceWindow {
   records: number;
   usdPerHour: number | null;
   tokensPerMinute: number | null;
+  /** True when usdPerHour rests on a cost that is only an estimate. */
+  estimated?: true;
   /** ISO time the budget is hit at this rate; null when no budget, no rate,
    *  rate 0, or the budget is already exhausted. */
   etaBudgetHit: string | null;
@@ -234,6 +243,8 @@ export interface Pace {
   spentUsd: number | null;
   /** null when no budget is set; "exhausted" once spent >= budget. */
   budget: "ok" | "exhausted" | null;
+  /** True when spentUsd is partly an estimate. */
+  estimated?: true;
   windows: Record<PaceWindowName, PaceWindow>;
 }
 
@@ -242,6 +253,8 @@ export interface PaceOptions {
   budgetUsd?: number;
   /** What counts as spent against the budget (the caller defines the scope). */
   spentUsd?: number;
+  /** True when part of spentUsd is only an estimate. */
+  spentEstimated?: boolean;
   /** Observation start (e.g. a run's startedAt): shortens the denominator when
    *  the observation is younger than the window. Undefined = full window. */
   sinceMs?: number;
@@ -281,6 +294,7 @@ export function computePace(records: Iterable<UsageWindowRecord>, opts: PaceOpti
     const effectiveMs = sinceMs === undefined ? windowMs : Math.max(0, Math.min(windowMs, now - sinceMs));
     let n = 0;
     let priced = 0;
+    let estimated = false;
     let cost = 0;
     let tokens = 0;
     for (const { t, r } of dated) {
@@ -290,6 +304,7 @@ export function computePace(records: Iterable<UsageWindowRecord>, opts: PaceOpti
       if (r.costUsd !== undefined && Number.isFinite(r.costUsd)) {
         priced += 1;
         cost += r.costUsd;
+        if (r.costEstimate !== undefined) estimated = true;
       }
     }
     const usdPerHour = n > 0 && priced > 0 && effectiveMs > 0 ? round6(cost / (effectiveMs / HOUR_MS)) : null;
@@ -300,6 +315,7 @@ export function computePace(records: Iterable<UsageWindowRecord>, opts: PaceOpti
       records: n,
       usdPerHour,
       tokensPerMinute,
+      ...(estimated ? { estimated: true as const } : {}),
       etaBudgetHit: eta(now, usdPerHour, budgetUsd, spentUsd),
     };
   }
@@ -308,6 +324,7 @@ export function computePace(records: Iterable<UsageWindowRecord>, opts: PaceOpti
     budgetUsd: budgetUsd ?? null,
     spentUsd: spentUsd === undefined ? null : round6(spentUsd),
     budget: budgetState(budgetUsd, spentUsd),
+    ...(opts.spentEstimated ? { estimated: true as const } : {}),
     windows,
   };
 }

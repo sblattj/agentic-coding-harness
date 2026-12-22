@@ -164,6 +164,7 @@ export const STATS_CSV_COLUMNS = [
   "costUsd",
   "costSource",
   "unpricedRecords",
+  "estimatedRecords",
 ] as const;
 
 function isBucket(v: unknown): v is Record<string, unknown> {

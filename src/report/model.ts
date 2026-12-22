@@ -174,7 +174,7 @@ export function toLoadedRun(
   const tokensUnavailable = usage?.tokens.available === false;
   const usdUnavailable = usage?.usd.available === false;
   const costUsd = usdUnavailable ? undefined : hasCost ? (costSum as number) : totalCost;
-  const costProvenance: Provenance | undefined = costUsd === undefined ? undefined : hasCost ? "reported" : "computed";
+  const costProvenance: Provenance | undefined = costUsd === undefined ? undefined : typeof (result as { costEstimate?: unknown }).costEstimate === "string" ? "estimated" : hasCost ? "reported" : "computed";
   const events = Array.isArray(result.events) ? result.events : [];
   // A malformed verdict is treated as "not scored" rather than guessed at.
   const parsedVerify = VerifyResultSchema.safeParse((result as { verify?: unknown }).verify);
@@ -321,6 +321,7 @@ export function loadedRunFromRecord(rec: RunRecord, dir: string, label: string):
       events: [],
       tokens: [],
       totalCost: costUsd ?? 0,
+      ...(costUsd !== undefined && t?.costEstimate !== undefined ? { costEstimate: t.costEstimate } : {}),
       durationMs: Math.max(0, end - rec.startedAt),
       exitStatus,
       warnings: [],
@@ -336,7 +337,11 @@ export function loadedRunFromRecord(rec: RunRecord, dir: string, label: string):
     cacheWriteTokens: t?.cacheWriteTokens ?? 0,
     reasoningTokens: 0,
     costUsd,
-    ...(costUsd !== undefined && t?.costSource !== undefined ? { costProvenance: t.costSource } : {}),
+    ...(costUsd !== undefined && t?.costEstimate !== undefined
+      ? { costProvenance: "estimated" as const }
+      : costUsd !== undefined && t?.costSource !== undefined
+        ? { costProvenance: t.costSource }
+        : {}),
     credits: t?.credits ?? null,
     task: rec.promptPreview ?? null,
     ...(rec.variant !== undefined ? { variant: rec.variant } : {}),
