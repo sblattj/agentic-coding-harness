@@ -43,7 +43,7 @@ function line(sessionId: string, ageMs: number, n: number, input: number, output
     cwd,
     message: {
       id: `msg-${sessionId}-${n}`,
-      model: "claude-sonnet-4-5",
+      model: "claude-sonnet-4-6",
       usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: 10 * n, cache_creation_input_tokens: 5 },
     },
   };

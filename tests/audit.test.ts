@@ -61,7 +61,7 @@ class ScriptedAdapter implements AgentAdapter {
   }
 }
 
-const SONNET = "claude-sonnet-4-5-20250929";
+const SONNET = "claude-sonnet-4-6";
 
 /** The claude adapter's wire: {type:'usage', usage:<pre-normalized>, data:<raw>}
  *  (houseEventToCore in src/adapters/shared.ts). `usageOverride` lets a test

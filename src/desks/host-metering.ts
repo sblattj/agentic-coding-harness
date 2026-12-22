@@ -205,13 +205,13 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
 
   const checkBudget = (): void => {
     if (spec.budgetUsd === undefined || spec.budgetUsd <= 0) return;
-    const cost = sums().knownCostUsd;
+    const { knownCostUsd: cost, costEstimate } = sums();
     if (cost === null) return;
     if (cost >= spec.budgetUsd) budgetCrossed = true;
     if (runAlerts === null) return;
-    const fired = runAlerts.observe("usd", cost);
+    const fired = runAlerts.observe("usd", cost, costEstimate);
     if (fired.length === 0) return;
-    const rows: RunAlert[] = fired.map((a) => ({ at: a.at, family: a.family, metric: a.metric, threshold: a.threshold, value: a.value, limit: a.limit }));
+    const rows: RunAlert[] = fired.map((a) => ({ ...a }));
     const cur = readRunRecord(stateDir, runId);
     patchRunRecord(stateDir, runId, {
       alerts: [...(cur?.alerts ?? []), ...rows],

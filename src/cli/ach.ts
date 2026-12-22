@@ -112,7 +112,7 @@ import { cachePanel, cachePanelsBySession, fmtCacheTtl, type CacheSample } from 
 import { createPricer, joinEstimates, priceDetail, pricingMeta, pricingStaleNotice } from "../core/pricing.ts";
 import { OfflineViolation, installOfflineGuard } from "../core/offline.ts";
 import { autoUpdateNotice, checkForUpdate, formatUpdateResult } from "./update-check.ts";
-import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, orderedExtraArgs, resolveDirFlags, wantsHelp } from "./lib.ts";
+import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, noCostKnown, orderedExtraArgs, resolveDirFlags, wantsHelp } from "./lib.ts";
 import { runLatency } from "../core/latency.ts";
 import {
   aggregateDims,
@@ -1687,7 +1687,7 @@ async function cmdWatch(rest: string[]): Promise<number> {
   // #64: the envelope runId for watch posts: one id per watch process (watch
   // owns no run); each payload names the agent session it summarizes.
   const watchId = `watch-${randomUUID()}`;
-  type WatchTotals = { agent: string; sessionId: string; model: string | null; input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number; vendorCost?: number; vendorMetered?: boolean; stepCost?: number; costEstimate?: string };
+  type WatchTotals = { agent: string; sessionId: string; model: string | null; input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number; vendorCost?: number; vendorMetered?: boolean; stepCost?: number; costEstimate?: string; estimatedCost?: number };
   const seenByFile = new Map<string, Map<string, WatchTotals>>();
   const seenOpencode = new Set<string>();
   const pricer = createPricer();
@@ -1803,7 +1803,10 @@ async function cmdWatch(rest: string[]): Promise<number> {
             ...(rec.costUsd !== undefined ? { costUsd: rec.costUsd } : {}),
           });
           value.stepCost = (value.stepCost ?? 0) + priced.costUsd;
-          if (priced.estimate !== undefined) value.costEstimate = joinEstimates(value.costEstimate, priced.estimate);
+          if (priced.estimate !== undefined) {
+            value.costEstimate = joinEstimates(value.costEstimate, priced.estimate);
+            value.estimatedCost = (value.estimatedCost ?? 0) + priced.costUsd;
+          }
         }
         map.set(key, value);
       };
@@ -1827,7 +1830,8 @@ async function cmdWatch(rest: string[]): Promise<number> {
         const priced = value.vendorMetered ? (value.vendorCost !== undefined ? vendorCost! : NaN) : value.stepCost !== undefined ? Math.max(0, value.stepCost - (before?.stepCost ?? 0)) : value.model ? pricer.price({ model: value.model, sessionId: value.sessionId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens }) : NaN;
         bump({ agent: value.agent, sessionId: value.sessionId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
           ...(Number.isFinite(priced) ? { costUsd: priced } : {}),
-          ...(value.costEstimate !== undefined ? { costEstimate: value.costEstimate } : {}) }, w.root);
+          // Only when this change holds an estimated cost, not when an earlier one did.
+          ...(value.costEstimate !== undefined && value.estimatedCost !== before?.estimatedCost ? { costEstimate: value.costEstimate } : {}) }, w.root);
       }
       seenByFile.set(w.file, totals);
       offsets.files[w.file] = fingerprint;
@@ -2438,17 +2442,17 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
   const mapView = (m: Record<string, typeof agg.totals>, pm: Record<string, ProvenanceMap>) =>
     Object.fromEntries(Object.entries(m).map(([k, b]) => [k, { ...view(b), provenance: pm[k] ?? {} }]));
 
-  const sparkValues =
-    sparkMetric === undefined
-      ? undefined
-      : lastNDays(
-          Object.fromEntries(Object.entries(agg.byDay).map(([d, b]) => [d, { ...b, costUsd: view(b).costUsd ?? 0 }])),
-          SPARK_DAYS,
-          sparkMetric,
-          // The trend ends at the window's last day (today when --until is absent), so quiet
-          // recent days show as low bars instead of dropping off the end.
-          dayKey(window.untilMs !== undefined ? window.untilMs - 1 : Date.now(), timeZone),
-        );
+  // The trend ends at the window's last day (today when --until is absent), so quiet
+  // recent days show as low bars instead of dropping off the end.
+  const sparkDays = (costOf: (b: typeof agg.totals) => number, metric: "cost" | "tokens") =>
+    lastNDays(
+      Object.fromEntries(Object.entries(agg.byDay).map(([d, b]) => [d, { ...b, costUsd: costOf(b) }])),
+      SPARK_DAYS,
+      metric,
+      dayKey(window.untilMs !== undefined ? window.untilMs - 1 : Date.now(), timeZone),
+    );
+  const sparkValues = sparkMetric === undefined ? undefined : sparkDays((b) => view(b).costUsd ?? 0, sparkMetric);
+  const sparkEstimated = sparkMetric === "cost" && sparkDays((b) => b.estimatedRecords ?? 0, "cost").some((n) => n > 0);
   // #83: cache panel (read vs creation vs plain input) with a tier-labeled TTL, overall and per session.
   const cacheSamples: CacheSample[] = records.map((r) => {
     const ms = r.ts ? Date.parse(r.ts) : NaN;
@@ -2503,13 +2507,13 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     );
   } else {
     const line = (label: string, b: CostModeBucket, p: ProvenanceMap | undefined) =>
-      `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd) + markerFor(p?.costUsd)} cacheHit=${fmtCacheHit(cacheHitRatio(b))}${b.unpricedRecords > 0 ? ` unpriced=${fmtInt(b.unpricedRecords)}` : ""}`;
+      `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null || noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd) + markerFor(p?.costUsd)} cacheHit=${fmtCacheHit(cacheHitRatio(b))}${b.unpricedRecords > 0 ? ` unpriced=${fmtInt(b.unpricedRecords)}` : ""}`;
     const sparkText =
       sparkValues === undefined
         ? ""
         : ` spark(${sparkMetric},${SPARK_DAYS}d)=${sparkline(sparkValues, {
             ascii: args.values["no-spark"] || !sparkSupported(),
-            fmt: sparkMetric === "cost" ? fmtUsd : fmtInt,
+            fmt: sparkMetric === "cost" ? (n) => fmtUsd(n) + (sparkEstimated ? markerFor("estimated") : "") : fmtInt,
           })}`;
     process.stdout.write(line("totals", view(agg.totals), prov.total) + ` costMode=${costMode}` + sparkText + "\n");
     for (const reason of costEstimates) process.stdout.write(`${"estimate".padEnd(9)} ${reason}\n`);

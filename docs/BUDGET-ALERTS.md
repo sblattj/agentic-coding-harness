@@ -93,6 +93,10 @@ The last fire time for each `(source, threshold)` pair is stored in:
 | claude, codex, gemini, opencode | yes (where the model is priced) | yes | yes |
 | kiro | **n/a**: kiro bills in credits and nothing maps credits to USD, so the harness cost stays 0 and a usd alert can never fire | yes | yes |
 
+A usd alert fires on ach's own running cost. When that cost is only an estimate
+([PROVENANCE.md](PROVENANCE.md#cost-estimates)), the alert says so and carries the reason in
+`costEstimate`; the real cost may already be higher.
+
 An unpriced model contributes nothing to the cost, so a usd alert cannot fire
 for it. The harness does not estimate a price.
 

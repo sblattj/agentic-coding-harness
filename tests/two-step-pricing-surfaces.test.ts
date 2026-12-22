@@ -2,7 +2,7 @@
 // limit) is only an estimate. Every place that shows it says so.
 import "./support/no-network.mjs";
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ import { formatLaneStatus } from '../src/cli/desk.ts';
 import { statsCsv } from '../src/cli/export.ts';
 import { buildRunMetrics } from '../src/cli/run-sandbox.ts';
 import { formatRepeatGroupLine, repeatGroupRollup } from '../src/cli/trials.ts';
+import { describeAlert } from '../src/core/budget-alerts.ts';
 import { createDriver } from '../src/core/driver.ts';
 import { modelChipsText } from '../src/core/model-chips.ts';
 import { formatRunNotice } from '../src/core/notify.ts';
@@ -231,6 +232,108 @@ describe('metering', () => {
     await tail.flush();
     tail.stop();
     assert.deepEqual(got.map((u) => [u.requestPromptTokens, u.outputTokens]), [[90_000, 5], [120_001, 1], [120_001, 8]]);
+  });
+});
+
+/** A Claude Code line for message `id`; `iterations` lists the requests behind it. */
+const claudeLine = (id: string, usage: Record<string, unknown>) =>
+  JSON.stringify({ type: 'assistant', sessionId: SID, requestId: id, timestamp: new Date().toISOString(), message: { id, model: HAIKU, content: [], usage } }) + '\n';
+const SID = '11111111-2222-3333-4444-555555555555';
+
+describe('a message rewritten with more iterations', () => {
+  const price = async (prompt: number, split: number[]) => {
+    const root = tmp();
+    mkdirSync(join(root, '-p'), { recursive: true });
+    const file = join(root, '-p', `${SID}.jsonl`);
+    const got: CanonicalTokenRecord[] = [];
+    const tail = new TranscriptTail({ sessionId: SID, root, perRequest: () => true, onEvent: (e) => { if (e.type === 'usage') got.push(e.usage as never); } });
+    writeFileSync(file, claudeLine('a', { input_tokens: prompt, output_tokens: 1, iterations: [{ type: 'message', input_tokens: prompt, output_tokens: 1 }] }));
+    await tail.poll();
+    appendFileSync(file, claudeLine('a', { input_tokens: prompt, output_tokens: 800, iterations: split.map((n) => ({ type: 'message', input_tokens: n, output_tokens: 400 })) }));
+    await tail.poll();
+    await tail.flush();
+    tail.stop();
+    const p = createPricer();
+    return {
+      input: got.reduce((n, u) => n + u.inputTokens, 0),
+      output: got.reduce((n, u) => n + u.outputTokens, 0),
+      cost: got.reduce((n, u) => n + p.price(u), 0),
+      estimates: got.map((u) => p.detail!(u).estimate !== undefined),
+    };
+  };
+  it('is counted once', async () => {
+    const r = await price(60_000, [30_000, 30_000]);
+    assert.deepEqual([r.input, r.output], [60_000, 800]);
+    near(r.cost, 0.006 + 0.0004);
+    assert.deepEqual(r.estimates, [false, false]);
+  });
+  it('its later piece is an estimate when the whole message is over the limit', async () => {
+    const r = await price(150_000, [75_000, 75_000]);
+    assert.deepEqual([r.input, r.output], [150_000, 800]);
+    assert.equal(r.estimates.at(-1), true);
+  });
+});
+
+describe('budget warnings, 5-hour block, trend and watch', () => {
+  const budgetRun = async (usages: Array<Record<string, unknown>>) => {
+    const state = tmp();
+    const driver = createDriver({ adapters: { stub: adapterOf(usages) }, stateDir: state, registry: { stateDir: state } });
+    const result = await driver.run('stub', { prompt: 'x', budget: { usd: 0.012, alerts: [0.5] } } as never);
+    return { result, rec: listRunRecords(state)[0]! };
+  };
+  it('budget alert and exceeded warning', async () => {
+    const e = await budgetRun([TOTAL]);
+    const alert = e.rec.alerts?.find((a) => a.metric === 'usd');
+    assert.match(alert?.costEstimate ?? '', WHY);
+    assert.match(describeAlert(alert!), /≈ of \$0\.0120; cost is an estimate\)/);
+    assert.ok(e.result.warnings.some((w) => /exceeded \(\$0\.0155≈\)/.test(w)), e.result.warnings.join('\n'));
+    const x = await budgetRun([{ ...TOTAL, requestPromptTokens: 150_000 }]);
+    assert.equal('costEstimate' in x.rec.alerts![0]!, false);
+    assert.doesNotMatch(describeAlert(x.rec.alerts![0]!) + x.result.warnings.join(), /≈/);
+  });
+
+  const state = (single: boolean) => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'raw', 'claude'), { recursive: true });
+    writeFileSync(join(dir, 'raw', 'claude', 's.jsonl'), JSON.stringify({ ts: new Date(Date.now() - 60_000).toISOString(), agent: 'claude', sessionId: 's', ...TOTAL, reasoningTokens: 0, ...(single ? { requestPromptTokens: 150_000 } : {}) }) + '\n');
+    return dir;
+  };
+  const env = (dir: string) => ({ ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: dir, HOME: tmp() });
+  const ach = (dir: string, ...args: string[]) => spawnSync('bun', [join(ROOT, 'src/cli/ach.ts'), ...args], { encoding: 'utf8', input: '', env: env(dir) }).stdout;
+  it('status, statusline and stats --spark cost', () => {
+    const e = state(false);
+    const x = state(true);
+    assert.equal(JSON.parse(ach(e, 'status', '--json')).block.estimated, true);
+    assert.equal('estimated' in JSON.parse(ach(x, 'status', '--json')).block, false);
+    assert.match(ach(e, 'status'), /block .*\$0\.0155≈/);
+    assert.match(ach(e, 'statusline', '--no-cache'), /block \$0\.0155≈/);
+    assert.match(ach(e, 'stats', '--state-only', '--spark', 'cost', '--no-spark'), / spark\(cost,\d+d\)=.* max=\$0\.0155≈/);
+    for (const args of [['status'], ['statusline', '--no-cache'], ['stats', '--state-only', '--spark', 'cost', '--no-spark']]) assert.doesNotMatch(ach(x, ...args), /\d≈/);
+  });
+
+  it('ach watch marks the change that holds the estimate, not the ones after it', async () => {
+    const home = tmp();
+    const dir = join(home, '.claude', 'projects', '-p');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${SID}.jsonl`);
+    writeFileSync(file, claudeLine('a', { input_tokens: 150_000, output_tokens: 1, iterations: [{ type: 'message', input_tokens: 75_000 }, { type: 'message', input_tokens: 75_000 }] }));
+    const child = spawn('bun', [join(ROOT, 'src/cli/ach.ts'), 'watch', '--dir', home, '--since', '2026-01-01'], { env: env(tmp()) });
+    let out = '';
+    child.stdout.on('data', (d) => (out += String(d)));
+    const lines = async (n: number) => {
+      const end = Date.now() + 30_000;
+      while (out.split('\n').filter((l) => l.includes(SID.slice(0, 12))).length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+      return out.split('\n').filter((l) => l.includes(SID.slice(0, 12)));
+    };
+    try {
+      assert.match((await lines(1))[0] ?? '', /≈/);
+      appendFileSync(file, claudeLine('b', { input_tokens: 10, output_tokens: 1 }));
+      const l = await lines(2);
+      assert.equal(l.length, 2, out);
+      assert.doesNotMatch(l[1]!, /≈/);
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 });
 

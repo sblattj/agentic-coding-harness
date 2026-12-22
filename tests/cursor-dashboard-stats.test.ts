@@ -118,7 +118,7 @@ describe("ach stats counts imported Cursor dashboard exports (CLI)", () => {
     fs.writeFileSync(
       path.join(stateDir, "raw", "cursor", `${SESSION}.jsonl`),
       JSON.stringify({
-        ts: "2026-10-09T19:03:08.000Z", agent: "cursor", sessionId: SESSION, model: "claude-sonnet-4-5",
+        ts: "2026-10-09T19:03:08.000Z", agent: "cursor", sessionId: SESSION, model: "claude-sonnet-4-6",
         inputTokens: 12182, outputTokens: 289, cacheReadTokens: 19328, cacheWriteTokens: 0, reasoningTokens: 0,
       }) + "\n",
     );

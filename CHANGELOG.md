@@ -7,12 +7,19 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 ### Added
 
 - `claude-haiku-5-5` is priced at Anthropic's list rates, with its 1M context window. It has two price steps. Prompts up to 100,000 tokens: input 0.10, output 0.50, cache read 0.01, 5m cache write 0.125, 1h cache write 0.20 USD per MTok. Longer prompts: 0.50, 2.50, 0.05, 0.625 and 1 for every token of that request.
+- `gpt-5.6`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` and `gpt-6-astra` use their higher price when a request's prompt is over 272,000 tokens, as OpenAI's price page says. Long requests were priced too low before.
 - The price table can hold a second price step per model (`price_step_prompt_tokens` with the `*_above_<N>k_tokens` fields, in the bundled data or a local cost map). The step is chosen per request, by input plus cache reads plus cache writes.
-- When a run reports only totals and they are over a model's limit, the step is unknown. ach then uses the cost the CLI stated, or else marks its own cost as an estimate (`≈`) and says why on every surface that shows it: the run warning, dash, stats, status, desks, web, report, notifications, webhooks and exports. JSON gains `costEstimate` (the reason), `estimatedRecords` and `estimatedRuns`, present only when a cost is an estimate.
+- When a run reports only totals and they are over a model's limit, the step is unknown. ach then uses the cost the CLI stated, or else marks its own cost as an estimate (`≈`) and says why where it shows the cost: run and budget warnings, dash, stats, status, watch, desks, web, report, notifications, webhooks and exports. JSON gains `costEstimate` (the reason), `estimatedRecords`, `estimatedRuns` and `block.estimated`, present only when a cost is an estimate.
 
 ### Changed
 
 - `stats.csv` has a new last column, `estimatedRecords`.
+- `gpt-5.6` and `gpt-5.6-sol` are priced at OpenAI's current list rates: input 5, output 30, cache read 0.50, cache write 6.25 USD per MTok (they were 4, 20, 0.40 and 5, a promotion). Costs ach computes on read, such as `ach stats` over transcripts, use the new rates for older runs too.
+- Text output shows `n/a` instead of `$0.0000` when no record in the row has a price. `ach status --compact` keeps its fixed format, with `unpriced=<n>`.
+
+### Removed
+
+- Prices of 18 old two-step models: `claude-4-sonnet-20250514`, `claude-sonnet-4-20250514`, `claude-sonnet-4-5` (and its two dated ids), `gemini-2.5-computer-use-preview-10-2025`, `gemini-3-pro-preview`, `gemini-3.1-pro-preview` (and `-customtools`), `gemini-pro-latest`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.5` and `gpt-5.5-pro` (and their dated ids). A run on one shows no price and a warning that says why. A cost the CLI stated is still used, and a local cost map can still price them.
 
 ## [0.51.0] - 2026-12-21
 

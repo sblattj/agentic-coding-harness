@@ -401,6 +401,8 @@ export interface BudgetAlertEvent extends OpenEvent {
   threshold: number;
   value: number;
   limit: number;
+  /** Why a usd `value` is only an estimate. */
+  costEstimate?: string;
   data: string;
 }
 

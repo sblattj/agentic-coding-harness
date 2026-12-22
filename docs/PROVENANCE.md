@@ -51,6 +51,8 @@ uses that. If not, the cost uses the lower price, may be too low, and is never s
   `treeCostEstimate` hold the reason. They are absent when the cost is not an estimate.
 - `totals.provenance.costUsd` is `estimated`. `costSource` stays `computed`, so an older ach still
   reads the record.
+- a budget alert whose value is an estimate carries `costEstimate` and says so in its text, and the
+  status block carries `estimated: true`.
 - rollups count them: `estimatedRecords` in `ach stats --json` buckets and `stats.csv`,
   `estimatedRuns` in compare, leaderboard, repeat and web stats. In JSON they appear only when > 0.
 

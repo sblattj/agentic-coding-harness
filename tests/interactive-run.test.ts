@@ -133,7 +133,7 @@ describe('ach run --interactive (bun-pty + fake claude TUI)', { skip: SKIP }, ()
 
   it('runs the TUI with the run flags, types --then steps, takes input over the socket, meters from the transcript', async () => {
     const sb = sandbox();
-    const run = startRun(sb, ['--model', 'claude-sonnet-4-5', '--permission-mode', 'bypassPermissions', '--allowed-tools', 'Read', '--then', 'second step', 'first prompt']);
+    const run = startRun(sb, ['--model', 'claude-sonnet-4-6', '--permission-mode', 'bypassPermissions', '--allowed-tools', 'Read', '--then', 'second step', 'first prompt']);
     const live = await waitFor('live file', () => liveFiles(sb.state)[0], 20_000, run.stderr);
     const { client, screen } = await attachClient(live.socket);
     await waitFor('--then step answered', () => screen().includes('echo: second step'), 20_000, () => screen() + run.stderr());
@@ -176,7 +176,7 @@ describe('ach run --interactive (bun-pty + fake claude TUI)', { skip: SKIP }, ()
     const sb = sandbox({ FAKE_TUI_USAGE: JSON.stringify({ input_tokens: 2_000_000, output_tokens: 10 }) });
     const marker = join(sb.root, 'signals');
     sb.env.FAKE_TUI_MARKER = marker;
-    const run = startRun(sb, ['--model', 'claude-sonnet-4-5', '--budget-usd', '0.01', '--on-budget', 'abort', 'spend a lot']);
+    const run = startRun(sb, ['--model', 'claude-sonnet-4-6', '--budget-usd', '0.01', '--on-budget', 'abort', 'spend a lot']);
     const code = await run.done;
     const result = JSON.parse(run.stdout());
     assert.equal(result.exitStatus, 'budget_exceeded', run.stderr());
@@ -189,7 +189,7 @@ describe('ach run --interactive (bun-pty + fake claude TUI)', { skip: SKIP }, ()
   const TQ = `?token=${LIVE_TOKEN}`;
   it('ach web attaches the run PTY by runId (scrollback, typing reaches the same session) and serves the TUI cast', async () => {
     const sb = sandbox();
-    const run = startRun(sb, ['--model', 'claude-sonnet-4-5', 'hello web']);
+    const run = startRun(sb, ['--model', 'claude-sonnet-4-6', 'hello web']);
     const live = await waitFor('live file', () => liveFiles(sb.state)[0], 20_000, run.stderr);
     const web = spawn('bun', [WEB_RUNNER, sb.state, LIVE_TOKEN], { env: sb.env, stdio: ['ignore', 'pipe', 'pipe'] });
     children.push(web);
@@ -270,7 +270,7 @@ describe('ach run --interactive (bun-pty + fake claude TUI)', { skip: SKIP }, ()
 
   it('ach attach mirrors the PTY in a terminal, types into the run, and Ctrl-] d detaches without ending it', async () => {
     const sb = sandbox();
-    const run = startRun(sb, ['--model', 'claude-sonnet-4-5', 'hello attach']);
+    const run = startRun(sb, ['--model', 'claude-sonnet-4-6', 'hello attach']);
     const live = await waitFor('live file', () => liveFiles(sb.state)[0], 20_000, run.stderr);
     const probe = spawnSync('bun', [ATTACH_PROBE, CLI, live.runId.slice(0, 8)], { cwd: sb.work, env: sb.env, encoding: 'utf8', timeout: 60_000 });
     const line = probe.stdout.split('\n').find((l) => l.startsWith('PROBE_RESULT ') || l.startsWith('PROBE_FAIL'));

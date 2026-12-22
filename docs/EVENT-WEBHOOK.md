@@ -120,6 +120,7 @@ One per budget-alert crossing, the same crossings as the `budget.alert` events
 | `metric` | `usd`, `turns`, `wall` or `context` |
 | `threshold` | the fraction crossed (`0.8`) |
 | `value`, `limit` | the observed value and its limit |
+| `costEstimate` | why a `usd` value is only an estimate; absent when it is not ([PROVENANCE.md](PROVENANCE.md#cost-estimates)) |
 | `description` | the same human line stderr shows |
 
 ### `usage`

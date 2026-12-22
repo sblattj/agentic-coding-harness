@@ -57,7 +57,7 @@ describe("snapshot stamp and stats pricing block (#40)", () => {
     const m = pricingMeta({ now: SNAP_MS + 5 * DAY, env: {} });
     assert.equal(m.snapshotDate, DATA.snapshotDate);
     assert.equal(m.sourceUrl, DATA.sourceUrl);
-    assert.equal(m.modelCount, Object.keys(DATA).length - 2);
+    assert.equal(m.modelCount, Object.values(DATA).filter((v) => typeof v === "object" && v !== null && !("price_removed" in v)).length);
     assert.equal(m.ageDays, 5);
     assert.equal(m.stale, false);
     assert.equal(m.source, "bundled");

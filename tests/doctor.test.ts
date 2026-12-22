@@ -330,7 +330,7 @@ describe("runDoctor — per-agent checks", () => {
     const base = { env: w.env, cwd: w.cwd, stateDir: w.state };
     const m = async (agent: "claude" | "codex" | "gemini" | "opencode", model: string) =>
       check(await runDoctor({ ...base, agents: [agent], model }), agent, "model");
-    assert.equal((await m("claude", "claude-sonnet-4-20250514")).status, "verified");
+    assert.equal((await m("claude", "claude-sonnet-4-6-20260217")).status, "verified");
     assert.equal((await m("claude", "sonnet")).status, "verified");
     const wrong = await m("claude", "gpt-5");
     assert.equal(wrong.status, "failed");

@@ -60,14 +60,14 @@ describe("unpriced state-store records", () => {
       { ts: recentIso, agent: "claude", sessionId: "s1", model: "mystery-model-9", ...tokens },
     ]);
     writeJsonl(path.join(state, "raw", "claude", "s2.jsonl"), [
-      { ts: recentIso, agent: "claude", sessionId: "s2", model: "claude-sonnet-4-5", ...tokens },
+      { ts: recentIso, agent: "claude", sessionId: "s2", model: "claude-sonnet-4-6", ...tokens },
     ]);
     env = { [STATE_ENV]: state, HOME: mk("ach-unpriced-home-") };
 
     // A genuinely free run: the producer stored costUsd 0 for a priced model.
     const free = mk("ach-free-state-");
     writeJsonl(path.join(free, "raw", "claude", "f1.jsonl"), [
-      { ts: recentIso, agent: "claude", sessionId: "f1", model: "claude-sonnet-4-5", ...tokens, costUsd: 0 },
+      { ts: recentIso, agent: "claude", sessionId: "f1", model: "claude-sonnet-4-6", ...tokens, costUsd: 0 },
     ]);
     freeEnv = { [STATE_ENV]: free, HOME: mk("ach-free-home-") };
   });
@@ -96,7 +96,7 @@ describe("unpriced state-store records", () => {
     for (const b of Object.values(j.byDay)) assert.equal(b.unpricedRecords, 1);
     assert.equal(j.byModel["claude/mystery-model-9"]!.costUsd, null);
     assert.equal(j.byModel["claude/mystery-model-9"]!.unpricedRecords, 1);
-    assert.equal(j.byModel["claude/claude-sonnet-4-5"]!.unpricedRecords, 0);
+    assert.equal(j.byModel["claude/claude-sonnet-4-6"]!.unpricedRecords, 0);
     assert.deepEqual(j.unpricedModels, ["claude/mystery-model-9"]);
   });
 

@@ -651,9 +651,9 @@ export function createDriver(options: DriverOptions): Driver {
         // Filled in once the transcript/registry exist (below); alerts only
         // fire from inside the event loop, after that point.
         let emitAlert: (a: FiredAlert) => void = () => {};
-        const checkAlert = (metric: AlertMetric, value: number): void => {
+        const checkAlert = (metric: AlertMetric, value: number, costEstimate?: string): void => {
           if (runAlerts === null) return;
-          for (const a of runAlerts.observe(metric, value)) emitAlert(a);
+          for (const a of runAlerts.observe(metric, value, costEstimate)) emitAlert(a);
         };
         // Highest cumulative credit figure the live stream reported
         // (kiro-events puts it on every usage record's extra.creditsCumulative).
@@ -906,6 +906,7 @@ export function createDriver(options: DriverOptions): Driver {
             threshold: a.threshold,
             value: a.value,
             limit: a.limit,
+            ...(a.costEstimate !== undefined ? { costEstimate: a.costEstimate } : {}),
             data: describeAlert(a),
           };
           recordEvent(alertEvent);
@@ -919,6 +920,7 @@ export function createDriver(options: DriverOptions): Driver {
             threshold: a.threshold,
             value: a.value,
             limit: a.limit,
+            ...(a.costEstimate !== undefined ? { costEstimate: a.costEstimate } : {}),
             description: alertEvent.data,
           }));
           if (rec) {
@@ -1038,7 +1040,7 @@ export function createDriver(options: DriverOptions): Driver {
               }
               // Alerts first, so the 100% crossing is on the stream even when
               // the cap below aborts the run.
-              if (budgetUsd !== undefined) checkAlert('usd', cumulativeCost);
+              if (budgetUsd !== undefined) checkAlert('usd', cumulativeCost, costEstimates.size > 0 ? [...costEstimates].join('; ') : undefined);
               if (budgetUsd !== undefined && cumulativeCost > budgetUsd) {
                 if (onExceed === 'abort' && !(event.type === 'usage' && event.finalAccounting === true)) {
                   enforcedStatus = 'budget_exceeded';
@@ -1047,10 +1049,11 @@ export function createDriver(options: DriverOptions): Driver {
                 }
                 if (!exceedWarned) {
                   exceedWarned = true;
+                  const spent = `$${cumulativeCost.toFixed(4)}${costEstimates.size > 0 ? '≈' : ''}`;
                   warnings.push(
                     event.type === 'usage' && event.finalAccounting === true
-                      ? `budget: usd cap $${budgetUsd.toFixed(4)} exceeded ($${cumulativeCost.toFixed(4)}) by final accounting; awaiting process completion (no mid-run enforcement)`
-                      : `budget: usd cap $${budgetUsd.toFixed(4)} exceeded ($${cumulativeCost.toFixed(4)}); continuing (onExceed: warn)`,
+                      ? `budget: usd cap $${budgetUsd.toFixed(4)} exceeded (${spent}) by final accounting; awaiting process completion (no mid-run enforcement)`
+                      : `budget: usd cap $${budgetUsd.toFixed(4)} exceeded (${spent}); continuing (onExceed: warn)`,
                   );
                 }
               }

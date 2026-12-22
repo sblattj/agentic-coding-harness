@@ -23,7 +23,7 @@ import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
 import { stateDir } from "../core/store.ts";
 import { markerFor } from "../core/provenance.ts";
-import { fmtUsd } from "./lib.ts";
+import { fmtUsd, noCostKnown } from "./lib.ts";
 import {
   StatusSnapshotSchema,
   budgetFromEnv,
@@ -176,8 +176,8 @@ export async function renderStatusline(o: StatuslineOptions): Promise<Statusline
   const parts = [
     input.modelName ?? input.modelId ?? "n/a",
     `session ${input.sessionCostUsd === undefined ? "n/a" : fmtUsd(input.sessionCostUsd)}`,
-    `today ${snap ? fmtUsd(snap.today.costUsd) + (snap.today.estimatedRecords ? markerFor("estimated") : "") + ((snap.today.unpricedRecords ?? 0) > 0 ? ` (+${snap.today.unpricedRecords} unpriced)` : "") : "n/a"}`,
-    `block ${snap && snap.block.costUsd !== null ? fmtUsd(snap.block.costUsd) : "n/a"}`,
+    `today ${snap ? (noCostKnown(snap.today) ? "n/a" : fmtUsd(snap.today.costUsd)) + (snap.today.estimatedRecords ? markerFor("estimated") : "") + ((snap.today.unpricedRecords ?? 0) > 0 ? ` (+${snap.today.unpricedRecords} unpriced)` : "") : "n/a"}`,
+    `block ${snap && snap.block.costUsd !== null ? fmtUsd(snap.block.costUsd) + (snap.block.estimated ? markerFor("estimated") : "") : "n/a"}`,
   ];
   // Budget is re-derived from the CURRENT env against the (possibly cached)
   // spend, so changing the budget takes effect on the next refresh.

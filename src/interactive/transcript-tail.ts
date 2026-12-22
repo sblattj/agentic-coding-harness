@@ -90,17 +90,24 @@ interface UsageGroup {
   totals: ModelTotals;
   /** Set when the group is one request. */
   requestPromptTokens?: number;
+  /** Whole prompt of a message that lists several requests, set instead of the above. */
+  totalPromptTokens?: number;
 }
 
-/** Session totals per model, or per request for the models `perRequest` names. */
+/**
+ * Session totals per model, or per message for the models `perRequest` names.
+ * The key never depends on `usage.iterations`: Claude Code can rewrite a
+ * message's line with more iterations later, and a new key would count it twice.
+ */
 async function sessionUsageGroups(dir: string, sessionId: string, perRequest: (model: string) => boolean): Promise<Map<string, UsageGroup>> {
   const out = new Map<string, UsageGroup>();
   for (const { file, records } of await parseClaudeSessionFiles(dir, sessionId)) {
     records.forEach((r, i) => {
       const model = r.model ?? "unknown";
-      const single = r.requestPromptTokens !== undefined && perRequest(model);
-      const key = single ? `${model}\0${file}\0${i}` : model;
-      const g = out.get(key) ?? { model, totals: zero(), ...(single ? { requestPromptTokens: r.requestPromptTokens } : {}) };
+      const own = perRequest(model);
+      const key = own ? `${model}\0${file}\0${i}` : model;
+      const prompt = !own ? {} : r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : { totalPromptTokens: r.input + r.cacheRead + r.cacheWrite };
+      const g = out.get(key) ?? { model, totals: zero(), ...prompt };
       addRecord(g.totals, r);
       out.set(key, g);
     });
@@ -397,6 +404,7 @@ export class TranscriptTail {
       this.#emitted.set(key, { ...g.totals });
       if (delta === null) continue;
       if (g.requestPromptTokens !== undefined) delta.requestPromptTokens = g.requestPromptTokens;
+      else if (g.totalPromptTokens !== undefined) delta.extra = { ...delta.extra, totalPromptTokens: g.totalPromptTokens };
       this.#opts.onEvent({ type: "usage", agent: "claude", sessionId: this.#opts.sessionId, usage: delta, timestamp: now });
     }
   }

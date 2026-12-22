@@ -117,7 +117,6 @@ export interface Pricer {
 // (issue #105).
 const FALLBACK_PRICES: Record<string, ModelPrice> = {
   'claude-sonnet-4': { input: 3, output: 15, cache_read: 0.3, cache_creation: 3.75, cache_creation_1h: 6 },
-  'claude-sonnet-4-5': { input: 2, output: 10, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4 },
   'claude-sonnet-5': { input: 2, output: 10, cache_read: 0.2, cache_creation: 2.5, cache_creation_1h: 4 },
   // claude-sonnet-5-5: Anthropic list rates (page below). Cache reads are 0.05x
   // input, not the 0.1x of claude-sonnet-5 that issue #103 copied.
@@ -143,7 +142,11 @@ const FALLBACK_PRICES: Record<string, ModelPrice> = {
   'claude-fable-5-1': { input: 10, output: 50, cache_read: 0.25, cache_creation: 12.5, cache_creation_1h: 20 },
   'claude-fable-5-2': { input: 8, output: 40, cache_read: 0.2, cache_creation: 10, cache_creation_1h: 16 },
   'gpt-5': { input: 1.25, output: 10, cache_read: 0.125, cache_creation: 0 },
-  'gpt-5.6': { input: 4, output: 20, cache_read: 0.4, cache_creation: 5 },
+  // gpt-5.6 (GPT-5.6 Sol): https://developers.openai.com/api/docs/pricing (read 2026-12-21).
+  'gpt-5.6': {
+    input: 5, output: 30, cache_read: 0.5, cache_creation: 6.25,
+    above: { prompt_tokens: 272_000, input: 10, output: 45, cache_read: 1, cache_creation: 12.5 },
+  },
   'gemini-2.5-pro': { input: 1.25, output: 10, cache_read: 0.125, cache_creation: 0 },
   'gemini-3-pro': { input: 2, output: 12, cache_read: 0.2, cache_creation: 0 },
   'gemini-3-flash': { input: 0.5, output: 3, cache_read: 0.05, cache_creation: 0 },
@@ -181,6 +184,9 @@ const ExternalPrice = z
     // Turns on the second price step, read from the per-token
     // `*_above_<N>k_tokens` fields. Without it those fields are ignored.
     price_step_prompt_tokens: z.number().int().positive().multipleOf(1000).optional(),
+    // Date an old model's price was taken out of the bundled extract. The entry
+    // stays for its context window; the model is unpriced (see removedModels).
+    price_removed: z.string().optional(),
   })
   .passthrough();
 
@@ -221,6 +227,8 @@ function parsePriceMap(raw: unknown): Record<string, ModelPrice> {
   const parsed = z.record(z.string(), ExternalPrice).parse(body);
   const map: Record<string, ModelPrice> = {};
   for (const [key, entry] of Object.entries(parsed)) {
+    // Kept for its context window only: no price, never a 0.
+    if (entry.price_removed !== undefined) continue;
     const per1m = (perToken: number | undefined) =>
       perToken === undefined ? undefined : perToken * 1_000_000;
     const price: ModelPrice = {
@@ -236,6 +244,15 @@ function parsePriceMap(raw: unknown): Record<string, ModelPrice> {
     map[resolveAlias(key)] = price;
   }
   return map;
+}
+
+/** Lower-cased ids of the entries whose price was removed (`price_removed`). */
+function removedModels(raw: unknown): Set<string> {
+  return new Set(
+    Object.entries(raw as Record<string, unknown>)
+      .filter(([, e]) => (e as { price_removed?: unknown } | null)?.price_removed !== undefined)
+      .map(([k]) => k.toLowerCase()),
+  );
 }
 
 /** The second step of a two-step entry. A missing price is an error, never a silent 0 or lower-step price. */
@@ -296,6 +313,8 @@ export interface PricingMeta {
 
 interface BundledPricing {
   prices: Record<string, ModelPrice>;
+  /** Models that must show no price: never priced by a shorter or similar name. */
+  removed: Set<string>;
   snapshotDate: string | null;
   sourceUrl: string | null;
   modelCount: number;
@@ -310,12 +329,13 @@ function loadBundled(raw: unknown): BundledPricing {
   };
   try {
     const prices = parsePriceMap(raw);
+    const removed = removedModels(raw);
     const modelCount = Object.entries(raw as Record<string, unknown>).filter(
-      ([k]) => !PRICING_META_KEYS.includes(k as never),
+      ([k]) => !PRICING_META_KEYS.includes(k as never) && !removed.has(k.toLowerCase()),
     ).length;
-    return { prices, snapshotDate: str('snapshotDate'), sourceUrl: str('sourceUrl'), modelCount, ok: modelCount > 0 };
+    return { prices, removed, snapshotDate: str('snapshotDate'), sourceUrl: str('sourceUrl'), modelCount, ok: modelCount > 0 };
   } catch {
-    return { prices: {}, snapshotDate: null, sourceUrl: null, modelCount: 0, ok: false };
+    return { prices: {}, removed: new Set(), snapshotDate: null, sourceUrl: null, modelCount: 0, ok: false };
   }
 }
 
@@ -409,9 +429,12 @@ interface PricedTokens {
  * at or under the limit is the lower step even for a total (no request in it
  * can be longer). Over the limit, only a record that names its request's prompt
  * length is certainly the upper step; a total is priced at the lower step and flagged.
+ *
+ * `totalPrompt` is the whole prompt of the total these tokens are only a part of
+ * (a later delta of a message made of several requests).
  */
-function tokenCost(t: PricedTokens, p: ModelPrice, requestPrompt: number | undefined): { costUsd: number; stepUnknown: boolean } {
-  const over = p.above !== undefined && (requestPrompt ?? t.input + t.cacheRead + t.cacheWrite) > p.above.prompt_tokens;
+function tokenCost(t: PricedTokens, p: ModelPrice, requestPrompt: number | undefined, totalPrompt = 0): { costUsd: number; stepUnknown: boolean } {
+  const over = p.above !== undefined && (requestPrompt ?? Math.max(totalPrompt, t.input + t.cacheRead + t.cacheWrite)) > p.above.prompt_tokens;
   const rate = over && requestPrompt !== undefined ? p.above! : p;
   return {
     costUsd:
@@ -521,6 +544,16 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
     else e.anon++;
   };
 
+  /** Longest removed model id (`price_removed`) that `model` is, or is a variant of. */
+  const removedName = (model: string): string | undefined => {
+    const id = model.trim().toLowerCase().replace(/^(?:[a-z0-9_-]+\/)+/, '').replace(/\[[^\]]*\]$/, '').split('-');
+    for (let n = id.length; n > 0; n--) {
+      const name = id.slice(0, n).join('-');
+      if (bundled.removed.has(name)) return name;
+    }
+    return undefined;
+  };
+
   // An explicit costMapPath wins; otherwise AGENTIC_CODING_HARNESS_PRICING_OVERRIDE
   // names a local override file. A missing override file is a no-op
   // (unset-equivalent); only a present-but-broken file warns.
@@ -551,13 +584,20 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
   // used and the `estimated` provenance. Prefixes shorter than 2 segments
   // never match, so an unrelated model still falls through to the
   // unknown-model NaN below — arbitrary models are never silently priced.
+  // A model whose price was removed is not priced by a shorter name either:
+  // only a local cost map that names it can price it.
   const estimatedFamilies = new Set<string>();
   const lookup = (model: string): ModelPrice | undefined => {
     const alias = resolveAlias(model);
-    const exact = prices[model.toLowerCase()] ?? prices[alias];
-    if (exact !== undefined) return exact;
+    const own = prices[model.toLowerCase()];
+    if (own !== undefined) return own;
+    // Longest known name wins: a price found under a name no longer than a
+    // removed model's own name belongs to some other model.
+    const removed = removedName(model)?.split('-').length ?? 0;
     const segments = alias.split('-');
-    for (let n = segments.length - 1; n >= 2; n--) {
+    const exact = prices[alias];
+    if (exact !== undefined && (segments.length > removed || overrideKeys?.has(alias))) return exact;
+    for (let n = segments.length - 1; n >= Math.max(2, removed + 1); n--) {
       const family = segments.slice(0, n).join('-');
       const p = prices[family];
       if (p !== undefined) {
@@ -678,6 +718,7 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       },
       p,
       rec.requestPromptTokens,
+      typeof rec.extra?.totalPromptTokens === 'number' ? rec.extra.totalPromptTokens : undefined,
     );
     if (!c.stepUnknown) return { costUsd: c.costUsd, reported: false, computed: true };
     // The step cannot be known from a total. The CLI's own figure, when it
@@ -697,8 +738,12 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       return buildMeta(bundled, overrideKeys !== null ? 'cost-map' : bundled.ok ? 'bundled' : 'embedded-fallback', mo);
     },
     sourceOf(model: string): PricingSource | null {
-      for (const k of [model.toLowerCase(), resolveAlias(model)]) {
+      const alias = resolveAlias(model);
+      const gone = (removedName(model)?.split('-').length ?? 0) >= alias.split('-').length;
+      for (const k of [model.toLowerCase(), alias]) {
         if (overrideKeys?.has(k)) return 'cost-map';
+        // The alias of a removed model is another model's name, not its price.
+        if (gone && k !== model.toLowerCase()) continue;
         if (bundled.prices[k] !== undefined) return 'bundled';
         if (FALLBACK_PRICES[k] !== undefined) return 'embedded-fallback';
       }
@@ -732,7 +777,10 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       const out = warnings.splice(0, warnings.length);
       for (const e of unknown.values()) {
         const n = e.sessions.size + e.anon;
-        const head = `pricing: unknown model "${e.model}" (alias "${e.alias}")${e.path}`;
+        const gone = removedName(e.model);
+        const head = gone !== undefined
+          ? `pricing: no price for "${e.model}"${e.path}: "${gone}" is an old model that was taken out of the price table (a cost map can still price it)`
+          : `pricing: unknown model "${e.model}" (alias "${e.alias}")${e.path}`;
         out.push(n <= 1 ? `${head}; cost not computed` : `${head} in ${n} ${e.anon === 0 ? 'sessions' : 'records'}; cost not computed`);
       }
       unknown.clear();

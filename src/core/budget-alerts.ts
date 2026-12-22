@@ -215,6 +215,8 @@ export interface FiredAlert {
   threshold: number;
   value: number;
   limit: number;
+  /** Why `value` (a cost) is only an estimate; absent when it is not. */
+  costEstimate?: string;
 }
 
 export interface RunAlertsOptions {
@@ -238,7 +240,8 @@ export interface RunAlertsOptions {
 }
 
 export interface RunAlerts {
-  observe(metric: AlertMetric, value: number): FiredAlert[];
+  /** `costEstimate`: why a `usd` value is only an estimate. */
+  observe(metric: AlertMetric, value: number, costEstimate?: string): FiredAlert[];
 }
 
 /**
@@ -264,7 +267,7 @@ export function createRunAlerts(opts: RunAlertsOptions): RunAlerts | null {
   let saveWarned = false;
 
   return {
-    observe(metric, value) {
+    observe(metric, value, costEstimate) {
       const limit = limits[metric];
       if (limit === undefined || !(limit > 0)) return [];
       const family: AlertFamily = metric === "usd" ? "budget" : "near-limit";
@@ -295,7 +298,7 @@ export function createRunAlerts(opts: RunAlertsOptions): RunAlerts | null {
           opts.onWarning(`alerts: could not persist ${file} (${err instanceof Error ? err.message : String(err)})`);
         }
       }
-      return fired.map((threshold) => ({ at, family, metric, threshold, value, limit }));
+      return fired.map((threshold) => ({ at, family, metric, threshold, value, limit, ...(costEstimate !== undefined ? { costEstimate } : {}) }));
     },
   };
 }
@@ -306,11 +309,12 @@ export function describeAlert(a: {
   threshold: number;
   value: number;
   limit: number;
+  costEstimate?: string;
 }): string {
   const pct = `${Math.round(a.threshold * 100)}%`;
   switch (a.metric) {
     case "usd":
-      return `usd ${pct} ($${a.value.toFixed(4)} of $${a.limit.toFixed(4)})`;
+      return `usd ${pct} ($${a.value.toFixed(4)}${a.costEstimate !== undefined ? "≈" : ""} of $${a.limit.toFixed(4)}${a.costEstimate !== undefined ? "; cost is an estimate" : ""})`;
     case "turns":
       return `turns ${pct} (${a.value} of ${a.limit})`;
     case "context":

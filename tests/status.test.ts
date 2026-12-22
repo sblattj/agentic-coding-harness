@@ -71,8 +71,8 @@ function writeRun(dir: string, rec: Record<string, unknown>): void {
  *  error) all started in the last 24h plus one success from 3 days ago. */
 function seedState(dir: string): void {
   writeJsonl(path.join(dir, "raw", "claude", "s1.jsonl"), [
-    { ts: recentIso, agent: "claude", sessionId: "s1", model: "claude-sonnet-4-5", inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5 },
-    { ts: oldIso, agent: "claude", sessionId: "s1", model: "claude-sonnet-4-5", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 9 },
+    { ts: recentIso, agent: "claude", sessionId: "s1", model: "claude-sonnet-4-6", inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5 },
+    { ts: oldIso, agent: "claude", sessionId: "s1", model: "claude-sonnet-4-6", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 9 },
   ]);
   writeJsonl(path.join(dir, "raw", "codex", "s2.jsonl"), [
     { ts: recentIso, agent: "codex", sessionId: "s2", model: "gpt-5", inputTokens: 50, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.25 },
@@ -225,7 +225,7 @@ describe("status snapshot (#45 / #62)", () => {
           requestId: "req-1",
           message: {
             id: "msg_1",
-            model: "claude-sonnet-4-5",
+            model: "claude-sonnet-4-6",
             usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
           },
         },

@@ -22,7 +22,7 @@ const rec = (model: string, inputTokens: number, outputTokens: number, cacheRead
 const AGENT_DEFAULT_MODELS: Record<(typeof AGENTS)[number], string> = {
   claude: 'claude-sonnet-5',
   opencode: 'anthropic/claude-sonnet-5',
-  kiro: 'claude-sonnet-4-5',
+  kiro: 'claude-sonnet-4-6',
   codex: 'gpt-5.6',
   gemini: 'gemini-3-flash',
   // agy runs gemini-4-* by default, which has no list rates yet (cost n/a); a priceable stand-in, as for kiro-ide.
@@ -30,7 +30,7 @@ const AGENT_DEFAULT_MODELS: Record<(typeof AGENTS)[number], string> = {
   // prime-agent stamps message.model: the provider's bare model id.
   prime: 'claude-sonnet-5',
   // kiro-ide reports no tokens (credits only); a priceable stand-in, as for kiro.
-  'kiro-ide': 'claude-sonnet-4-5',
+  'kiro-ide': 'claude-sonnet-4-6',
   // copilot cost is vendor-metered AIU, never priced from tokens; a priceable stand-in keeps the table total.
   copilot: 'claude-sonnet-5',
   // cursor: a stated cost is kept as-is; tokens-only runs are priced by the table under the model the CLI reports.
@@ -70,11 +70,11 @@ describe('embedded fallback map', () => {
   it('prices the new flagships: claude-sonnet-5, claude-opus-5, claude-opus-4-8, gpt-5.6, gemini-3-flash', () => {
     const p = createPricer();
     // LiteLLM per 1M: sonnet-5 2/10/0.2/2.5; opus-5 & opus-4-8 5/25/0.5/6.25;
-    // gpt-5.6 4/20/0.4/5; gemini-3-flash (flash-preview) 0.5/3/0.05/0.
+    // gpt-5.6 5/30/0.5/6.25, 10/45/1/12.5 over 272k; gemini-3-flash (flash-preview) 0.5/3/0.05/0.
     assert.equal(p.price(rec('claude-sonnet-5', 1_000_000, 1_000_000, 1_000_000, 1_000_000)), 2 + 10 + 0.2 + 2.5);
     assert.equal(p.price(rec('claude-opus-5', 1_000_000, 0)), 5);
     assert.equal(p.price(rec('claude-opus-4-8', 0, 1_000_000)), 25);
-    assert.equal(p.price(rec('gpt-5.6', 1_000_000, 1_000_000, 0, 1_000_000)), 4 + 20 + 5);
+    assert.equal(p.price(rec('gpt-5.6', 1_000_000, 1_000_000, 0, 1_000_000)), 5 + 30 + 6.25);
     assert.equal(p.price(rec('gemini-3-flash', 1_000_000, 1_000_000, 1_000_000)), 0.5 + 3 + 0.05);
   });
 
@@ -112,9 +112,9 @@ describe('alias resolution', () => {
 
   it('prices through aliases without a separate entry', () => {
     const p = createPricer();
-    assert.equal(p.price(rec('anthropic/claude-sonnet-4-20250514', 1_000_000, 0)), 3);
+    assert.equal(p.price(rec('anthropic/claude-opus-4-20250514', 1_000_000, 0)), 15);
     assert.equal(p.price(rec('openai/gpt-5-latest', 0, 500_000)), 5);
-    assert.equal(p.price(rec('google/gemini-3-pro-preview', 1_000_000, 0)), 2);
+    assert.equal(p.price(rec('google/gemini-3-flash-preview', 1_000_000, 0)), 0.5);
   });
 });
 

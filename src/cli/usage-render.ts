@@ -4,7 +4,7 @@
 // records, assembles the JSON fields, and renders text lines.
 import { BLOCK_AGENTS, computeBlocks, computePace, type Pace, type UsageBlock, type UsageWindowRecord } from "../core/usage-windows.ts";
 import { planUsage, type PlanPreset, type PlanUsage } from "../core/plans.ts";
-import { fmtInt, fmtUsd } from "./lib.ts";
+import { fmtInt, fmtUsd, noCostKnown } from "./lib.ts";
 import { markerFor } from "../core/provenance.ts";
 
 export const BLOCKS_NOTE =
@@ -60,7 +60,7 @@ export function formatPaceLine(p: Pace): string {
 function blockLine(b: UsageBlock, plan: PlanPreset | undefined): string {
   const unpriced = b.unpricedRecords > 0 ? ` (+${b.unpricedRecords} unpriced)` : "";
   const est = b.estimatedRecords ? EST : "";
-  let s = `  ${b.start.slice(0, 16)}Z → ${hhmm(b.end)}  records=${fmtInt(b.records)} tokens=${fmtInt(b.tokens)} cost=${fmtUsd(b.costUsd)}${est}${unpriced}`;
+  let s = `  ${b.start.slice(0, 16)}Z → ${hhmm(b.end)}  records=${fmtInt(b.records)} tokens=${fmtInt(b.tokens)} cost=${noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd)}${est}${unpriced}`;
   if (plan) {
     const u = planUsage(b, plan);
     s += `  plan ${pct(u.tokensPct)} tok ${pct(u.usdPct)}${est} $`;

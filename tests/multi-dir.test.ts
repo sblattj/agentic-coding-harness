@@ -373,6 +373,7 @@ describe("#99 zero --rewrite flags = zero mutation (criterion 6)", () => {
     t.replace(/"asOf": "[^"]*"/g, '"asOf": "<now>"').replace(/"pricing": \{[^}]*\}/, '"pricing": <pricing>');
 
   it("stats text output is byte-identical to the pre-#99 snapshot", () => {
+    // The cost cells read n/a since 0.52.0 (no record here has a price); the rest is as it was.
     const s = golden();
     const r = runCli(["stats", "--dir", s.homeA, ...WINDOW, "--by", "project"], s.env);
     assert.equal(r.code, 0, r.stderr);

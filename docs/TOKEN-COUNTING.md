@@ -305,7 +305,15 @@ cost_usd = ( inputTokens                   × price.input
     plus the per-token `*_above_<N>k_tokens` fields for that limit. A missing upper price is an
     error, not a 0. A local cost map uses the same fields (a broken map is
     ignored with a warning, as always). Entries that carry `*_above_*` fields
-    without `price_step_prompt_tokens` are priced at their base rate, as before.
+    without `price_step_prompt_tokens` are priced at their base rate.
+  - Two-step models today: `claude-haiku-5-5` (100,000), and `gpt-5.6`, `gpt-5.6-sol`,
+    `gpt-5.6-terra`, `gpt-5.6-luna` and `gpt-6-astra` (272,000). Each entry links the vendor page
+    it was checked against (`source`).
+- **Removed prices.** An old model whose price was taken out of the table keeps an entry with
+  `price_removed: "<date>"` and its token limits. A run on it has no price: the cost is `n/a` with a
+  warning, never 0 and never the price of a model with a shorter or similar name. A cost the CLI
+  stated is still used, a local cost map that names the model can price it, and the context meter
+  still knows its window.
 - **Old runs under `ach audit`.** Driver transcripts written before #105 kept no split in their raw
   usage payload, so audit reprices them with every write at 5m, the same rule their recorded cost
   used. Both sit below the CLI-reported cost. A `claude-opus-5-5` run recorded before #105 still
@@ -314,7 +322,7 @@ cost_usd = ( inputTokens                   × price.input
   does not report cost drift for it.
 - External LiteLLM-style cost maps are accepted via `createPricer(costMapPath)`, in per-1M fields
   or per-token fields (auto-scaled ×1e6); `resolveAlias` strips provider prefixes, date stamps,
-  and `-latest/-preview` so `anthropic/claude-sonnet-4-20250514` matches `claude-sonnet-4`.
+  and `-latest/-preview` so `anthropic/claude-opus-4-20250514` matches `claude-opus-4`.
 - Unknown model → `NaN` + warning surfaced in `RunResult.warnings` — cost is never silently 0
   (exception: credit-metered kiro records, below). When the CLI itself stated a finite `costUsd`
   for that usage event (claude on a model missing from the price table), the driver adds that
@@ -405,7 +413,8 @@ source nothing used). In `display`/`calculate`, a bucket with no cost of the acc
 `unpricedRecords` (0.11.1): how many of its records got no cost under the active mode (in `auto`,
 an unknown model with nothing reported). They count in `records` and the token sums but not in
 `costUsd`, which is then a lower bound; text rows append `unpriced=N`, and `ach status` reports the
-same count as `today.unpricedRecords`. A bucket with estimated costs in it carries
+same count as `today.unpricedRecords`. When no record in a text row has a cost, the row shows
+`cost=n/a`. A bucket with estimated costs in it carries
 `estimatedRecords`, present only when > 0. One deliberate change
 from pre-0.11.0 `auto`: a harness-state line that carried NO `costUsd` used to contribute `$0`
 (the store defaulted it); it is now priced from its tokens like any other unreported record, and

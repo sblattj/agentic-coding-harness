@@ -180,6 +180,7 @@ export interface RunAlert {
   threshold: number; // fraction in (0, 1]
   value: number; // observed value (usd | turns | ms | context percentage points)
   limit: number; // the cap it is a fraction of
+  costEstimate?: string; // why a usd `value` is only an estimate
 }
 
 export interface RunCorrection {
@@ -278,6 +279,7 @@ export const RunRecordSchema = z.object({
         threshold: z.number(),
         value: z.number(),
         limit: z.number(),
+        costEstimate: z.string().optional(),
       }),
     )
     .optional(),

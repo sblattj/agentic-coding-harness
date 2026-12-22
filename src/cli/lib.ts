@@ -384,6 +384,11 @@ export function emptyBucket(): UsageBucket {
   };
 }
 
+/** Records, and none of them has a cost: text output shows n/a, since the 0 sum would read as free. */
+export function noCostKnown(b: { records: number; unpricedRecords?: number }): boolean {
+  return b.records > 0 && b.unpricedRecords === b.records;
+}
+
 function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; reasoningTokens: number; costUsd?: number; costSource?: CostSource; costEstimate?: string }): void {
   a.records += 1;
   a.inputTokens += r.inputTokens;

@@ -27,7 +27,7 @@ import { writeJsonAtomic } from "../core/run-artifacts.ts";
 import { createPricer, priceDetail } from "../core/pricing.ts";
 import { markerFor } from "../core/provenance.ts";
 import { scanAll } from "../monitors/transcripts.ts";
-import { aggregate, fmtUsd, type AggregatableRecord, type UsageBucket } from "./lib.ts";
+import { aggregate, fmtUsd, noCostKnown, type AggregatableRecord, type UsageBucket } from "./lib.ts";
 import { currentBlock } from "../core/usage-windows.ts";
 import { noDataExitCode, parseExitCodesMode } from "./exit-codes.ts";
 
@@ -103,7 +103,8 @@ export const StatusSnapshotSchema = z.object({
     estimatedRecords: z.number().int().optional(),
     costEstimates: z.array(z.string()).optional(),
   }),
-  block: z.object({ costUsd: z.number().nullable(), source: z.enum(["unavailable", "provider"]) }),
+  // `estimated` only when the block's cost is an estimate; `today.costEstimates` says why.
+  block: z.object({ costUsd: z.number().nullable(), source: z.enum(["unavailable", "provider"]), estimated: z.literal(true).optional() }),
   budget: BudgetSchema,
 });
 
@@ -136,7 +137,9 @@ export type BlockCostProvider = (ctx: {
   now: number;
   stateDir: string;
   records?: readonly AggregatableRecord[];
-}) => number | null | Promise<number | null>;
+}) => BlockCost | Promise<BlockCost>;
+/** A plain number is an exact cost. */
+export type BlockCost = number | null | { costUsd: number; estimated: boolean };
 
 /**
  * The default provider `ach status` / `ach statusline` use: the open Claude
@@ -150,7 +153,7 @@ export const currentBlockCost: BlockCostProvider = ({ now, records }) => {
   if (!records) return null;
   const block = currentBlock(records, now);
   if (!block || block.records - block.unpricedRecords === 0) return null;
-  return block.costUsd;
+  return block.estimatedRecords === undefined ? block.costUsd : { costUsd: block.costUsd, estimated: true };
 };
 
 export interface SnapshotOptions {
@@ -344,9 +347,12 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
   }
 
   let blockCostUsd: number | null = null;
+  let blockEstimated = false;
   if (opts.blockCost) {
     const v = await opts.blockCost({ now, stateDir: dir, records: todayRecords });
-    blockCostUsd = typeof v === "number" && Number.isFinite(v) ? round6(v) : null;
+    const usd = typeof v === "object" && v !== null ? v.costUsd : v;
+    blockCostUsd = typeof usd === "number" && Number.isFinite(usd) ? round6(usd) : null;
+    blockEstimated = blockCostUsd !== null && typeof v === "object" && v !== null && v.estimated;
   }
 
   const budgetUsd = opts.budgetUsd ?? budgetFromEnv().usd;
@@ -369,7 +375,7 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
         }
       : null,
     today: { costUsd: agg.totals.costUsd, records: agg.totals.records, byAgent, unpricedRecords: agg.totals.unpricedRecords, ...estimated(agg.totals), ...(costEstimates.length > 0 ? { costEstimates } : {}) },
-    block: { costUsd: blockCostUsd, source: blockCostUsd === null ? "unavailable" : "provider" },
+    block: { costUsd: blockCostUsd, source: blockCostUsd === null ? "unavailable" : "provider", ...(blockEstimated ? { estimated: true as const } : {}) },
     budget: deriveBudget(agg.totals.costUsd, budgetUsd),
   };
   return snap;
@@ -422,14 +428,14 @@ export function formatHuman(s: StatusSnapshot): string {
     .map(([a, n]) => `${a}=${n}`)
     .join(" ");
   const perAgent = Object.entries(s.today.byAgent)
-    .map(([a, b]) => `${a}=${fmtUsd(b.costUsd)}${b.estimatedRecords ? EST : ""}`)
+    .map(([a, b]) => `${a}=${noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd)}${b.estimatedRecords ? EST : ""}`)
     .join(" ");
   const nr = s.newestRun;
   const lines = [
     `runs       ${r.total} (running=${r.running} success=${r.success} error=${r.error} aborted=${r.aborted} interrupted=${r.interrupted} unavailable=${r.unavailable}) · trailing 24h`,
     `active     ${r.running}${active ? ` (${active})` : ""}`,
-    `today      ${fmtUsd(s.today.costUsd)}${s.today.estimatedRecords ? EST : ""}${perAgent ? ` (${perAgent})` : ""}${(s.today.unpricedRecords ?? 0) > 0 ? ` (+${s.today.unpricedRecords} unpriced)` : ""}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
-    `block      ${s.block.costUsd === null ? "n/a" : fmtUsd(s.block.costUsd)}`,
+    `today      ${noCostKnown(s.today) ? "n/a" : fmtUsd(s.today.costUsd)}${s.today.estimatedRecords ? EST : ""}${perAgent ? ` (${perAgent})` : ""}${(s.today.unpricedRecords ?? 0) > 0 ? ` (+${s.today.unpricedRecords} unpriced)` : ""}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
+    `block      ${s.block.costUsd === null ? "n/a" : fmtUsd(s.block.costUsd) + (s.block.estimated ? EST : "")}`,
     `budget     ${formatBudgetCell(s.budget)}${s.budget.configured && s.today.estimatedRecords ? " (cost is an estimate)" : ""}`,
     `newest     ${nr ? `${nr.agent} ${nr.status} ${nr.runId} · ${nr.durationMs === null ? "n/a" : fmtDuration(nr.durationMs)} wall-clock` : "-"}`,
     ...(s.today.costEstimates ?? []).map((reason) => `estimate   ${reason}`),
