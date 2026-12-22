@@ -573,7 +573,7 @@ export function isVendorMetered(rec: Pick<CanonicalTokenRecord, 'extra'>): boole
 function statedCost(pricer: Pick<Pricer, 'zeroIsNotStated'> | undefined, extra: CanonicalTokenRecord['extra'], costUsd: number | undefined, models: { model: string | undefined; tokens: number }[]): number | undefined {
   if (typeof costUsd !== 'number' || !Number.isFinite(costUsd)) return undefined;
   if (costUsd !== 0 || extra?.vendorMetered === true || extra?.source === 'desk-host') return costUsd;
-  return models.some((m) => m.tokens > 0 && m.model !== undefined && pricer?.zeroIsNotStated?.(m.model) === true) ? undefined : costUsd;
+  return models.some((m) => m.tokens > 0 && typeof m.model === 'string' && pricer?.zeroIsNotStated?.(m.model) === true) ? undefined : costUsd;
 }
 
 const sliceTokens = (s: ModelUsageSlice): number => s.input + s.output + s.cacheRead + s.cacheWrite;

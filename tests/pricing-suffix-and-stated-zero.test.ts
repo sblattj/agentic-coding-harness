@@ -185,6 +185,10 @@ describe('a stated cost of 0', () => {
     assert.deepEqual(loaded([rec(TWO_STEP, { costUsd: 0.2 })], 0.2), [0.2, 'reported']);
   });
 
+  it('a saved record with a null model does not throw', () => {
+    assert.equal(pricing.statedCostUsd(createPricer(), { ...rec(TWO_STEP, { costUsd: 0 }), model: null } as never), 0);
+  });
+
   it('the cost line of a run page', () => {
     const last = (m: string, costUsd: number) =>
       deriveMetrics([{ type: 'usage', agent: 'claude', sessionId: 's', timestamp: 1, usage: rec(m, { costUsd }) }] as never, createPricer()).at(-1)!.costUsd;
