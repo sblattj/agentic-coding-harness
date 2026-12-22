@@ -15,6 +15,8 @@ import { createPricer } from '../src/core/pricing.ts';
 import type { CanonicalTokenRecord } from '../src/core/types.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+/** ach through whichever runtime runs this file: some CI jobs have no Bun on PATH. */
+const ACH = [...(process.versions.bun ? [] : ['--import', 'tsx']), join(ROOT, 'src/cli/ach.ts')];
 const dirs: string[] = [];
 const tmp = (): string => {
   const d = mkdtempSync(join(tmpdir(), 'ach-removed-'));
@@ -85,7 +87,7 @@ describe('models whose price was removed', () => {
     writeFileSync(join(stated, 'raw', 'claude', 's.jsonl'), JSON.stringify({ ts: '2026-01-15T10:00:00.000Z', reasoningTokens: 0, sessionId: 's', ...rec('claude-sonnet-4-5-20250929', { costUsd: 0.42 }) }) + '\n');
     mkdirSync(join(state, 'raw', 'claude'), { recursive: true });
     writeFileSync(join(state, 'raw', 'claude', 's.jsonl'), JSON.stringify({ ts: '2026-01-15T10:00:00.000Z', reasoningTokens: 0, sessionId: 's', ...rec('claude-sonnet-4-5-20250929') }) + '\n');
-    const run = (dir: string, ...args: string[]) => spawnSync('bun', [join(ROOT, 'src/cli/ach.ts'), ...args], { encoding: 'utf8', env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: dir, HOME: tmp() } }).stdout;
+    const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [...ACH, ...args], { encoding: 'utf8', env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: dir, HOME: tmp() } }).stdout;
     const ach = (...args: string[]) => run(state, ...args);
     const j = JSON.parse(ach('stats', '--json', '--state-only')) as { total: { costUsd: number | null; inputTokens: number; unpricedRecords: number }; byModel: Record<string, { costUsd: number | null }> };
     assert.equal(j.total.unpricedRecords, 1);

@@ -34,6 +34,8 @@ import { computeGlobalStats } from '../src/web/stats.ts';
 const HAIKU = 'claude-haiku-5-5';
 const WHY = /claude-haiku-5-5 costs more for prompts over 100,000 tokens/;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+/** ach through whichever runtime runs this file: some CI jobs have no Bun on PATH. */
+const ACH = [...(process.versions.bun ? [] : ['--import', 'tsx']), join(ROOT, 'src/cli/ach.ts')];
 const dirs: string[] = [];
 const tmp = (): string => {
   const d = mkdtempSync(join(tmpdir(), 'ach-two-step-s-'));
@@ -144,7 +146,7 @@ describe('text surfaces', () => {
 
   it('ach stats and ach status, end to end', () => {
     const ach = (state: string, ...args: string[]) =>
-      spawnSync('bun', [join(ROOT, 'src/cli/ach.ts'), ...args], { encoding: 'utf8', env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: state, HOME: state } });
+      spawnSync(process.execPath, [...ACH, ...args], { encoding: 'utf8', env: { ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: state, HOME: state } });
     const json = JSON.parse(ach(est.state, 'stats', '--json').stdout) as { total: { costUsd: number; estimatedRecords?: number } };
     near(json.total.costUsd, LOW);
     assert.equal(json.total.estimatedRecords, 1);
@@ -299,7 +301,7 @@ describe('budget warnings, 5-hour block, trend and watch', () => {
     return dir;
   };
   const env = (dir: string) => ({ ...process.env, AGENTIC_CODING_HARNESS_STATE_DIR: dir, HOME: tmp() });
-  const ach = (dir: string, ...args: string[]) => spawnSync('bun', [join(ROOT, 'src/cli/ach.ts'), ...args], { encoding: 'utf8', input: '', env: env(dir) }).stdout;
+  const ach = (dir: string, ...args: string[]) => spawnSync(process.execPath, [...ACH, ...args], { encoding: 'utf8', input: '', env: env(dir) }).stdout;
   it('status, statusline and stats --spark cost', () => {
     const e = state(false);
     const x = state(true);
@@ -317,7 +319,7 @@ describe('budget warnings, 5-hour block, trend and watch', () => {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${SID}.jsonl`);
     writeFileSync(file, claudeLine('a', { input_tokens: 150_000, output_tokens: 1, iterations: [{ type: 'message', input_tokens: 75_000 }, { type: 'message', input_tokens: 75_000 }] }));
-    const child = spawn('bun', [join(ROOT, 'src/cli/ach.ts'), 'watch', '--dir', home, '--since', '2026-01-01'], { env: env(tmp()) });
+    const child = spawn(process.execPath, [...ACH, 'watch', '--dir', home, '--since', '2026-01-01'], { env: env(tmp()) });
     let out = '';
     child.stdout.on('data', (d) => (out += String(d)));
     const lines = async (n: number) => {
