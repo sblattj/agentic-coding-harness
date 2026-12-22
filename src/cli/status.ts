@@ -24,7 +24,7 @@ import { HarnessError } from "../core/types.ts";
 import { stateDir, readAllRecords } from "../core/store.ts";
 import { effectiveStatus, listRunRecords, type RunRecord } from "../core/registry.ts";
 import { writeJsonAtomic } from "../core/run-artifacts.ts";
-import { createPricer, priceDetail } from "../core/pricing.ts";
+import { createPricer, priceDetail, statedCostUsd } from "../core/pricing.ts";
 import { markerFor } from "../core/provenance.ts";
 import { scanAll } from "../monitors/transcripts.ts";
 import { aggregate, fmtUsd, noCostKnown, type AggregatableRecord, type UsageBucket } from "./lib.ts";
@@ -222,10 +222,11 @@ function dedupeKey(r: {
 async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean): Promise<AggregatableRecord[]> {
   const stateRecords = await readAllRecords({ sinceTs });
   // Same per-record cost as `ach stats` (auto mode, src/cli/ach.ts costFor):
-  // the CLI-reported cost when the line stored one (an explicit 0 included),
-  // else token x bundled price; an unpriceable record keeps costUsd undefined
-  // and is counted as unpriced by aggregate(), never summed as $0. Pricing
-  // warnings are dropped: statusline output must stay quiet on stderr.
+  // the CLI-reported cost when the line stored one (an explicit 0 included,
+  // except where statedCostUsd says that 0 is no price), else token x bundled
+  // price; an unpriceable record keeps costUsd undefined and is counted as
+  // unpriced by aggregate(), never summed as $0. Pricing warnings are dropped:
+  // statusline output must stay quiet on stderr.
   const pricer = createPricer();
   const records: AggregatableRecord[] = stateRecords.map((r) => {
     const row: AggregatableRecord = {
@@ -237,7 +238,7 @@ async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean)
       cacheWriteTokens: r.cacheWriteTokens,
       reasoningTokens: r.reasoningTokens ?? 0,
     };
-    let costUsd = r.reportedCostUsd;
+    let costUsd = statedCostUsd(pricer, { ...r, costUsd: r.reportedCostUsd });
     let costEstimate: string | undefined;
     if (costUsd === undefined && r.model && r.model !== "unknown" && r.extra?.tokensAvailable !== false) {
       const d = priceDetail(
@@ -252,7 +253,8 @@ async function collectTodayRecords(sinceTs: number, includeTranscripts: boolean)
           ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}),
           ...(r.extra !== undefined ? { extra: r.extra } : {}),
         },
-        { computedOnly: true },
+        // A meaningless 0 was dropped: the other models of the record keep what they stated.
+        { computedOnly: r.reportedCostUsd === undefined },
       );
       if (!Number.isNaN(d.costUsd)) {
         costUsd = d.costUsd;

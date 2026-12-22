@@ -40,8 +40,8 @@ in the same fields.
 ## Cost estimates
 
 Some models have two prices: a request with a long prompt pays more for all of its tokens
-(Claude Haiku 5.5, over 100,000 prompt tokens). When a run reports only totals, and the total is
-over the limit, ach cannot know which requests paid the higher price. If the CLI stated a cost, ach
+(Claude Haiku 5.5 over 100,000 prompt tokens; `gpt-5.6`, its `-sol`, `-terra` and `-luna` models
+and `gpt-6-astra` over 272,000). When a run reports only totals, and the total is over the limit, ach cannot know which requests paid the higher price. If the CLI stated a cost, ach
 uses that. If not, the cost uses the lower price, may be too low, and is never shown as exact:
 
 - text and web surfaces mark it `≈` and give the reason (a warning on `ach run`, a note under a

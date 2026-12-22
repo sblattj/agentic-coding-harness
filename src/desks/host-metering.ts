@@ -312,6 +312,15 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
         reported === null ? null : prev !== undefined && prev.reported === null ? reported - (prev.computed ?? 0) : d(reported, prev?.reported ?? 0);
       const empty = delta.inputTokens + delta.outputTokens + delta.cacheReadTokens + delta.cacheWriteTokens + deltaReasoning === 0 && !deltaReported;
       if (!empty && s.recorded !== true) {
+        // Stats priced this message's earlier lines by the shorter prompt they had. When the prompt has since
+        // passed the price limit, it needs those tokens to add the difference. Lines with an engine cost carry
+        // them too, for `--cost-mode calculate` and the cost check. Models with one price need nothing.
+        const prior =
+          requestPromptTokens !== undefined && model !== undefined && prev !== undefined &&
+          prev.inputTokens + prev.outputTokens + prev.cacheReadTokens + prev.cacheWriteTokens > 0 &&
+          getPricer().stepLimit?.(model) !== undefined
+            ? { inputTokens: prev.inputTokens, outputTokens: prev.outputTokens, cacheReadTokens: prev.cacheReadTokens, cacheWriteTokens: prev.cacheWriteTokens }
+            : undefined;
         const line = {
           ts: s.at,
           agent: spec.agent,
@@ -325,7 +334,7 @@ export function createHostMeter(spec: HostSpec, opts: HostMeterOptions = {}): Ho
           // would be priced again by stats (auto cost mode). Unreported messages carry none, so stats
           // prices them itself and desk usage needs no special casing.
           ...(deltaReported !== null ? { costUsd: deltaReported } : {}),
-          extra: { source: "desk-host", runId, desk, ...(s.messageId !== undefined ? { messageId: s.messageId } : {}) },
+          extra: { source: "desk-host", runId, desk, ...(s.messageId !== undefined ? { messageId: s.messageId } : {}), ...(prior !== undefined ? { priorRequestTokens: prior } : {}) },
         };
         try {
           const f = rawFile();

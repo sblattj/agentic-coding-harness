@@ -118,7 +118,11 @@ export interface CanonicalTokenRecord {
    * request these tokens belong to; the record may hold only a part of that
    * request (a later output-only delta). A model with two price steps picks its
    * step from this. Absent = the record is a total, or may be, and a cost over
-   * the limit is an estimate.
+   * the limit is an estimate. When an earlier record already carried a part of
+   * the same request, `extra.priorRequestTokens` holds the sum of those parts
+   * (inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+   * cacheWrite1hTokens?): they were priced by a shorter prompt, so the pricer
+   * adds the difference when the prompt has passed the limit since.
    */
   requestPromptTokens?: number;
   reasoningTokens?: number;

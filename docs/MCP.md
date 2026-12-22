@@ -200,7 +200,8 @@ Usage stats across recorded runs.
 | sinceDays | number | no | time window |
 | agent | string | no | filter to one agent |
 
-Returns per-agent rows: runs, tokens, cost.
+Returns per-agent rows: runs, tokens, cost. A row has `unpricedRecords` when some of its records
+state no cost; `costUsd` leaves those out.
 
 ### harness_agents
 

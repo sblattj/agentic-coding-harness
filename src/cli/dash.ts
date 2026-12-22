@@ -60,7 +60,24 @@ function tokensUnavailable(rec: RunRecord): boolean {
 }
 
 function usdUnavailable(rec: RunRecord): boolean {
-  return rec.usage?.usd.available === false;
+  // costUnpriced: a desk record, whose costUsd 0 is a placeholder.
+  return rec.usage?.usd.available === false || rec.totals?.costUnpriced === true;
+}
+
+/**
+ * Some run here has tokens nothing could price and no run has a cost, so a $0
+ * sum would read as free. Kiro credits runs are not unpriced: they bill credits.
+ */
+function noCostAmong(recs: RunRecord[]): boolean {
+  let unpriced = false;
+  for (const r of recs) {
+    const t = r.totals;
+    if (t === undefined) continue;
+    if (!usdUnavailable(r)) return false;
+    if (tokensUnavailable(r) || t.credits !== undefined || r.usage?.credits?.available === true) continue;
+    if (t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens > 0) unpriced = true;
+  }
+  return unpriced;
 }
 
 /** `≈10.0k (5.0%)` — DERIVED occupancy (provenance: estimated), visually distinct from billed tokens. */
@@ -232,7 +249,7 @@ function footer(visible: RunRecord[]): string {
     `${visible.length} run${visible.length === 1 ? "" : "s"}`,
     `in ${compact(input)}`,
     `out ${compact(output)}`,
-    `cost ${fmtCost(cost)}${costEstimated ? PROVENANCE_MARKER.estimated : costComputed ? PROVENANCE_MARKER.computed : ""}`,
+    noCostAmong(visible) ? "cost n/a" : `cost ${fmtCost(cost)}${costEstimated ? PROVENANCE_MARKER.estimated : costComputed ? PROVENANCE_MARKER.computed : ""}`,
   ];
   if (!credits.isEmpty) parts.push(credits.format((n) => fmtCredits(n)));
   parts.push("? help", "q quit");
@@ -534,6 +551,8 @@ export interface TitleStats {
   spendUsd: number;
   /** True when part of spendUsd is only an estimate. */
   spendEstimated?: boolean;
+  /** True when today's runs used tokens and none of them has a cost. */
+  spendUnknown?: boolean;
 }
 
 /**
@@ -548,17 +567,21 @@ export function titleStats(recs: RunRecord[], showAll: boolean, now: number = Da
   let total = 0;
   let spendUsd = 0;
   let spendEstimated = false;
+  const today: RunRecord[] = [];
   for (const r of recs) {
     if (r.metadata?.source === "transcript") continue;
-    if (r.startedAt >= dayStart.getTime() && r.totals !== undefined && !usdUnavailable(r)) {
-      spendUsd += r.totals.costUsd;
-      if (provenanceOf(r).costUsd === "estimated") spendEstimated = true;
+    if (r.startedAt >= dayStart.getTime()) {
+      today.push(r);
+      if (r.totals !== undefined && !usdUnavailable(r)) {
+        spendUsd += r.totals.costUsd;
+        if (provenanceOf(r).costUsd === "estimated") spendEstimated = true;
+      }
     }
     if (!isVisible(r, now, showAll)) continue;
     total++;
     if (isLive(r, now)) active++;
   }
-  return { active, done: total - active, total, spendUsd, ...(spendEstimated ? { spendEstimated: true } : {}) };
+  return { active, done: total - active, total, spendUsd, ...(spendEstimated ? { spendEstimated: true } : {}), ...(noCostAmong(today) ? { spendUnknown: true } : {}) };
 }
 
 /** Renders FORMAT; an unknown `{token}` stays as written. */
@@ -568,7 +591,7 @@ export function renderTitle(format: string, s: TitleStats): string {
     done: String(s.done),
     total: String(s.total),
     pct: String(s.total === 0 ? 0 : Math.round((s.done / s.total) * 100)),
-    spend: `$${s.spendUsd.toFixed(2)}${s.spendEstimated ? PROVENANCE_MARKER.estimated : ""}`,
+    spend: s.spendUnknown ? "n/a" : `$${s.spendUsd.toFixed(2)}${s.spendEstimated ? PROVENANCE_MARKER.estimated : ""}`,
   };
   return format.replace(/\{(\w+)\}/g, (m, k: string) => values[k] ?? m);
 }

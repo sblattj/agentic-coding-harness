@@ -17,7 +17,7 @@ import {
   type TapUsageRow,
 } from "../core/agent-descriptors.ts";
 import { withPricingHints } from "../core/pricing-hints.ts";
-import { priceDetail, type Pricer } from "../core/pricing.ts";
+import { priceDetail, statedCostUsd, type Pricer } from "../core/pricing.ts";
 import { listRunRecords } from "../core/registry.ts";
 import { stateDir } from "../core/store.ts";
 
@@ -129,7 +129,8 @@ export function unmeteredRuns(dir: string, opts: { agent?: string; sinceTs?: num
 
 /**
  * Usage rows from every meter-capable descriptor's transcript tap, priced
- * with the descriptor's pricingHints over `pricer` (a reported costUsd wins).
+ * with the descriptor's pricingHints over `pricer` (a reported costUsd wins;
+ * see statedCostUsd for the 0 that is none).
  */
 export async function descriptorTapRows(
   load: DescriptorLoad,
@@ -150,7 +151,9 @@ export async function descriptorTapRows(
       }
       let computed: number | undefined;
       let estimate: string | undefined;
-      if (row.model && (row.costUsd === undefined || opts.costMode === "calculate")) {
+      const { costUsd: verbatim, ...rest } = row;
+      const reported = opts.costMode === "display" ? verbatim : statedCostUsd(p, row);
+      if (row.model && (reported === undefined || opts.costMode === "calculate")) {
         const d = priceDetail(p, {
           model: row.model,
           inputTokens: row.inputTokens,
@@ -163,7 +166,6 @@ export async function descriptorTapRows(
           estimate = d.estimate;
         }
       }
-      const { costUsd: reported, ...rest } = row;
       const chosen = selectCost(opts.costMode ?? "auto", reported, computed);
       out.push({ ...rest, ...chosen, ...(chosen.costSource === "computed" && estimate !== undefined ? { costEstimate: estimate } : {}) });
     }

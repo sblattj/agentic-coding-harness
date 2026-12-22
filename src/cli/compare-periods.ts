@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 
-import { fmtInt, fmtUsd } from "./lib.ts";
+import { fmtInt, fmtUsd, noCostKnown } from "./lib.ts";
 import {
   civilDaysBetween,
   dayKey,
@@ -103,6 +103,7 @@ export interface PeriodBucketLike {
   reasoningTokens: number;
   costUsd: number | null;
   estimatedRecords?: number;
+  unpricedRecords?: number;
 }
 
 /** `tokens` = input + output + cacheRead + cacheWrite (reasoning is reported apart, it is part of output on most providers). */
@@ -114,7 +115,8 @@ export function periodTotals(b: PeriodBucketLike, runs: number): PeriodTotals {
     cacheReadTokens: b.cacheReadTokens,
     cacheWriteTokens: b.cacheWriteTokens,
     reasoningTokens: b.reasoningTokens,
-    costUsd: b.costUsd,
+    // An all-unpriced period has no cost: its 0 sum would give a false delta.
+    costUsd: noCostKnown(b) ? null : b.costUsd,
     runs,
     records: b.records,
     ...(b.estimatedRecords ? { estimatedRecords: b.estimatedRecords } : {}),

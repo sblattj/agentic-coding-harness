@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { normalizeAuto } from './normalize.js';
-import { createPricer, isVendorMetered, priceDetail, sortModelCosts, type Pricer } from './pricing.js';
+import { createPricer, isVendorMetered, priceDetail, sortModelCosts, statedCostUsd, type Pricer } from './pricing.js';
 import { notifyRunEnd, type NotifyExec } from './notify.ts';
 import { sumWebhookTokens, type EventWebhook } from './event-webhook.ts';
 import { writeRunRecord, type RunRecord } from './registry.ts';
@@ -937,7 +937,14 @@ export function createDriver(options: DriverOptions): Driver {
           ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
           elapsedMs: Date.now() - start,
           turns: steps,
-          costUsd: cumulativeCost,
+          // Tokens seen and none priced: null, since 0 would read as free. Kiro
+          // bills credits and keeps its 0.
+          costUsd: !pricerPriced
+            && streamCreditsCumulative === null
+            && !tokens.some((t) => typeof (t.extra as Record<string, unknown> | undefined)?.credits === 'number')
+            && liveUsageAvailability(tokens, pricerPriced, cumulativeCost).tokens.available
+            ? null
+            : cumulativeCost,
           ...(costEstimates.size > 0 ? { costEstimate: [...costEstimates].join('; ') } : {}),
           tokens: sumWebhookTokens(tokens),
         });
@@ -1019,9 +1026,10 @@ export function createDriver(options: DriverOptions): Driver {
                   if (Number.isNaN(cost)) {
                     drainPricerWarnings(); // unpriced model: never silent
                     // ...but the CLI may have stated the cost itself (claude on a
-                    // model missing from the price table): keep that figure.
-                    const stated = normalized.costUsd;
-                    if (typeof stated === 'number' && Number.isFinite(stated)) {
+                    // model missing from the price table): keep that figure,
+                    // unless it is the 0 a subscription login states.
+                    const stated = statedCostUsd(pricer, normalized);
+                    if (stated !== undefined) {
                       cumulativeCost += stated;
                       pricerPriced = true;
                       costFromReported = true;
@@ -1363,7 +1371,9 @@ export function createDriver(options: DriverOptions): Driver {
         await settleArtifacts(exitStatusToRunStatus(exitStatus, budgetTripKind), result);
         // Run lifecycle notification (#63): fired only here, after the RunRecord
         // (finalizeRunRecord) and status.json are durable. Metadata only.
-        notifyRunEnd({ runId, agent: agentName, ...(captureFull ? { prompt: parsed.prompt } : {}), exitStatus, costUsd: cumulativeCost, ...(costEstimates.size > 0 ? { costEstimated: true } : {}) }, options.notify);
+        // Tokens that nothing priced: state no cost rather than $0.
+        const costUnknown = usage.tokens.available && !usage.usd.available && !usage.credits.available;
+        notifyRunEnd({ runId, agent: agentName, ...(captureFull ? { prompt: parsed.prompt } : {}), exitStatus, ...(costUnknown ? {} : { costUsd: cumulativeCost }), ...(costEstimates.size > 0 ? { costEstimated: true } : {}) }, options.notify);
         // #64: exit event with the full verdict and cost summary, built from the
         // settled RunResult; then a bounded flush. Nothing below touches `result`.
         postWebhook('exit', () => ({

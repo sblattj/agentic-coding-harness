@@ -236,6 +236,22 @@ export function usageDelta(model: string, now: ModelTotals, before: ModelTotals 
   };
 }
 
+/**
+ * The tokens of a message that earlier events already carried, for
+ * `extra.priorRequestTokens`: they were priced when the prompt was shorter, so
+ * the pricer needs them when the prompt now passes the price limit.
+ */
+function priorRequestTokens(t: ModelTotals | undefined): Record<string, number> | undefined {
+  if (t === undefined || t.input + t.output + t.cacheRead + t.cacheWrite === 0) return undefined;
+  return {
+    inputTokens: t.input,
+    outputTokens: t.output,
+    cacheReadTokens: t.cacheRead,
+    cacheWriteTokens: t.cacheWrite,
+    ...(t.cacheWrite1h > 0 ? { cacheWrite1hTokens: t.cacheWrite1h } : {}),
+  };
+}
+
 /** Name, size and mtime of every sub-agent transcript of a session ("" when none). */
 export function subagentSignature(projectDir: string, sessionId: string): string {
   const sub = path.join(projectDir, sessionId, "subagents");
@@ -400,11 +416,15 @@ export class TranscriptTail {
     const groups = await sessionUsageGroups(dir, this.#opts.sessionId, this.#opts.perRequest ?? (() => false));
     const now = Date.now();
     for (const [key, g] of groups) {
-      const delta = usageDelta(g.model, g.totals, this.#emitted.get(key), this.#opts.sessionId, now);
+      const before = this.#emitted.get(key);
+      const delta = usageDelta(g.model, g.totals, before, this.#opts.sessionId, now);
       this.#emitted.set(key, { ...g.totals });
       if (delta === null) continue;
-      if (g.requestPromptTokens !== undefined) delta.requestPromptTokens = g.requestPromptTokens;
-      else if (g.totalPromptTokens !== undefined) delta.extra = { ...delta.extra, totalPromptTokens: g.totalPromptTokens };
+      if (g.requestPromptTokens !== undefined) {
+        delta.requestPromptTokens = g.requestPromptTokens;
+        const prior = priorRequestTokens(before);
+        if (prior !== undefined) delta.extra = { ...delta.extra, priorRequestTokens: prior };
+      } else if (g.totalPromptTokens !== undefined) delta.extra = { ...delta.extra, totalPromptTokens: g.totalPromptTokens };
       this.#opts.onEvent({ type: "usage", agent: "claude", sessionId: this.#opts.sessionId, usage: delta, timestamp: now });
     }
   }

@@ -102,6 +102,8 @@ export interface AuditRow {
   chain?: ChainStatus;
   /** First broken link when chain is "tampered". */
   chainBreak?: string;
+  /** The record says it has no cost (usage.usd.available false). */
+  recordedCostUnavailable?: true;
 }
 
 export interface AuditSummary {
@@ -542,6 +544,8 @@ export function auditRuns(opts: AuditOptions): AuditResult {
       fieldStatus,
       chain: chain.status,
       ...(chain.firstBad ? { chainBreak: `line ${chain.firstBad.line}: ${chain.firstBad.reason}` } : {}),
+      // The record's 0 is a placeholder then, and the text must not show it.
+      ...(rec.usage?.usd.available === false ? { recordedCostUnavailable: true as const } : {}),
     };
     for (const f of AUDIT_FIELDS) {
       total.recorded[f] += recorded[f];
@@ -682,11 +686,13 @@ export function formatAuditText(res: AuditResult): string {
     for (const f of AUDIT_FIELDS) {
       const st = r.fieldStatus![f];
       if (st === "ok") continue;
+      const noCost = f === "costUsd" && r.recordedCostUnavailable === true;
+      const recorded = fmt(f, noCost ? null : r.recorded![f]);
       if (st === "unpriceable") {
-        out.push(`  ${f}: ${fmt(f, r.recorded![f])} vs n/a (unpriceable model; cannot recompute)`);
+        out.push(`  ${f}: ${recorded} vs n/a (unpriceable model; cannot recompute)`);
         continue;
       }
-      out.push(`  ${f}: ${fmt(f, r.recorded![f])} vs ${fmt(f, r.recomputed![f])} (${fmtDelta(f, r.delta![f], r.deltaPct![f])})`);
+      out.push(`  ${f}: ${recorded} vs ${fmt(f, r.recomputed![f])} (${noCost ? "n/a" : fmtDelta(f, r.delta![f], r.deltaPct![f])})`);
     }
   }
   const s = res.summary;

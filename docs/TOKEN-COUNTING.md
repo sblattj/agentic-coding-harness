@@ -296,6 +296,17 @@ cost_usd = ( inputTokens                   × price.input
   step. The step is chosen per request, never per run: a parser that reads one usage row per
   request sets `CanonicalTokenRecord.requestPromptTokens` (the whole prompt of the request the
   record belongs to, also when the record is only a streamed piece of it).
+  - A message can grow over the limit while it streams. A later piece then carries
+    `extra.priorRequestTokens`, the tokens of the same request already recorded, and its cost
+    includes what those still owe at the higher price, so the pieces add up to the price of the
+    finished request. If Claude Code later rewrites a message as several requests, the pieces
+    already priced in a live run stay as they were.
+  - Codex reports running totals. A record is one request when it equals the call Codex names as its
+    last; otherwise it is a total. Codex counts cache writes inside `input_tokens`, so its prompt is
+    `inputTokens + cacheReadTokens`.
+  - A stated cost of 0 for used tokens is no price on a two-step or removed-price model, since
+    subscription logins state 0 for every run. Vendor-metered records, desk-host lines and
+    `--cost-mode display` keep it, and so does every one-price model.
   - A record without `requestPromptTokens` is a total. At or under the limit its cost is exact,
     since no request in it can be longer. Over the limit the step is unknown: a cost stated by the
     CLI is used when there is one, else the cost uses the lower price and is marked as an
@@ -311,7 +322,8 @@ cost_usd = ( inputTokens                   × price.input
     it was checked against (`source`).
 - **Removed prices.** An old model whose price was taken out of the table keeps an entry with
   `price_removed: "<date>"` and its token limits. A run on it has no price: the cost is `n/a` with a
-  warning, never 0 and never the price of a model with a shorter or similar name. A cost the CLI
+  warning, never 0 and never the price of a model with a shorter or similar name. Plain
+  `claude-sonnet-4` and `gemini-3-pro` are other entries and keep their one price. A cost the CLI
   stated is still used, a local cost map that names the model can price it, and the context meter
   still knows its window.
 - **Old runs under `ach audit`.** Driver transcripts written before #105 kept no split in their raw

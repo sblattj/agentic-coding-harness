@@ -125,8 +125,8 @@ describe("ach stats --cost-mode (CLI)", () => {
   let home: string;
   // claude: two records whose CLI-reported cost is 2% and 0.5% above computed.
   // codex: one record with NO reported cost (computed only).
-  const c1 = computed("claude-sonnet-4-5", 1_000_000);
-  const c2 = computed("claude-sonnet-4-5", 2_000_000);
+  const c1 = computed("claude-sonnet-5", 1_000_000);
+  const c2 = computed("claude-sonnet-5", 2_000_000);
   const c3 = computed("gpt-5", 1_000_000, 100_000);
   const r1 = c1 * 1.02;
   const r2 = c2 * 1.005;
@@ -152,7 +152,7 @@ describe("ach stats --cost-mode (CLI)", () => {
     await fs.mkdir(path.join(stateDir, "raw", "codex"), { recursive: true });
     await fs.writeFile(
       path.join(stateDir, "raw", "claude", "sess-c.jsonl"),
-      [rec("claude", "sess-c", "claude-sonnet-4-5", 1_000_000, 0, r1), rec("claude", "sess-c", "claude-sonnet-4-5", 2_000_000, 0, r2)].join("\n") + "\n",
+      [rec("claude", "sess-c", "claude-sonnet-5", 1_000_000, 0, r1), rec("claude", "sess-c", "claude-sonnet-5", 2_000_000, 0, r2)].join("\n") + "\n",
     );
     await fs.writeFile(path.join(stateDir, "raw", "codex", "sess-x.jsonl"), rec("codex", "sess-x", "gpt-5", 1_000_000, 100_000) + "\n");
   });

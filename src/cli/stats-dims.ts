@@ -17,7 +17,7 @@ import { bucketKey } from "./time-window.ts";
 import { selectCost, type CostMode } from "./cost-mode.ts";
 import path from "node:path";
 import { cacheHitRatio, fmtCacheHit } from "../core/cache-ratio.ts";
-import { priceDetail, type Pricer } from "../core/pricing.ts";
+import { priceDetail, statedCostUsd, type Pricer } from "../core/pricing.ts";
 import { markerFor } from "../core/provenance.ts";
 import type { RunRecord } from "../core/registry.ts";
 import { HarnessError } from "../core/types.ts";
@@ -180,7 +180,13 @@ function contributions(r: DimRecord, pricer: Pricer | undefined, mode: CostMode 
       typeof r.cacheWrite1hTokens === "number" && writes > 0 ? Math.min(1, Math.max(0, r.cacheWrite1hTokens / writes)) : 0;
     return slices.map((s) => {
       const own = priceSlice(pricer, s, share);
-      const picked = selectCost(mode, s.costUsd, own.costUsd);
+      // display shows the slice's figure verbatim; elsewhere a 0 may be no price.
+      const reported = mode === "display" ? s.costUsd : statedCostUsd(pricer, {
+        model: s.model, costUsd: s.costUsd,
+        inputTokens: s.input, outputTokens: s.output, cacheReadTokens: s.cacheRead, cacheWriteTokens: s.cacheWrite,
+        extra: { ...r.extra, raw: undefined }, // this slice alone, not the whole record
+      });
+      const picked = selectCost(mode, reported, own.costUsd);
       const lone = slices.length === 1 && r.costUsd !== undefined;
       return {
         model: s.model,

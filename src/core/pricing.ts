@@ -91,6 +91,12 @@ export interface Pricer {
   /** Prompt-token limit of a model's lower price step; undefined for a one-price or unknown model. */
   stepLimit?(model: string): number | undefined;
   /**
+   * True when a stated cost of 0 says nothing about this model's price: it has
+   * two price steps, or its price was removed. Read it through
+   * {@link statedCostUsd}. Optional: a custom Pricer without it takes every 0 as stated.
+   */
+  zeroIsNotStated?(model: string): boolean;
+  /**
    * Per-model cost split of one record (issue #67): one entry per
    * extra.raw.models slice, or a single entry for the record's own model.
    * `costUsd` is null when that model is unpriced (the unknown-model warning
@@ -202,6 +208,22 @@ export function resolveAlias(model: string): string {
   // Strip a trailing context-window tag: claude-opus-5[1m] -> claude-opus-5.
   m = m.replace(/\[[^\]]*\]$/, '');
   return m;
+}
+
+/**
+ * Ways to write a model id, most literal first: as given, with a Vertex
+ * `@date` as `-date`, and without its `@...` or `:...` suffix; then the same
+ * without a Bedrock vendor prefix (`us.anthropic.`). Used only to recognise a
+ * removed model or to find it in a local cost map; other models keep one spelling.
+ */
+function modelSpellings(model: string): string[] {
+  const id = model.trim().toLowerCase().replace(/^(?:[a-z0-9_-]+\/)+/, '');
+  const noTag = (s: string): string => s.replace(/\[[^\]]*\]$/, '');
+  const out = new Set<string>();
+  for (const s of [id, id.replace(/^(?:[a-z-]+\.)?(?:anthropic|openai|google)\./, '')].map(noTag)) {
+    for (const v of [s, s.replace('@', '-'), noTag(s.replace(/[@:].*$/, ''))]) out.add(v);
+  }
+  return [...out];
 }
 
 /**
@@ -412,6 +434,14 @@ function cacheWriteCost(total: number, oneHour: number | undefined, p: Omit<Mode
   return (total - oneH) * p.cache_creation + oneH * (p.cache_creation_1h ?? p.cache_creation);
 }
 
+/** USD cost of tokens that all pay the prices of one step. */
+function costAt(t: PricedTokens, rate: Omit<ModelPrice, 'above'>): number {
+  return (
+    (t.input * rate.input + t.cacheRead * rate.cache_read + cacheWriteCost(t.cacheWrite, t.cacheWrite1h, rate) + t.output * rate.output) /
+    1_000_000
+  );
+}
+
 interface PricedTokens {
   input: number;
   output: number;
@@ -435,13 +465,38 @@ interface PricedTokens {
  */
 function tokenCost(t: PricedTokens, p: ModelPrice, requestPrompt: number | undefined, totalPrompt = 0): { costUsd: number; stepUnknown: boolean } {
   const over = p.above !== undefined && (requestPrompt ?? Math.max(totalPrompt, t.input + t.cacheRead + t.cacheWrite)) > p.above.prompt_tokens;
-  const rate = over && requestPrompt !== undefined ? p.above! : p;
   return {
-    costUsd:
-      (t.input * rate.input + t.cacheRead * rate.cache_read + cacheWriteCost(t.cacheWrite, t.cacheWrite1h, rate) + t.output * rate.output) /
-      1_000_000,
+    costUsd: costAt(t, over && requestPrompt !== undefined ? p.above! : p),
     stepUnknown: over && requestPrompt === undefined,
   };
+}
+
+/** A token count read from a record: finite and not negative, else undefined (never NaN math). */
+function tokenCount(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+/**
+ * What a growing request still owes for its earlier deltas. They were priced at
+ * the lower step, because the prompt passed the limit only now; the finished
+ * request pays the upper step for every token. `prior` is
+ * extra.priorRequestTokens: the tokens of this request recorded before this
+ * delta. 0 when they already paid the upper step, or when the field is malformed.
+ */
+function priorStepCost(prior: unknown, p: ModelPrice, requestPrompt: number | undefined): number {
+  if (p.above === undefined || requestPrompt === undefined || requestPrompt <= p.above.prompt_tokens) return 0;
+  if (typeof prior !== 'object' || prior === null) return 0;
+  const e = prior as Record<string, unknown>;
+  const input = tokenCount(e.inputTokens);
+  const output = tokenCount(e.outputTokens);
+  const cacheRead = tokenCount(e.cacheReadTokens);
+  const cacheWrite = tokenCount(e.cacheWriteTokens);
+  const cacheWrite1h = tokenCount(e.cacheWrite1hTokens);
+  if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined) return 0;
+  if (e.cacheWrite1hTokens !== undefined && cacheWrite1h === undefined) return 0;
+  if (input + cacheRead + cacheWrite > p.above.prompt_tokens) return 0;
+  const t: PricedTokens = { input, output, cacheRead, cacheWrite, cacheWrite1h };
+  return costAt(t, p.above) - costAt(t, p);
 }
 
 /** Why a two-step model's cost is an estimate. */
@@ -456,7 +511,7 @@ export function joinEstimates(a: string | undefined, b: string): string {
 
 /** A pricer's cost with its sources and estimate reason; a custom Pricer without `detail` is read through price(). */
 export function priceDetail(pricer: Pricer, rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail {
-  return pricer.detail?.(rec, opts) ?? { costUsd: pricer.price(rec, opts), ...pricedSources(rec) };
+  return pricer.detail?.(rec, opts) ?? { costUsd: pricer.price(rec, opts), ...pricedSources(rec, pricer) };
 }
 
 /**
@@ -465,7 +520,7 @@ export function priceDetail(pricer: Pricer, rec: CanonicalTokenRecord, opts?: Pr
  * message usage) stay on the unchanged single-model path, where the aggregate
  * IS that model's usage.
  */
-function modelSlices(rec: CanonicalTokenRecord): ModelUsageSlice[] | null {
+function modelSlices(rec: Pick<CanonicalTokenRecord, 'extra'>): ModelUsageSlice[] | null {
   const rawModels = (rec.extra as { raw?: { models?: unknown } } | undefined)?.raw?.models;
   if (!Array.isArray(rawModels) || rawModels.length < 2) return null;
   const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -503,19 +558,51 @@ export function isVendorMetered(rec: Pick<CanonicalTokenRecord, 'extra'>): boole
   return (rec.extra as { vendorMetered?: unknown } | undefined)?.vendorMetered === true;
 }
 
+/** The stated cost of one model's tokens; see {@link statedCostUsd} for the rule. */
+function statedCost(pricer: Pick<Pricer, 'zeroIsNotStated'> | undefined, extra: CanonicalTokenRecord['extra'], costUsd: number | undefined, models: { model: string | undefined; tokens: number }[]): number | undefined {
+  if (typeof costUsd !== 'number' || !Number.isFinite(costUsd)) return undefined;
+  if (costUsd !== 0 || extra?.vendorMetered === true || extra?.source === 'desk-host') return costUsd;
+  return models.some((m) => m.tokens > 0 && m.model !== undefined && pricer?.zeroIsNotStated?.(m.model) === true) ? undefined : costUsd;
+}
+
+const sliceTokens = (s: ModelUsageSlice): number => s.input + s.output + s.cacheRead + s.cacheWrite;
+
+/**
+ * The cost the agent CLI stated on this record, or undefined when it stated
+ * none. Subscription logins state 0 for every run, so a 0 for used tokens is no
+ * price for a model with two price steps or a removed price (in any slice of a
+ * multi-model record): it counts as not stated. Every other 0 is kept: one-price
+ * models, vendor-metered records, and desk-host lines, where it means "already
+ * counted on an earlier line".
+ */
+export function statedCostUsd(
+  pricer: Pick<Pricer, 'zeroIsNotStated'> | undefined,
+  rec: Pick<CanonicalTokenRecord, 'model' | 'costUsd' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'extra'>,
+): number | undefined {
+  const own = { model: rec.model, tokens: (rec.inputTokens ?? 0) + (rec.outputTokens ?? 0) + (rec.cacheReadTokens ?? 0) + (rec.cacheWriteTokens ?? 0) };
+  return statedCost(pricer, rec.extra, rec.costUsd, modelSlices(rec)?.map((s) => ({ model: s.model, tokens: sliceTokens(s) })) ?? [own]);
+}
+
+/** {@link statedCostUsd} for one slice of `rec`. */
+function statedSliceCost(pricer: Pick<Pricer, 'zeroIsNotStated'> | undefined, rec: CanonicalTokenRecord, s: ModelUsageSlice): number | undefined {
+  return statedCost(pricer, rec.extra, s.costUsd, [{ model: s.model, tokens: sliceTokens(s) }]);
+}
+
 /**
  * Which cost paths the default `Pricer.price` takes for this record:
  * `reported` when at least one multi-model slice carries a CLI-reported
  * costUsd (summed verbatim), `computed` when any part is token × price math.
  * A single-model record is always `computed` (price never reads the record's
  * own top-level costUsd). The driver uses this to label RunRecord totals.
+ * `pricer` tells which slice costs of 0 are not stated ({@link statedCostUsd}).
  */
-export function pricedSources(rec: CanonicalTokenRecord): { reported: boolean; computed: boolean } {
+export function pricedSources(rec: CanonicalTokenRecord, pricer?: Pricer): { reported: boolean; computed: boolean } {
   if (isVendorMetered(rec)) return { reported: true, computed: false };
   const slices = modelSlices(rec);
   if (!slices) return { reported: false, computed: true };
-  const reported = slices.some((s) => s.costUsd !== undefined);
-  const computed = slices.some((s) => s.costUsd === undefined);
+  const stated = slices.map((s) => statedSliceCost(pricer, rec, s) !== undefined);
+  const reported = stated.includes(true);
+  const computed = stated.includes(false);
   return { reported, computed };
 }
 
@@ -544,14 +631,25 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
     else e.anon++;
   };
 
-  /** Longest removed model id (`price_removed`) that `model` is, or is a variant of. */
-  const removedName = (model: string): string | undefined => {
-    const id = model.trim().toLowerCase().replace(/^(?:[a-z0-9_-]+\/)+/, '').replace(/\[[^\]]*\]$/, '').split('-');
-    for (let n = id.length; n > 0; n--) {
-      const name = id.slice(0, n).join('-');
-      if (bundled.removed.has(name)) return name;
+  /** Longest run of leading `-` segments of `id` that `known` accepts. */
+  const longestPrefix = (id: string, known: (name: string) => boolean): string | undefined => {
+    const segments = id.split('-');
+    for (let n = segments.length; n > 0; n--) {
+      const name = segments.slice(0, n).join('-');
+      if (known(name)) return name;
     }
     return undefined;
+  };
+
+  /** Longest removed model id (`price_removed`) that `model` is, or is a variant of. */
+  const removedName = (model: string): string | undefined => {
+    let longest: string | undefined;
+    for (const [i, spelling] of modelSpellings(model).entries()) {
+      // A rewritten id that fits a longer model still in the table is that model, not the removed one.
+      const name = longestPrefix(spelling, (k) => bundled.removed.has(k) || (i > 0 && bundled.prices[k] !== undefined));
+      if (name !== undefined && bundled.removed.has(name) && name.split('-').length > (longest?.split('-').length ?? 0)) longest = name;
+    }
+    return longest;
   };
 
   // An explicit costMapPath wins; otherwise AGENTIC_CODING_HARNESS_PRICING_OVERRIDE
@@ -585,32 +683,57 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
   // never match, so an unrelated model still falls through to the
   // unknown-model NaN below — arbitrary models are never silently priced.
   // A model whose price was removed is not priced by a shorter name either:
-  // only a local cost map that names it can price it.
+  // only a local cost map that names it, or the removed family it belongs to,
+  // can price it.
   const estimatedFamilies = new Set<string>();
-  const lookup = (model: string): ModelPrice | undefined => {
+  /** The cost-map key that is `model`, in any of its spellings. */
+  const overrideKey = (model: string): string | undefined =>
+    overrideKeys === null ? undefined : modelSpellings(model).flatMap((s) => [s, resolveAlias(s)]).find((k) => overrideKeys!.has(k));
+  /** The price of `model`, and the family it came from when that is not its own name. Records no warning. */
+  const find = (model: string): { price: ModelPrice; family?: string } | undefined => {
     const alias = resolveAlias(model);
     const own = prices[model.toLowerCase()];
-    if (own !== undefined) return own;
+    if (own !== undefined) return { price: own };
     // Longest known name wins: a price found under a name no longer than a
     // removed model's own name belongs to some other model.
     const removed = removedName(model)?.split('-').length ?? 0;
     const segments = alias.split('-');
     const exact = prices[alias];
-    if (exact !== undefined && (segments.length > removed || overrideKeys?.has(alias))) return exact;
+    if (exact !== undefined && (segments.length > removed || overrideKeys?.has(alias))) return { price: exact };
     for (let n = segments.length - 1; n >= Math.max(2, removed + 1); n--) {
       const family = segments.slice(0, n).join('-');
       const p = prices[family];
-      if (p !== undefined) {
-        if (!estimatedFamilies.has(model)) {
-          estimatedFamilies.add(model);
-          warnings.push(
-            `pricing: no exact price for "${model}"; priced via family fallback "${family}" (provenance: estimated)`,
-          );
-        }
-        return p;
-      }
+      if (p !== undefined) return { price: p, family };
+    }
+    if (removed === 0 || overrideKeys === null) return undefined;
+    const named = overrideKey(model);
+    if (named !== undefined) return { price: prices[named]! };
+    const spellings = modelSpellings(model);
+    // `gpt-5.4-mini:beta` is the model gpt-5.4-mini, still in the table: not a variant of gpt-5.4.
+    if (spellings.some((s) => bundled.prices[longestPrefix(s, (k) => bundled.removed.has(k) || bundled.prices[k] !== undefined) ?? ''] !== undefined)) return undefined;
+    for (const spelling of spellings) {
+      const family = longestPrefix(spelling, (k) => bundled.removed.has(k) && overrideKeys!.has(k));
+      if (family !== undefined) return { price: prices[family]!, family };
     }
     return undefined;
+  };
+  const lookup = (model: string): ModelPrice | undefined => {
+    const found = find(model);
+    if (found?.family !== undefined && !estimatedFamilies.has(model)) {
+      estimatedFamilies.add(model);
+      warnings.push(
+        `pricing: no exact price for "${model}"; priced via family fallback "${found.family}" (provenance: estimated)`,
+      );
+    }
+    return found?.price;
+  };
+  // Uses find(), not lookup(): asking about a 0 must not add a warning.
+  const zeroIsNotStated = (model: string): boolean => {
+    for (const m of [model, ...modelSpellings(model)]) {
+      const found = find(m);
+      if (found !== undefined) return found.price.above !== undefined;
+    }
+    return removedName(model) !== undefined;
   };
 
   const UNPRICED: PriceDetail = { costUsd: NaN, reported: false, computed: false };
@@ -631,8 +754,9 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
         : 0;
     return function* (): Generator<{ slice: ModelUsageSlice; detail: PriceDetail }> {
       for (const s of slices) {
-        if (s.costUsd !== undefined && !computedOnly) {
-          yield { slice: s, detail: { costUsd: s.costUsd, reported: true, computed: false } };
+        const stated = computedOnly ? undefined : statedSliceCost({ zeroIsNotStated }, rec, s);
+        if (stated !== undefined) {
+          yield { slice: s, detail: { costUsd: stated, reported: true, computed: false } };
           continue;
         }
         const p = lookup(s.model);
@@ -707,6 +831,8 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
       noteUnknown(model, '', rec.sessionId);
       return UNPRICED;
     }
+    // A length that is NaN or negative says nothing: same as absent.
+    const requestPrompt = tokenCount(rec.requestPromptTokens);
     // With no TTL split every cache write is billed at the 5m rate (issue #105).
     const c = tokenCost(
       {
@@ -717,10 +843,10 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
         cacheWrite1h: rec.cacheWrite1hTokens,
       },
       p,
-      rec.requestPromptTokens,
-      typeof rec.extra?.totalPromptTokens === 'number' ? rec.extra.totalPromptTokens : undefined,
+      requestPrompt,
+      tokenCount(rec.extra?.totalPromptTokens),
     );
-    if (!c.stepUnknown) return { costUsd: c.costUsd, reported: false, computed: true };
+    if (!c.stepUnknown) return { costUsd: c.costUsd + priorStepCost(rec.extra?.priorRequestTokens, p, requestPrompt), reported: false, computed: true };
     // The step cannot be known from a total. The CLI's own figure, when it
     // stated one, was added up per request: better than any guess. 0 is what
     // subscription logins state, not a price.
@@ -734,6 +860,7 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
     price: (rec: CanonicalTokenRecord, opts?: PriceOptions): number => detail(rec, opts).costUsd,
     detail: (rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail => detail(rec, opts),
     stepLimit: (model: string): number | undefined => lookup(model)?.above?.prompt_tokens,
+    zeroIsNotStated,
     meta(mo?: { now?: number; env?: Record<string, string | undefined> }): PricingMeta {
       return buildMeta(bundled, overrideKeys !== null ? 'cost-map' : bundled.ok ? 'bundled' : 'embedded-fallback', mo);
     },
@@ -747,7 +874,7 @@ export function createPricer(costMapPath?: string, opts?: { bundled?: unknown })
         if (bundled.prices[k] !== undefined) return 'bundled';
         if (FALLBACK_PRICES[k] !== undefined) return 'embedded-fallback';
       }
-      return null;
+      return gone && overrideKey(model) !== undefined ? 'cost-map' : null;
     },
     priceByModel(rec: CanonicalTokenRecord, opts?: PriceOptions): ModelCost[] {
       if (isVendorMetered(rec)) return [];

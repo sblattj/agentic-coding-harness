@@ -134,7 +134,7 @@ shorter than the interval posts none.
 | `agent`, `sessionId` | as above |
 | `elapsedMs` | time since start |
 | `turns` | turns so far |
-| `costUsd` | cost so far |
+| `costUsd` | cost so far; `null` when tokens were used and none of them could be priced |
 | `tokens` | token totals so far |
 
 ### `ach watch`
@@ -250,7 +250,8 @@ envelope into Slack's shape, for example inside the receiver above:
 // in the "end" handler, after verifying:
 if (e.type === "exit") {
   const p = e.payload;
-  const text = `ach run ${e.runId.slice(0, 8)}: exit ${p.exitStatus}, $${(p.cost?.usd ?? 0).toFixed(4)}, ${p.turns ?? 0} turns`;
+  const cost = p.cost?.usdAvailable ? `$${p.cost.usd.toFixed(4)}` : "cost n/a";
+  const text = `ach run ${e.runId.slice(0, 8)}: exit ${p.exitStatus}, ${cost}, ${p.turns ?? 0} turns`;
   await fetch(process.env.SLACK_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
 }
 ```

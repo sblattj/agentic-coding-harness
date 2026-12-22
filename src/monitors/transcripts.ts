@@ -400,6 +400,18 @@ function callTokensOf(c: z.infer<typeof CodexCountsSchema>): CodexCallTokens {
   };
 }
 
+/**
+ * A record is the growth of a running total, which can cover several model
+ * calls. When it equals the latest call in every class it is that one call, so
+ * its prompt length is known; otherwise it stays a total.
+ */
+function markSingleCodexCall(r: CanonicalTokenRecord, call: CodexCallTokens | undefined): void {
+  if (call === undefined) return;
+  if (call.input !== r.input || call.cacheRead !== r.cacheRead || call.cacheWrite !== r.cacheWrite || call.output !== r.output || call.reasoning !== r.reasoning) return;
+  // Codex counts cache writes inside input_tokens, so r.input already holds them.
+  r.requestPromptTokens = r.input + r.cacheRead;
+}
+
 /** Millisecond time of a UUIDv7 (codex thread/turn ids), else undefined. */
 export function uuidV7Ms(id: string | null | undefined): number | undefined {
   if (typeof id !== "string") return undefined;
@@ -680,7 +692,10 @@ export async function parseCodexRolloutSession(path: string): Promise<CodexRollo
       const last = lastRecordByThread.get(counts ? threadKey : session.sessionId ?? "default") ?? session.records.at(-1);
       const meta = last?.extra?.codex as CodexRecordMeta | undefined;
       if (meta) {
-        if (meta.lastCall === undefined && callMeta.lastCall) meta.lastCall = callMeta.lastCall;
+        if (meta.lastCall === undefined && callMeta.lastCall) {
+          meta.lastCall = callMeta.lastCall;
+          markSingleCodexCall(last!, meta.lastCall);
+        }
         // A window stated on the usage line beats the task_started fallback.
         if (
           callMeta.contextWindow !== undefined &&
@@ -727,6 +742,7 @@ export async function parseCodexRolloutSession(path: string): Promise<CodexRollo
       ...(cwd ? { cwd } : {}),
       extra: { codex: meta },
     };
+    markSingleCodexCall(record, meta.lastCall);
     session.records.push(record);
     lastRecordByThread.set(threadKey, record);
   }

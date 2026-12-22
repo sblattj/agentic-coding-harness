@@ -35,6 +35,10 @@ const removed = Object.keys(table).filter((k) => table[k] !== null && typeof tab
 const SPELLINGS = [
   'anthropic/claude-sonnet-4-20250514', 'anthropic/claude-sonnet-4-5-20250929', 'claude-sonnet-4-5[1m]', 'claude-sonnet-4-5-latest',
   'openai/gpt-5.5', 'gpt-5.5-2026-04-23', 'gpt-5.5-codex', 'gpt-5.4-latest', 'google/gemini-3-pro-preview', 'gemini-3-pro-preview-20251118',
+  // `@date` (Vertex), `:tag` (OpenRouter) and Bedrock spellings.
+  'claude-sonnet-4-5@20250929', 'vertex_ai/claude-sonnet-4-5@20250929', 'claude-sonnet-4@20250514', 'claude-sonnet-4-5@20250929[1m]',
+  'anthropic/claude-sonnet-4-5:thinking', 'gemini-3-pro-preview:beta', 'gpt-5.5@2026-04-23', 'gpt-5.5-pro:online',
+  'anthropic.claude-sonnet-4-5-20250929-v1:0', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0',
 ];
 
 describe('models whose price was removed', () => {

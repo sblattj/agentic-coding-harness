@@ -3,13 +3,14 @@
 //
 // Honesty rules:
 //  - a record that carries a provider-REPORTED costUsd is never re-priced: the
-//    reported number is returned and stamped `provenance: "reported"`;
+//    reported number is returned and stamped `provenance: "reported"` (a
+//    reported 0 that is no price is not one: see statedCostUsd);
 //  - a hinted model is priced from the hint and stamped `provenance:
 //    "computed"` with `source: "<descriptor file>#pricingHints"`, plus one
 //    warning per model naming the hint source, so a hint is never silent;
 //  - any other model falls through to the bundled pricer untouched.
 // The stamp lives on record.extra.pricing, which rides RunResult.tokens.
-import { priceDetail, type PriceDetail, type Pricer, type PriceOptions } from './pricing.js';
+import { priceDetail, statedCostUsd, type PriceDetail, type Pricer, type PriceOptions } from './pricing.js';
 import type { CanonicalTokenRecord } from './types.js';
 
 /** Per-1M-token USD prices for one model. */
@@ -40,9 +41,10 @@ export function withPricingHints(base: Pricer, hints: Record<string, PricingHint
   const warnings: string[] = [];
 
   const detail = (rec: CanonicalTokenRecord, opts?: PriceOptions): PriceDetail => {
-      if (typeof rec.costUsd === 'number' && Number.isFinite(rec.costUsd)) {
+      const stated = statedCostUsd(base, rec);
+      if (stated !== undefined) {
         stamp(rec, { provenance: 'reported' });
-        return { costUsd: rec.costUsd, reported: true, computed: false };
+        return { costUsd: stated, reported: true, computed: false };
       }
       const model = rec.model;
       const hint = model ? (byKey.get(model.toLowerCase()) ?? byKey.get(base.resolveAlias(model))) : undefined;
@@ -66,6 +68,7 @@ export function withPricingHints(base: Pricer, hints: Record<string, PricingHint
     detail,
     stepLimit: (model: string): number | undefined =>
       byKey.has(model.toLowerCase()) || byKey.has(base.resolveAlias(model)) ? undefined : base.stepLimit?.(model),
+    ...(base.zeroIsNotStated ? { zeroIsNotStated: base.zeroIsNotStated } : {}),
     resolveAlias: base.resolveAlias,
     drainWarnings(): string[] {
       return [...warnings.splice(0, warnings.length), ...base.drainWarnings()];

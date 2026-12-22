@@ -109,7 +109,7 @@ import { dashboardSpan, inDashboardSpan, reconcileDashboardWithState, type Dashb
 import { statsFromDb } from "../adapters/opencode.ts";
 import { cacheHitRatio, fmtCacheHit } from "../core/cache-ratio.ts";
 import { cachePanel, cachePanelsBySession, fmtCacheTtl, type CacheSample } from "../core/cache-ttl.ts";
-import { createPricer, joinEstimates, priceDetail, pricingMeta, pricingStaleNotice } from "../core/pricing.ts";
+import { createPricer, joinEstimates, priceDetail, pricingMeta, pricingStaleNotice, statedCostUsd } from "../core/pricing.ts";
 import { OfflineViolation, installOfflineGuard } from "../core/offline.ts";
 import { autoUpdateNotice, checkForUpdate, formatUpdateResult } from "./update-check.ts";
 import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, noCostKnown, orderedExtraArgs, resolveDirFlags, wantsHelp } from "./lib.ts";
@@ -2045,8 +2045,10 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
   const deskDelta = new WeakMap<object, { key: string; label: string; reported?: number; computed?: number }>();
   const costFor = (
     r: Pick<StatRecord, "agent" | "sessionId" | "model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens" | "requestPromptTokens" | "extra">,
-    reported: number | undefined,
+    stated: number | undefined,
   ) => {
+    // display shows the stated figure verbatim; elsewhere a 0 may be no price.
+    const reported = costMode === "display" ? stated : statedCostUsd(pricer, { ...r, costUsd: stated });
     const needComputed = costMode === "calculate" || (costMode === "auto" && reported === undefined);
     let computed: number | undefined;
     let estimate: string | undefined;
@@ -2064,7 +2066,8 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
           ...(r.requestPromptTokens !== undefined ? { requestPromptTokens: r.requestPromptTokens } : {}),
           ...(r.extra !== undefined ? { extra: r.extra } : {}),
         },
-        { computedOnly: true },
+        // A meaningless 0 was dropped: the other models of the record keep what they stated.
+        { computedOnly: costMode !== "auto" || reported === stated },
       );
       if (!Number.isNaN(d.costUsd)) {
         computed = d.costUsd;

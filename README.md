@@ -230,7 +230,7 @@ $ ach emit --format langfuse --input …       # post spans to Langfuse / OTel /
   per-agent double-counting traps handled ([docs/TOKEN-COUNTING.md](docs/TOKEN-COUNTING.md)).
 - **LiteLLM multi-model pricing** — bundled LiteLLM extract, external cost-map override;
   unpriced models carry an explicit unavailable price, never a silent estimate. Models with a
-  higher price for long prompts (Claude Haiku 5.5) are priced per request; when a run reports only
+  higher price for long prompts (Claude Haiku 5.5, the GPT-5.6 family, GPT-6 Astra) are priced per request; when a run reports only
   totals, the cost is marked `≈` with the reason. Pricing is fully
   offline: the snapshot is date-stamped (`ach stats --json` `pricing` block, stale notice after 180
   days, `AGENTIC_CODING_HARNESS_PRICING_STALE_DAYS`) and `--offline` on stats/watch/dash/web makes
