@@ -4,10 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-24
+
 ### Fixed
 
-- Codex cache-write tokens are counted once. Codex's `input_tokens` already includes the tokens it wrote to the cache, and ach added them again, so a Codex run with cache writes showed too many input tokens and too high a computed cost. Live runs, session files, `ach audit` and the raw normalizer all subtract them now. Runs without cache writes keep their numbers, and so does every other CLI. `ach stats` also corrects usage lines ach recorded earlier, from the Codex counts kept beside them. A run record keeps its stored totals until `ach audit --fix`; `ach audit` reports the difference.
-- A cost total says it is unknown when nothing in it has a price, instead of `0`, and says so when it covers only some of its parts. In JSON the total is `null`, or the known sum with `costPartial: true` and a count of what is missing (`unpricedRecords`, `unpricedRuns` or `unpricedAttempts`). In text it is `n/a (+2 unpriced)` or `$2.0000 (partial, +1 unpriced)`; `key=value` lines add `unpriced=1 costPartial=true`. A total that really is zero, or that has nothing in it, still says `0`.
+- Codex cache-write tokens are counted once. Codex's `input_tokens` already includes the tokens it wrote to the cache, and ach added them again, so a Codex run with cache writes showed too many input tokens and too high a computed cost. Live runs, session files, `ach audit` and the raw normalizer all subtract them now. Runs without cache writes keep their numbers, and so does every other CLI. `ach stats` also corrects usage lines ach recorded earlier, from the Codex counts kept beside them. A run record keeps its stored totals until `ach audit --fix`; `ach audit` reports the difference. (#347)
+- A cost total says it is unknown when nothing in it has a price, instead of `0`, and says so when it covers only some of its parts. In JSON the total is `null`, or the known sum with `costPartial: true` and a count of what is missing (`unpricedRecords`, `unpricedRuns` or `unpricedAttempts`). In text it is `n/a (+2 unpriced)` or `$2.0000 (partial, +1 unpriced)`; `key=value` lines add `unpriced=1 costPartial=true`. A total that really is zero, or that has nothing in it, still says `0`. (#348)
 
 ### Changed
 
