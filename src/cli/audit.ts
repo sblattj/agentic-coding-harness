@@ -35,7 +35,7 @@ import { parseArgs } from "node:util";
 import { AGENTS, HarnessError, isKnownAgent, type CanonicalTokenRecord } from "../core/types.ts";
 import { stateDir as defaultStateDir } from "../core/store.ts";
 import { resolveDirFlag } from "./lib.ts";
-import { normalizeAuto } from "../core/normalize.ts";
+import { codexUncachedInput, normalizeAuto } from "../core/normalize.ts";
 import { createPricer, priceDetail, type Pricer } from "../core/pricing.ts";
 import {
   isLive,
@@ -262,16 +262,17 @@ function fromAgy(d: Record<string, unknown>): { tok: Tok } | null {
   return { tok: { inputTokens: d.input_tokens, outputTokens: d.output_tokens, cacheReadTokens: n0(d.cache_read_tokens), cacheWriteTokens: 0 } };
 }
 
-/** codex turn.completed usage: input_tokens INCLUDES cached_input_tokens. */
+/** codex turn.completed usage: input_tokens INCLUDES cached_input_tokens and cache_write_input_tokens. */
 function fromCodex(d: Record<string, unknown>): { tok: Tok } | null {
   if (!isNum(d.input_tokens) || !isNum(d.output_tokens)) return null;
   const cached = n0(d.cached_input_tokens);
+  const written = n0(d.cache_write_input_tokens);
   return {
     tok: {
-      inputTokens: Math.max(0, d.input_tokens - cached),
+      inputTokens: codexUncachedInput(d.input_tokens, cached, written),
       outputTokens: d.output_tokens,
       cacheReadTokens: cached,
-      cacheWriteTokens: n0(d.cache_write_input_tokens),
+      cacheWriteTokens: written,
     },
   };
 }

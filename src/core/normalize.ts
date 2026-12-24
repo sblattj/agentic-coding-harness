@@ -77,8 +77,8 @@ const OpencodeStepFinish = z.object({
 });
 
 /** codex turn.completed usage — OpenAI accounting where input_tokens
- * INCLUDES cached_input_tokens; we subtract it so canonical input stays
- * uncached-only. cache_write_input_tokens is reported separately by the CLI. */
+ * INCLUDES cached_input_tokens and cache_write_input_tokens; we subtract both
+ * (codexUncachedInput) so canonical input stays uncached-only. */
 const CodexTurnCompleted = z.object({
   input_tokens: z.number().nonnegative(),
   cached_input_tokens: z.number().nonnegative().optional(),
@@ -340,19 +340,29 @@ export function normalizeOpencode(agent: string, raw: unknown, timestamp = Date.
   );
 }
 
+/**
+ * The uncached slice of a Codex prompt. Codex counts cache reads AND cache
+ * writes inside `input_tokens` (`input + output = total`), so both come out;
+ * the canonical record carries them in their own lanes. Never below 0.
+ */
+export function codexUncachedInput(input: number, cacheRead: number, cacheWrite: number): number {
+  return Math.max(0, input - cacheRead - cacheWrite);
+}
+
 export function normalizeCodex(agent: string, raw: unknown, timestamp = Date.now()): CanonicalTokenRecord | null {
   const parsed = CodexTurnCompleted.safeParse(raw);
   if (!parsed.success) return null;
   const u = parsed.data;
   const cached = u.cached_input_tokens ?? 0;
+  const written = u.cache_write_input_tokens ?? 0;
   if (u.input_tokens === 0 && u.output_tokens === 0) return null;
   return record(
     agent,
     'unknown', // codex turn.completed does not carry the model name
-    Math.max(0, u.input_tokens - cached), // input_tokens INCLUDES cached: canonical input is uncached-only
+    codexUncachedInput(u.input_tokens, cached, written), // input_tokens INCLUDES both cache lanes
     u.output_tokens, // includes reasoning per OpenAI accounting
     cached,
-    u.cache_write_input_tokens ?? 0,
+    written,
     timestamp,
     u.reasoning_output_tokens,
   );

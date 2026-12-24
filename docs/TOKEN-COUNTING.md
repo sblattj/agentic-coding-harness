@@ -62,17 +62,19 @@ Event: `codex exec --json` → `turn.completed` with `usage`.
 
 | Native field | Where | Meaning |
 |---|---|---|
-| `usage.input_tokens` | turn.completed | prompt tokens **including** cached (OpenAI accounting) |
+| `usage.input_tokens` | turn.completed | prompt tokens **including** cache reads and cache writes (OpenAI accounting: input + output = total) |
 | `usage.cached_input_tokens` | same | cache-read slice (subset of input) |
-| `usage.cache_write_input_tokens` | same | rare explicit cache-write figure |
+| `usage.cache_write_input_tokens` | same | cache-write slice (subset of input); absent in older Codex versions, read as 0 |
 | `usage.output_tokens` | same | completions **including** reasoning |
 | `usage.reasoning_output_tokens` | same | the reasoning slice |
 | `usage.total_tokens` | same | CLI grand total |
 
 **→ canonical (the former two-path split is closed — both paths now apply the same rule):**
-`inputTokens = max(0, input_tokens − cached_input_tokens)`, `cacheReadTokens =
-cached_input_tokens` — uncached-input convention applied in `normalizeCodex` and in the adapter
-stream path alike.
+`inputTokens = max(0, input_tokens − cached_input_tokens − cache_write_input_tokens)`,
+`cacheReadTokens = cached_input_tokens`, `cacheWriteTokens = cache_write_input_tokens`. Every
+Codex path uses the one helper, `codexUncachedInput` in `src/core/normalize.ts`: the live stream,
+the session files, `ach audit` and the raw normalizer. Before 0.53.0 only the cache reads came
+out, so cache writes were counted (and priced) twice.
 
 **Rollout files (`~/.codex/sessions/**/rollout-*-<threadId>.jsonl`, #140/#142).** Two
 cumulative per-thread formats: legacy `token_usage_record.thread_token_usage` and modern
@@ -238,7 +240,7 @@ Use the per-turn delta, or delta consecutive cumulative records. The stream tap 
 | Provider | Cache inside reported input? | Canonical `inputTokens` |
 |---|---|---|
 | Claude | **No** (separate `cache_*_input_tokens`) | as-is |
-| Codex/OpenAI | **Yes** (`cached_input_tokens ⊆ input_tokens`) | `input − cached` |
+| Codex/OpenAI | **Yes** (`cached_input_tokens` and `cache_write_input_tokens` ⊆ `input_tokens`) | `input − cached − written` |
 | Gemini | **Yes** (`cached ⊆ input_tokens`) | `input` field if present, else `input_tokens − cached` |
 | Prime Agent | **No** (assumed; separate `cacheRead`/`cacheWrite`) | as-is |
 
@@ -302,9 +304,8 @@ cost_usd = ( inputTokens                   × price.input
     finished request. If Claude Code later rewrites a message as several requests, the pieces
     already priced in a live run stay as they were.
   - Codex reports running totals. A record is one request when it equals the call Codex names as its
-    last; otherwise it is a total. Codex counts cache writes inside `input_tokens`, so its prompt is
-    `inputTokens + cacheReadTokens`. A Codex total still adds its cache writes, so one just under
-    the limit can be marked as an estimate although it is exact.
+    last; otherwise it is a total. Its prompt is `inputTokens + cacheReadTokens +
+    cacheWriteTokens`, which is Codex's own `input_tokens`.
   - A stated cost of 0 for used tokens is no price on a two-step or removed-price model, since
     subscription logins state 0 for every run. Vendor-metered records, desk-host lines and
     `--cost-mode display` keep it, and so does every one-price model.
@@ -608,7 +609,7 @@ Implemented in `src/cli/stats-dims.ts` (`aggregateDims`) and
 **Cache-hit ratio.** `cacheRead / (input + cacheRead + cacheWrite)` on
 canonical records, where `input` is uncached-only for every provider (§2). A
 cache write is prompt the provider processed uncached, so it counts as a miss.
-For OpenAI/Gemini `cacheWrite` is 0 and the ratio equals the provider's own
+For Gemini, and for Codex versions that report no cache writes, `cacheWrite` is 0 and the ratio equals the provider's own
 `cached / prompt`. No prompt tokens → `null` (`n/a`), never `NaN`; a provider
 without caching reports a real `0%`. Shown as `cacheHit=` on every `ach stats`
 line, as `cacheHitRatio` in `--json` (top-level `{total, byAgent, byDay}` plus

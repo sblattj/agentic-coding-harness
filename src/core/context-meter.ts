@@ -164,8 +164,8 @@ export interface ContextReading {
  * model call, as the agent itself reported it (codex rollout
  * `last_token_usage`). Fields are CANONICAL (non-overlapping): `inputTokens`
  * is the uncached slice, so for OpenAI-style accounting pass
- * `input_tokens - cached_input_tokens` here and the cached part as
- * `cacheReadTokens`.
+ * `input_tokens - cached_input_tokens - cache_write_input_tokens` here and the
+ * cache parts as `cacheReadTokens` / `cacheWriteTokens`.
  */
 export interface LatestCallUsage {
   inputTokens: number;

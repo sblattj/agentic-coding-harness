@@ -78,7 +78,7 @@ test("parseCodexRollout: emits deltas from cumulative thread_token_usage", async
       sessionId: "sess-cdx",
       timestamp: "2026-09-09T13:00:10.000Z",
       model: null,
-      input: 70,
+      input: 60,
       output: 50,
       cacheRead: 30,
       cacheWrite: 10,
@@ -91,7 +91,7 @@ test("parseCodexRollout: emits deltas from cumulative thread_token_usage", async
       sessionId: "sess-cdx",
       timestamp: "2026-09-09T13:00:30.000Z",
       model: null,
-      input: 40,
+      input: 38,
       output: 40,
       cacheRead: 10,
       cacheWrite: 2,
@@ -171,8 +171,8 @@ test("scanAll: walks all three fixture sources with agent set", async () => {
 
   const total = (field: keyof CanonicalTokenRecord) =>
     records.reduce((sum, r) => sum + (r[field] as number), 0);
-  // input 420 raw minus codex cached deltas (30 + 10) = 380 uncached-only
-  assert.equal(total("input"), 380);
+  // input 420 raw minus codex cache-read (30 + 10) and cache-write (10 + 2) deltas = 368 uncached-only
+  assert.equal(total("input"), 368);
   assert.equal(total("output"), 232);
   assert.equal(total("cacheRead"), 95);
   assert.equal(total("cacheWrite"), 37);

@@ -104,7 +104,7 @@ describe('codex parseCodexLine (recorded NDJSON)', () => {
         },
       }),
     ) as Extract<CanonicalEvent, { type: 'usage' }>[];
-    assert.equal(withWrite.tokens.inputTokens, 60);
+    assert.equal(withWrite.tokens.inputTokens, 35);
     assert.equal(withWrite.tokens.cacheWriteTokens, 25);
     assert.equal(withWrite.tokens.cacheReadTokens, 40);
 

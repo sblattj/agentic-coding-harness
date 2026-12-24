@@ -187,7 +187,7 @@ describe('codex', () => {
     assert.equal(rec.reasoningTokens, 5);
   });
 
-  it('passes through cache_write_input_tokens', () => {
+  it('takes cache_write_input_tokens out of input and into its own lane', () => {
     const raw = {
       input_tokens: 100,
       cached_input_tokens: 40,
@@ -196,7 +196,7 @@ describe('codex', () => {
     };
     const rec = normalizeCodex('codex', raw, TS);
     assert.ok(rec);
-    assert.equal(rec.inputTokens, 60);
+    assert.equal(rec.inputTokens, 50);
     assert.equal(rec.cacheReadTokens, 40);
     assert.equal(rec.cacheWriteTokens, 10);
   });

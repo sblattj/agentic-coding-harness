@@ -7,6 +7,7 @@ import type {
   RunSpec as CoreRunSpec,
 } from '../core/types.js';
 import { runJsonlCli, launchDriverHandle, houseEventToCore, takeOnOutput, validateCliSessionProfile, type JsonlRunSpec, type SpawnFn } from './shared.ts';
+import { codexUncachedInput } from '../core/normalize.ts';
 import type { SandboxPolicy } from '../core/types.js';
 
 export const CODEX_CAPABILITIES: AdapterCapabilities = {
@@ -139,13 +140,14 @@ export function parseCodexLine(line: string): CanonicalEvent[] {
     case 'turn.completed': {
       const u = evt.usage;
       // Codex taxonomy: input_tokens is the TOTAL prompt and includes the
-      // cached_input_tokens slice (OpenAI accounting — see normalizeCodex).
-      // Canonical inputTokens is uncached-only, so subtract the cache read.
+      // cached_input_tokens and cache_write_input_tokens slices (OpenAI
+      // accounting, see codexUncachedInput). Canonical inputTokens is
+      // uncached-only, so subtract both.
       return [
         {
           type: 'usage',
           tokens: {
-            inputTokens: Math.max(0, u.input_tokens - (u.cached_input_tokens ?? 0)),
+            inputTokens: codexUncachedInput(u.input_tokens, u.cached_input_tokens ?? 0, u.cache_write_input_tokens ?? 0),
             cacheReadTokens: u.cached_input_tokens ?? 0,
             cacheWriteTokens: u.cache_write_input_tokens ?? 0,
             outputTokens: u.output_tokens,

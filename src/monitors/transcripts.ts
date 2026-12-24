@@ -27,6 +27,7 @@ import { isPrimeSessionFile, parsePrimeSession } from "./prime.ts";
 import { copilotSessionStateRoot, isCopilotEventsFile, parseCopilotSession } from "./copilot.ts";
 import { TRANSCRIPT_SOURCES, type TranscriptSourceAgent } from "./transcript-sources.ts";
 import { homeDir } from "../core/home.ts";
+import { codexUncachedInput } from "../core/normalize.ts";
 
 // ---------------------------------------------------------------------------
 // Canonical record
@@ -306,7 +307,8 @@ interface Cumulative {
 /**
  * Tokens of ONE model call from a native per-call usage object (modern
  * `last_token_usage`, legacy `usage`). Same convention as the record: `input`
- * is UNCACHED (cached_input_tokens subtracted), reasoning is inside output.
+ * is UNCACHED (cached_input_tokens and cache_write_input_tokens subtracted),
+ * reasoning is inside output.
  */
 export interface CodexCallTokens {
   input: number;
@@ -391,10 +393,11 @@ function cumulativeOf(c: z.infer<typeof CodexCountsSchema>, prev: Cumulative | u
 
 function callTokensOf(c: z.infer<typeof CodexCountsSchema>): CodexCallTokens {
   const cached = c.cached_input_tokens ?? 0;
+  const written = c.cache_write_input_tokens ?? 0;
   return {
-    input: Math.max(0, (c.input_tokens ?? 0) - cached),
+    input: codexUncachedInput(c.input_tokens ?? 0, cached, written),
     cacheRead: cached,
-    cacheWrite: c.cache_write_input_tokens ?? 0,
+    cacheWrite: written,
     output: c.output_tokens ?? 0,
     reasoning: c.reasoning_output_tokens ?? 0,
   };
@@ -408,8 +411,7 @@ function callTokensOf(c: z.infer<typeof CodexCountsSchema>): CodexCallTokens {
 function markSingleCodexCall(r: CanonicalTokenRecord, call: CodexCallTokens | undefined): void {
   if (call === undefined) return;
   if (call.input !== r.input || call.cacheRead !== r.cacheRead || call.cacheWrite !== r.cacheWrite || call.output !== r.output || call.reasoning !== r.reasoning) return;
-  // Codex counts cache writes inside input_tokens, so r.input already holds them.
-  r.requestPromptTokens = r.input + r.cacheRead;
+  r.requestPromptTokens = r.input + r.cacheRead + r.cacheWrite;
 }
 
 /** Millisecond time of a UUIDv7 (codex thread/turn ids), else undefined. */
@@ -523,9 +525,9 @@ function codexReplayFlags(lines: unknown[]): boolean[] {
  * never counted again. A counter that decreases (thread reset) clamps that
  * field's delta to 0.
  *
- * OpenAI accounting: input_tokens INCLUDES cached_input_tokens (same rule as
- * src/core/normalize.ts), so cached is subtracted to keep canonical input
- * uncached-only; reasoning is a subset of output and is never added to it.
+ * OpenAI accounting: input_tokens INCLUDES cached_input_tokens and
+ * cache_write_input_tokens (same rule as src/core/normalize.ts), so both are
+ * subtracted to keep canonical input uncached-only; reasoning is a subset of output and is never added to it.
  *
  * Identity: the FIRST session_meta is this session. A spawned/forked child
  * replays its ancestor's history first (the parent's session_meta and
@@ -734,7 +736,7 @@ export async function parseCodexRolloutSession(path: string): Promise<CodexRollo
       sessionId: session.sessionId,
       timestamp: timestamp ?? null,
       model: turn.model ?? null,
-      input: Math.max(0, delta.input - delta.cacheRead),
+      input: codexUncachedInput(delta.input, delta.cacheRead, delta.cacheWrite),
       output: delta.output,
       cacheRead: delta.cacheRead,
       cacheWrite: delta.cacheWrite,
