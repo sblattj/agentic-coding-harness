@@ -329,8 +329,14 @@ function fmtTok(n) {
 }
 function runCost(r) {
   if (!r || r.metering === "none" || (r.usage && r.usage.usd && r.usage.usd.available === false)) return null;
+  if (r.totals && r.totals.costUnpriced === true) return null; /* its costUsd 0 is a placeholder */
   var n = r.totals && r.totals.costUsd;
   return typeof n === "number" && isFinite(n) ? n : null;
+}
+/* Text after a summed cost; mirrors unpricedNote in src/core/cost-total.ts. */
+function unpricedNote(count, unpriced) {
+  if (!unpriced) return "";
+  return unpriced >= count ? " (+" + unpriced + " unpriced)" : " (partial, +" + unpriced + " unpriced)";
 }
 function fmtCost(n) { return n == null ? "n/a" : "$" + Number(n).toFixed(4); }
 function fmtDur(ms) {
@@ -510,7 +516,7 @@ function renderAggregate() {
     if (provMark(r, "costUsd") === PROV_MARK.estimated) estimated = true;
   });
   /* A sum is only as good as its weakest part: any estimate, then any computed cost. */
-  $("agg").textContent = runs.length + " runs \u00b7 " + live + " live \u00b7 " + fmtCost(priced ? cost : null) + (estimated ? PROV_MARK.estimated : computed ? PROV_MARK.computed : "") + (unpriced ? " + " + unpriced + " unpriced" : "");
+  $("agg").textContent = runs.length + " runs \u00b7 " + live + " live \u00b7 " + fmtCost(unpriced && !priced ? null : cost) + (estimated ? PROV_MARK.estimated : computed ? PROV_MARK.computed : "") + unpricedNote(runs.length, unpriced);
 }
 
 /* ===== global stats (GET /api/stats, #94) ===== */
@@ -550,7 +556,7 @@ function renderStats(st) {
   kv("window", st.window || statsWindow);
   kv("runs", String(st.totalRuns), true);
   kv("active", String(st.activeRuns));
-  kv("spend", fmtCost(st.totalRuns - st.unpricedRuns > 0 ? st.costUsd : null) + (st.estimatedRuns ? PROV_MARK.estimated : "") + (st.unpricedRuns ? " + " + st.unpricedRuns + " unpriced" : ""), true);
+  kv("spend", fmtCost(st.costUsd) + (st.estimatedRuns ? PROV_MARK.estimated : "") + unpricedNote(st.totalRuns, st.unpricedRuns), true);
   kv("tokens", fmtTok(st.tokens.total) + " (in " + fmtTok(st.tokens.input) + " out " + fmtTok(st.tokens.output) + " cache r " + fmtTok(st.tokens.cacheRead) + " w " + fmtTok(st.tokens.cacheWrite) + ")");
   kv("success", fmtPct(st.successRate));
   if (st.noVerdictRuns > 0) kv("no verdict", String(st.noVerdictRuns));
@@ -933,7 +939,8 @@ function runPassesFilter(r, f) {
   if (f.statuses.length && f.statuses.indexOf(rfEffStatus(r)) < 0) return false;
   if (f.minCost != null || f.maxCost != null) {
     var c = r.totals && r.totals.costUsd;
-    if (typeof c !== "number") return false;
+    /* same rule as pricedCost: the 0 of a run without a price is a placeholder */
+    if (typeof c !== "number" || r.metering === "none" || r.totals.costUnpriced === true || (r.usage && r.usage.usd && r.usage.usd.available === false)) return false;
     if (f.minCost != null && c < f.minCost) return false;
     if (f.maxCost != null && c > f.maxCost) return false;
   }

@@ -7,6 +7,7 @@
 // patched onto the run's registry file here. A run without --verify /
 // --repeat / --experiment / --variant never reaches annotateRunRecord, so
 // its record is byte-identical to before.
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -366,8 +367,13 @@ export interface RepeatGroupRollup {
   /** Records found on disk for the group (≤ count when interrupted). */
   runs: number;
   succeeded: number;
-  /** undefined when any member's USD cost is unknowable (usage.usd.available === false). */
+  /** Sum of the runs that have a cost; undefined when none has one. */
   totalCostUsd?: number;
+  /** True when only some runs have a cost: totalCostUsd is then a lower bound. */
+  costPartial?: true;
+  /** Runs with no cost; present only when > 0. */
+  unpricedRuns?: number;
+  /** undefined when any run has no cost: a mean of some runs is not the group's mean. */
   meanCostUsd?: number;
   /** Members whose cost is only an estimate; present only when > 0. */
   estimatedRuns?: number;
@@ -391,9 +397,10 @@ export function repeatGroupRollup(records: readonly RunRecord[]): RepeatGroupRol
   const out: RepeatGroupRollup[] = [];
   for (const [group, recs] of groups) {
     const first = recs[0]!;
-    const costKnown = recs.every((r) => r.usage?.usd.available !== false);
-    const total = recs.reduce((s, r) => s + (r.totals?.costUsd ?? 0), 0);
-    const estimatedRuns = recs.filter((r) => r.totals?.costEstimate !== undefined).length;
+    const priced = recs.filter((r) => r.usage?.usd.available !== false && r.totals?.costUnpriced !== true);
+    const unpricedRuns = recs.length - priced.length;
+    const total = costTotal(priced.reduce((s, r) => s + (r.totals?.costUsd ?? 0), 0), recs.length, unpricedRuns);
+    const estimatedRuns = priced.filter((r) => r.totals?.costEstimate !== undefined).length;
     const verified = recs.filter((r) => r.verify !== undefined);
     const stats = repeatStats(verified.map((r) => r.verify!.status === "pass"));
     out.push({
@@ -404,8 +411,11 @@ export function repeatGroupRollup(records: readonly RunRecord[]): RepeatGroupRol
       count: Math.max(...recs.map((r) => r.repeat!.count)),
       runs: recs.length,
       succeeded: recs.filter((r) => r.exitStatus === "success").length,
-      ...(costKnown ? { totalCostUsd: total, meanCostUsd: total / recs.length } : {}),
-      ...(costKnown && estimatedRuns > 0 ? { estimatedRuns } : {}),
+      ...(total.costUsd !== null ? { totalCostUsd: total.costUsd } : {}),
+      ...(total.costPartial ? { costPartial: true as const } : {}),
+      ...(unpricedRuns > 0 ? { unpricedRuns } : {}),
+      ...(total.costUsd !== null && unpricedRuns === 0 ? { meanCostUsd: total.costUsd / recs.length } : {}),
+      ...(estimatedRuns > 0 ? { estimatedRuns } : {}),
       ...(stats !== undefined ? { verified: stats.k, passed: stats.passes, stats } : {}),
       startedAt: Math.min(...recs.map((r) => r.startedAt)),
     });
@@ -423,8 +433,8 @@ export function formatRepeatGroupLine(g: RepeatGroupRollup, fmtUsd: (n: number) 
     `runs=${g.runs}/${g.count}`,
     `succeeded=${g.succeeded}`,
     ...(g.stats !== undefined ? [`pass=${g.passed}/${g.verified}`, formatStatsInline(g.stats)] : []),
-    `cost=${g.totalCostUsd === undefined ? "n/a" : fmtUsd(g.totalCostUsd)}${g.estimatedRuns ? "≈" : ""}`,
-    `mean=${g.meanCostUsd === undefined ? "n/a" : fmtUsd(g.meanCostUsd)}${g.estimatedRuns ? "≈" : ""}`,
+    `cost=${g.totalCostUsd === undefined ? "n/a" : fmtUsd(g.totalCostUsd)}${g.estimatedRuns ? "≈" : ""}${unpricedNote(g.runs, g.unpricedRuns ?? 0)}`,
+    `mean=${g.meanCostUsd === undefined ? "n/a" : `${fmtUsd(g.meanCostUsd)}${g.estimatedRuns ? "≈" : ""}`}`,
   ];
   return parts.join(" ");
 }

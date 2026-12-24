@@ -3,7 +3,8 @@
 `ach report` folds runs into a league table: one row per `experiment` ×
 `variant`, with runs, success rate, mean and median cost, tokens and wall
 time, and the run ids each row aggregates. The table is part of the
-single-file HTML report (sortable, zero external resources), and the same rows
+single-file HTML report (sortable, zero external resources; a row with no known
+cost sorts last in either direction, never as the cheapest), and the same rows
 are written to a machine-readable `leaderboard.json` next to it, so a script,
 a bot or another site can read the leaderboard without scraping HTML (#90).
 
@@ -115,7 +116,7 @@ Row fields (every row has every field; `null` means not known, never omitted):
 | `successRate` | number or null | successes / runs with a verdict (success, error, aborted); outages, interrupted and running runs are out of the denominator; `null` when none had a verdict |
 | `avgCostUsd` | number or null | mean USD per run; `null` when any run in the row is unpriced |
 | `medianCostUsd` | number or null | median USD per run; `null` under the same rule |
-| `unpricedRuns` | number | runs with no trustworthy USD value |
+| `unpricedRuns` | number | runs with no trustworthy USD value, including a desk record marked `costUnpriced` (its `costUsd` 0 is a placeholder) |
 | `estimatedRuns` | number, optional | runs whose cost is only an estimate ([PROVENANCE.md](PROVENANCE.md#cost-estimates)); present only when > 0 |
 | `avgTotalTokens` | number | mean input + output tokens per run |
 | `medianTotalTokens` | number | median input + output tokens per run |

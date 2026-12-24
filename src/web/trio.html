@@ -513,7 +513,8 @@ function fmtCtx(r) {
 var PROV_TITLE = { reported: "reported by the agent CLI", computed: "computed by ach (tokens x bundled price)", estimated: "estimated (heuristic)" };
 function USD(n) { return n == null || !isFinite(n) ? "n/a" : "$" + Number(n).toFixed(3); }
 function costUnavailableFor(r) {
-  return !!r && (r.metering === "none" || !!(r.usage && r.usage.usd && r.usage.usd.available === false));
+  /* costUnpriced: a desk record whose costUsd 0 is a placeholder */
+  return !!r && (r.metering === "none" || !!(r.usage && r.usage.usd && r.usage.usd.available === false) || !!(r.totals && r.totals.costUnpriced === true));
 }
 /* The run's headline cost (#186). The record's total wins, so trio agrees
    with the grid and `ach stats`, and it carries the same provenance marker

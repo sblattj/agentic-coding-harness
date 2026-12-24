@@ -3,6 +3,7 @@
 // Everything here is side-effect free except `scanEventsFor`, which reads
 // transcripts through an injected, byte-capped reader.
 import { effectiveStatus, type RunRecord } from "../core/registry.ts";
+import { pricedCost } from "./compare.ts";
 import { newestFirst } from "./run-window.ts";
 
 /** Query params that, when ANY is present, switch /api/runs to the filtered shape. */
@@ -155,9 +156,9 @@ export function matchesRunFilter(r: RunRecord, f: RunFilter, now: number = Date.
   }
   if (f.statuses !== undefined && f.statuses.length > 0 && !f.statuses.includes(effectiveStatus(r, now))) return false;
   if (f.minCost !== undefined || f.maxCost !== undefined) {
-    // An unpriced run (no totals) has no cost, so it never satisfies a cost bound.
-    const cost = r.totals?.costUsd;
-    if (typeof cost !== "number") return false;
+    // A run without a price never satisfies a cost bound: the 0 it may store is a placeholder.
+    const cost = pricedCost(r);
+    if (cost === null) return false;
     if (f.minCost !== undefined && cost < f.minCost) return false;
     if (f.maxCost !== undefined && cost > f.maxCost) return false;
   }

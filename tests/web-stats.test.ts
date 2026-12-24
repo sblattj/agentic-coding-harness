@@ -47,6 +47,7 @@ describe('computeGlobalStats', () => {
     assert.equal(s.activeRuns, 1);
     assert.deepEqual(s.tokens, { input: 315, output: 165, cacheRead: 30, cacheWrite: 5, total: 515 });
     assert.equal(s.costUsd, 4.5);
+    assert.equal(s.costPartial, true);
     assert.equal(s.unpricedRuns, 1);
   });
 
@@ -97,6 +98,8 @@ describe('computeGlobalStats', () => {
     assert.equal(s.byAgent.codex!.runs, 2);
     assert.equal(s.byAgent.codex!.successRate, 1); // d excluded
     assert.equal(s.byAgent.custom!.unpricedRuns, 1);
+    assert.equal(s.byAgent.custom!.costUsd, null); // its only run has no price
+    assert.deepEqual([s.byModel.unknown!.costUsd, s.byModel.unknown!.costPartial], [0, true]); // d is a true 0, e has no price
   });
 
   it('model counts: observed, joined multi-model, unknown', () => {
@@ -120,6 +123,7 @@ describe('computeGlobalStats', () => {
   it('empty input: zeros, null rates and distributions, no NaN', () => {
     const e = computeGlobalStats([], NOW);
     assert.equal(e.totalRuns, 0);
+    assert.equal(e.costUsd, 0);
     assert.equal(e.successRate, null);
     assert.equal(e.perRun.durationMs, null);
     assert.deepEqual(e.byAgent, {});

@@ -4,6 +4,35 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex cache-write tokens are counted once. Codex's `input_tokens` already includes the tokens it wrote to the cache, and ach added them again, so a Codex run with cache writes showed too many input tokens and too high a computed cost. Live runs, session files, `ach audit`, imports and the raw normalizer all subtract them now. Runs without cache writes keep their numbers, and so does every other CLI. Runs already recorded keep their stored totals; `ach audit` reports the difference on them, and `ach audit --fix` corrects them.
+- A cost total says it is unknown when nothing in it has a price, instead of `0`, and says so when it covers only some of its parts. In JSON the total is `null`, or the known sum with `costPartial: true` and a count of what is missing (`unpricedRecords`, `unpricedRuns` or `unpricedAttempts`). In text it is `n/a (+2 unpriced)` or `$2.0000 (partial, +1 unpriced)`; `key=value` lines add `unpriced=1 costPartial=true`. A total that really is zero, or that has nothing in it, still says `0`.
+
+### Changed
+
+What a script that reads these totals now has to handle:
+
+- `ach stats --json`: `costUsd` in `total`, `byAgent`, `byDay`, `byWeek`, `byMonth` and the `--by` rows can be `null` in the default cost mode, where it was `0`. A partial one has `costPartial: true`. `unpricedModels` also lists a model that is priced in only some records.
+- `ach stats --json --blocks`, `--plan` and `pace`: `costUsd`, `spentUsd` and `usdPct` can be `null` or partial, and `pace.budget` can be `"unknown"`. A budget is called `ok` only when all of the spend is known.
+- `ach stats --compare` and `--spark`: totals, deltas and unexplained days follow the same rule. Days with an unknown cost are `null` in `spark.values` and `·` in the line.
+- `ach status --json` and `--write-state`: `schemaVersion` is now `2`. `today.costUsd`, `budget.remainingUsd` and `budget.usedFraction` can be `null`, and `budget.state` can be `"unknown"`. `--compact` prints `cost_today=n/a` and `budget_left=n/a` where it printed `$0.0000`, and adds `costPartial=true` after `unpriced`.
+- `stats.csv` has a new last column, `costPartial`.
+- `ach watch`: a session's line and its `--event-webhook` post give the known part of the cost, marked partial (`costPartial`, `unpricedRecords`), when only some of the new tokens have a price. They said `n/a` and `null` before.
+- MCP `harness_stats`: `costUsd` can be `null` or partial.
+- Repeat groups in `ach stats`: `totalCostUsd` is the known sum, with `costPartial` and `unpricedRuns`, when only some repeats have a price. It was left out before. The mean still needs a price for every run.
+- `ach audit --json`: in `total`, `costUsd` can be `null` or partial on both sides, with `unpricedRuns`. A placeholder `0` is no longer added to the recorded side, and one run without a price no longer hides the recomputed total.
+- Judge results: `costUsd` of an attempt and of the whole judge can be `null`, with `costPartial` and `unpricedAttempts`. A stored run record now keeps the judge's `costEstimate` too.
+- `ach import --agent cursor --usage-export --json`: a partial `costUsd` has `costPartial` and `unpricedRecords`.
+- ATIF export: `cost_usd` and `final_metrics.total_cost_usd` can be `null`, and `final_metrics.extra` holds `unpriced_usages` and `cost_partial`.
+- `GET /api/stats`: `costUsd` in the total, `byAgent` and `byModel` is `null` when no run has a price, where it was `0`, and has `costPartial: true` when only some do. `perRun.costUsd` no longer counts placeholder zeros.
+- `GET /api/compare` and `leaderboard.json`: a desk run without a price now counts in `unpricedRuns`, so `avgCostUsd` and `medianCostUsd` are `null` where such a run used to count as $0.
+- `ach report --json`: with `--registry`, `result.totalCost` is `null` for a run without a price, where it was `0`. A run whose messages do not all state a cost shows the run's own total, or none if a message can't be priced. It used to show only the stated part.
+- Report tables and the compare page sort an unknown cost last in both directions, not as the cheapest. The report's cost chart draws no bar for it and says how many runs are left out.
+- The dashboard's run filter and `GET /api/runs?minCost=&maxCost=` leave out every run without a price. A run that stored a placeholder `0` used to pass `maxCost`.
+- `ach desk roster` and `ach desk costs`, their `--json`, `/api/desks` and `/api/desks/costs`: `treeCostUsd`, and the `costUsd` of a desk with several runs, are now the known sum when only some runs have a price, where they were `null`. The new keys `costPartial`, `unpricedRuns`, `treeCostPartial` and `treeUnpricedRuns` mark it, and the text adds `(partial, +1 unpriced)`.
+- The desks page and the Ach Desk app: totals say how many runs have no price instead of counting them as $0, and a budget whose spend is unknown says so instead of showing 0% used.
+
 ## [0.52.0] - 2026-12-22
 
 ### Added

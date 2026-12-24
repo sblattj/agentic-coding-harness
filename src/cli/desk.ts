@@ -19,6 +19,7 @@ import type { HostSpec } from "../desks/types.ts";
 import type * as ServiceModule from "../desks/service.ts";
 import type * as HostClientModule from "../desks/host-client.ts";
 import type { HostTarget } from "../desks/host-client.ts";
+import { unpricedNote } from "../core/cost-total.ts";
 import { markerFor } from "../core/provenance.ts";
 import { fmtInt, fmtUsd } from "./lib.ts";
 
@@ -185,9 +186,9 @@ const goalCell = (r: RosterRow): string => {
   return g.plan !== undefined ? `${g.state} ${g.plan.verified}/${g.plan.total}` : g.state;
 };
 
-/** A cost, marked when it is only an estimate; "-" = unknown. */
-const costCell = (usd: number | null, estimate: string | undefined): string =>
-  usd === null ? "-" : `${fmtUsd(usd)}${estimate !== undefined ? markerFor("estimated") : ""}`;
+/** A cost, marked when it is only an estimate or misses unpriced runs; "-" = unknown. */
+const costCell = (usd: number | null, estimate: string | undefined, unpriced = 0): string =>
+  usd === null ? "-" : `${fmtUsd(usd)}${estimate !== undefined ? markerFor("estimated") : ""}${unpricedNote(unpriced + 1, unpriced)}`;
 
 /** One line per reason a cost above it is an estimate; "" when none is. */
 const estimateNotes = (reasons: Array<string | undefined>): string =>
@@ -198,7 +199,7 @@ export function formatRoster(view: RosterView): string {
   for (const r of view.rows) {
     rows.push([
       r.name, r.kind, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r),
-      r.kind === "desk" ? costCell(r.treeCostUsd, r.treeCostEstimate) : costCell(r.costUsd, r.costEstimate),
+      r.kind === "desk" ? costCell(r.treeCostUsd, r.treeCostEstimate, r.treeUnpricedRuns) : costCell(r.costUsd, r.costEstimate, r.unpricedRuns),
     ]);
   }
   let out = view.rows.length === 0 ? `stack ${view.stack}: no desks running\n` : pad(rows);
@@ -232,7 +233,7 @@ export function formatLaneStatus(rows: RosterRow[]): string {
   if (rows.length === 0) return "no lanes\n";
   const t: string[][] = [["NAME", "STATE", "AGENT", "MODEL", "PORT", "QUEUE", "GOAL", "COST", "BY"]];
   for (const r of rows) {
-    t.push([r.name, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r), costCell(r.costUsd, r.costEstimate), r.launchedBy ?? "-"]);
+    t.push([r.name, r.state, r.agent, r.model ?? "-", String(r.port), String(r.queueDepth), goalCell(r), costCell(r.costUsd, r.costEstimate, r.unpricedRuns), r.launchedBy ?? "-"]);
   }
   return pad(t) + estimateNotes(rows.map((r) => r.costEstimate));
 }
@@ -590,7 +591,7 @@ async function runDesk(sub: string, args: string[], d: DeskDeps): Promise<void> 
           r.kind,
           fmtInt(r.inputTokens),
           fmtInt(r.outputTokens),
-          costCell(r.costUsd, r.costEstimate),
+          costCell(r.costUsd, r.costEstimate, r.unpricedRuns),
           r.tokenRecordFailures ? fmtInt(r.tokenRecordFailures) : "",
         ]);
         r.lanes.forEach((l) => walk(l, depth + 1));

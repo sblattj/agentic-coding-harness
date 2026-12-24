@@ -32,8 +32,10 @@ tokensPerMinute  = tokens / elapsed_minutes
 projectedTokens  = tokens + tokensPerMinute * (end - now)_minutes
 ```
 
-`usdPerHour` and `projectedCostUsd` are `null` when no record in the block has
-a price. They are never reported as 0.
+`costUsd`, `usdPerHour` and `projectedCostUsd` are `null` when no record in the
+block has a price. They are never reported as 0. When only some records have one,
+`costPartial: true` marks all three as lower bounds and `unpricedRecords` counts
+the rest.
 
 ### Seam for status and statusline
 
@@ -56,8 +58,8 @@ The stats JSON gains a `pace` object. The field is **additive**: `total`,
 "pace": {
   "asOf": "2026-09-27T12:00:00.000Z",
   "budgetUsd": 5,            // --budget-usd or AGENTIC_CODING_HARNESS_BUDGET_USD; null when unset
-  "spentUsd": 2.5,           // cost of the records in the stats scope (--days/--agent); null when there is no budget
-  "budget": "ok",            // "ok" | "exhausted" | null (no budget)
+  "spentUsd": 2.5,           // cost of the records in the stats scope (--days/--agent); null when there is no budget or none of them has a price
+  "budget": "ok",            // "ok" | "exhausted" | "unknown" | null (no budget)
   "windows": {
     "15m": { "windowMs": 900000,  "effectiveMs": 900000,  "records": 2,
              "usdPerHour": 2, "tokensPerMinute": 73.3, "etaBudgetHit": "2026-09-27T13:15:00.000Z" },
@@ -75,6 +77,9 @@ The stats JSON gains a `pace` object. The field is **additive**: `total`,
   budget is set, when the rate is null or 0, or when the budget is exhausted.
 - Once `spent >= budget`, `budget` becomes `"exhausted"` and every ETA is
   `null`. The ETA is never a negative number.
+- When some or all of the spend has no price, `ok` cannot be claimed: `budget` is
+  `"unknown"`, unless the known part alone is over the budget. `costPartial: true`
+  (on `pace` for the spend, on a window for its rate) marks a lower bound.
 
 ## Pace row in `ach dash`
 
@@ -115,7 +120,8 @@ unavailable shows `n/a`.
   covering the active block. It reads `n/a` when no window is open. With
   `--blocks`, every block row also shows its plan percentage. The JSON gains a
   `plan` object: the preset plus a `current` field, which is `null` when no
-  window is active.
+  window is active. `current.usdPct` is `null` when nothing in the window has a
+  price, and `current.costPartial: true` marks a lower bound.
 - A monthly allowance is **not** modeled, because no source gives an
   authoritative monthly quota.
 
@@ -146,9 +152,12 @@ unchanged):
 ```
 
 `totals` also carries the input/output/cacheRead/cacheWrite/reasoning split and `records`.
+Its `costUsd` is `null` when no record has a price; `unpricedRecords` and `costPartial: true` mark
+a partial one, and `delta.costPartial` says one of the two sides is partial. The text block then
+adds a line saying which period leaves out records and how many.
 `unexplained` lists days (in `--tz`) holding runs whose run record names a raw transcript
 that no longer exists (pruned by `ach gc`) and whose usage the read did not recover (an
 `ach archive` copy read with `--with-warehouse` counts as recovered). Their tokens and cost
-come from the run record's own totals (`costUsd` is null when none of the runs has a price)
+come from the run record's own totals (`costUsd` is null when none of the runs has a price, with `costPartial` and `unpricedRuns` when some do not)
 and are NOT added to `totals`: they name the gap
 instead of letting the older window shrink silently.

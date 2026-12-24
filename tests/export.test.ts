@@ -435,7 +435,7 @@ describe("exportData (in-process)", () => {
     const b = { records: 1, inputTokens: 2, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: null };
     const got = statsBuckets({ total: b, byModelDay: { m: { "2026-01-01": b } }, compare: { current: b }, cacheHitRatio: { total: 0.5 } });
     assert.deepEqual(got.map(([s, k, sub]) => [s, k, sub]), [["total", "", ""], ["byModelDay", "m", "2026-01-01"]]);
-    assert.equal(statsCsv({ total: b }).text.split("\r\n")[1], "total,,,1,2,3,0,0,0,,,,");
+    assert.equal(statsCsv({ total: b }).text.split("\r\n")[1], "total,,,1,2,3,0,0,0,,,,,");
   });
 
   it("csvField quotes commas, quotes, CR and LF", () => {

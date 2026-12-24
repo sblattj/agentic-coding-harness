@@ -137,7 +137,7 @@ describe('dash footer and title', () => {
     const { rec } = await run([UNPRICED]);
     const priced = (await run([{ model: 'my-model', ...tok, costUsd: 0.25 }])).rec;
     assert.match(footerOf([rec, priced]), /cost \$0\.2500/);
-    assert.equal(spendOf([rec, priced]), '$0.25');
+    assert.equal(spendOf([rec, priced]), '$0.25 (partial, +1 unpriced)');
   });
 });
 

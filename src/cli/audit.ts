@@ -30,6 +30,7 @@
 //   pricing tables (createPricer), so a pricing-table change surfaces as cost
 //   drift. A record the pricer cannot price (NaN) makes the run's cost
 //   `unpriceable`: reported distinctly, never as a delta or a pass.
+import { costTotal, type CostTotal } from "../core/cost-total.ts";
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { AGENTS, HarnessError, isKnownAgent, type CanonicalTokenRecord } from "../core/types.ts";
@@ -117,12 +118,16 @@ export interface AuditSummary {
   unresolvedDrift: number;
 }
 
+/** One side's sums. `unpricedRuns`: rows whose cost costUsd leaves out (absent when 0). */
+export type AuditTotal = Record<TokenField, number> & CostTotal & { unpricedRuns?: number };
+
 export interface AuditResult {
   tolerancePct: number;
   rows: AuditRow[];
   summary: AuditSummary;
-  /** Sums over verifiable rows, stats-compatible field names. */
-  total: { recorded: Nums; recomputed: MaybeNums };
+  /** Sums over verifiable rows, stats-compatible field names. costUsd is null
+   *  when no row on that side has a cost, and partial when only some have one. */
+  total: { recorded: AuditTotal; recomputed: AuditTotal };
 }
 
 export interface AuditOptions {
@@ -417,6 +422,23 @@ function withinTolerance(field: AuditField, recorded: number, recomputed: number
   return pct > 0 && d <= (pct / 100) * Math.abs(recomputed);
 }
 
+interface RunningSum extends Nums {
+  rows: number;
+  unpriced: number;
+}
+const emptySum = (): RunningSum => ({ ...emptyNums(), rows: 0, unpriced: 0 });
+
+function addToTotal(sum: RunningSum, tokens: MaybeNums, costUsd: number | null): void {
+  sum.rows += 1;
+  for (const f of TOKEN_FIELDS) sum[f] += tokens[f] ?? 0;
+  if (costUsd === null) sum.unpriced += 1;
+  else sum.costUsd += costUsd;
+}
+
+function closeTotal({ rows, unpriced, costUsd, ...tokens }: RunningSum): AuditTotal {
+  return { ...tokens, ...costTotal(costUsd, rows, unpriced), ...(unpriced > 0 ? { unpricedRuns: unpriced } : {}) };
+}
+
 function emptyNums(): Nums {
   return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
 }
@@ -439,7 +461,7 @@ export function auditRuns(opts: AuditOptions): AuditResult {
   const lineCache = new Map<string, Record<string, unknown>[] | null>();
 
   const rows: AuditRow[] = [];
-  const total = { recorded: emptyNums(), recomputed: emptyNums() as MaybeNums };
+  const sums = { recorded: emptySum(), recomputed: emptySum() };
   const summary: AuditSummary = { runs: 0, ok: 0, drift: 0, unverifiable: 0, costUnpriceable: 0, fixed: 0, unresolvedDrift: 0 };
 
   const selected = all
@@ -548,11 +570,8 @@ export function auditRuns(opts: AuditOptions): AuditResult {
       // The record's 0 is a placeholder then, and the text must not show it.
       ...(rec.usage?.usd.available === false ? { recordedCostUnavailable: true as const } : {}),
     };
-    for (const f of AUDIT_FIELDS) {
-      total.recorded[f] += recorded[f];
-      const rc = recomputed[f];
-      total.recomputed[f] = rc === null || total.recomputed[f] === null ? null : (total.recomputed[f] as number) + rc;
-    }
+    addToTotal(sums.recorded, recorded, row.recordedCostUnavailable ? null : recorded.costUsd);
+    addToTotal(sums.recomputed, recomputed, recomputed.costUsd);
     if (drifted.length > 0) {
       summary.drift++;
       if (opts.fix) {
@@ -572,7 +591,7 @@ export function auditRuns(opts: AuditOptions): AuditResult {
     }
     rows.push(row);
   }
-  return { tolerancePct: pct, rows, summary, total };
+  return { tolerancePct: pct, rows, summary, total: { recorded: closeTotal(sums.recorded), recomputed: closeTotal(sums.recomputed) } };
 }
 
 /**

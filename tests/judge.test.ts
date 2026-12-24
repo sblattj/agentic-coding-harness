@@ -57,7 +57,7 @@ function freshDir(name: string): string {
 type Step = string | { hang: true };
 
 /** Scripted judge: one reply per launch (the last one repeats), usage per reply. */
-function scriptedJudge(steps: Step[], opts: { tokens?: number; finalAccounting?: boolean } = {}) {
+function scriptedJudge(steps: Step[], opts: { tokens?: number; finalAccounting?: boolean; models?: string[]; costs?: (number | undefined)[] } = {}) {
   const prompts: string[] = [];
   let i = 0;
   const adapter: AgentAdapter = {
@@ -80,7 +80,7 @@ function scriptedJudge(steps: Step[], opts: { tokens?: number; finalAccounting?:
         yield { type: "message", source: "agent", content: step, timestamp: Date.now(), sessionId };
         yield {
           type: "usage",
-          usage: { model: NULL_MODEL, inputTokens: opts.tokens ?? 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 },
+          usage: { model: opts.models?.[i - 1] ?? NULL_MODEL, inputTokens: opts.tokens ?? 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, ...(opts.costs ? (opts.costs[i - 1] !== undefined ? { costUsd: opts.costs[i - 1] } : {}) : { costUsd: 0 }) },
           ...(opts.finalAccounting === true ? { finalAccounting: true } : {}),
           timestamp: Date.now(),
           sessionId,
@@ -283,6 +283,26 @@ describe("runJudge through the driver (acceptance)", () => {
     assert.match(fake.prompts[1]!, /previous reply could not be used/);
     // Each attempt is its own metered run.
     for (const a of j.attempts) assert.ok(readRunRecord(stateDir, a.runId), `attempt ${a.runId} in the registry`);
+  });
+
+  it("the cost over attempts: none priced is null, some is partial, all is a plain sum, a true 0 stays 0", async () => {
+    const X = "made-up-model-9";
+    const cases = [
+      { costs: [undefined, undefined], want: { costUsd: null, costPartial: undefined, unpricedAttempts: 2 }, each: [null, null] },
+      { costs: [2, undefined], want: { costUsd: 2, costPartial: true, unpricedAttempts: 1 }, each: [2, null] },
+      { costs: [2, 3], want: { costUsd: 5, costPartial: undefined, unpricedAttempts: undefined }, each: [2, 3] },
+      { costs: [0, 0], want: { costUsd: 0, costPartial: undefined, unpricedAttempts: undefined }, each: [0, 0] },
+    ];
+    for (const c of cases) {
+      const stateDir = freshDir("cost");
+      const target = await targetRun(stateDir);
+      const fake = scriptedJudge(["not json"], { models: [X, X], costs: c.costs });
+      const r = await runJudge({ stateDir, target, rubric: { text: RUBRIC }, adapters: { "fake-judge": fake.adapter }, agent: "fake-judge", retries: 1 });
+      const j = (r as { judge: JudgeResult }).judge;
+      assert.deepEqual({ costUsd: j.costUsd, costPartial: j.costPartial, unpricedAttempts: j.unpricedAttempts }, c.want);
+      assert.deepEqual(j.attempts.map((a) => a.costUsd), c.each);
+      assert.deepEqual(RunRecordSchema.parse({ ...target, judge: j }).judge, JSON.parse(JSON.stringify(j)), "the stored record keeps every field");
+    }
   });
 
   it("box 2: a retry that returns valid JSON is scored; retries 0 means one attempt", async () => {

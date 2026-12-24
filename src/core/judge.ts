@@ -22,6 +22,7 @@
 //    launches nothing.
 //  - the judge runs in a fresh empty temp dir, never in the target's
 //    workspace, so it cannot edit what it grades.
+import { costTotal } from "./cost-total.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -396,6 +397,7 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
   const attempts: JudgeAttempt[] = [];
   let tokens = 0;
   let costUsd = 0;
+  let unpriced = 0;
   let costEstimate: string | undefined;
   let lastModel: string | undefined;
   const finish = (r: { status: "scored"; score: number; criteria: Record<string, number>; summary?: string; judgeRunId: string } | { status: "error"; error: string }, truncated?: boolean): JudgeResult => {
@@ -407,7 +409,8 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
       ...(judgeRunId !== undefined ? { judgeRunId } : {}),
       attempts,
       tokens,
-      costUsd: round(costUsd),
+      ...costTotal(round(costUsd), attempts.filter((a) => a.exitStatus !== "launch-failed").length, unpriced),
+      ...(unpriced > 0 ? { unpricedAttempts: unpriced } : {}),
       ...(costEstimate !== undefined ? { costEstimate } : {}),
       ...(truncated === true ? { transcriptTruncated: true } : {}),
       at: now(),
@@ -489,11 +492,14 @@ export async function runJudge(opts: JudgeRunOptions): Promise<JudgeRunOutcome> 
     patchRunRecord(opts.stateDir, result.runId, { workflow: "judge", metadata: { judgeOf: opts.target.runId, attempt: attempt + 1 } });
     const used = result.tokens.reduce((s, t) => s + tokenSum(t), 0);
     tokens += used;
-    costUsd += Number.isFinite(result.totalCost) ? result.totalCost : 0;
+    // A judge run with no usable price has a placeholder 0: unknown, not free.
+    const cost = result.usage?.usd.available === false || !Number.isFinite(result.totalCost) ? null : result.totalCost;
+    if (cost === null) unpriced += 1;
+    else costUsd += cost;
     if (result.costEstimate !== undefined) costEstimate = joinEstimates(costEstimate, result.costEstimate);
     for (const t of result.tokens) if (t.model) lastModel = t.model;
     const record = (error?: string): void => {
-      attempts.push({ runId: result!.runId, exitStatus: result!.exitStatus, tokens: used, costUsd: round(Number.isFinite(result!.totalCost) ? result!.totalCost : 0), ...(result!.costEstimate !== undefined ? { costEstimate: result!.costEstimate } : {}), ...(error !== undefined ? { error } : {}) });
+      attempts.push({ runId: result!.runId, exitStatus: result!.exitStatus, tokens: used, costUsd: cost === null ? null : round(cost), ...(result!.costEstimate !== undefined ? { costEstimate: result!.costEstimate } : {}), ...(error !== undefined ? { error } : {}) });
     };
     if (capHit || tokens > maxTokens) {
       const why = `judge token cap ${maxTokens} exceeded (${tokens} tokens used)`;

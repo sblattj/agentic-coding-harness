@@ -19,6 +19,28 @@ import Testing
         #expect(row.entry.terminal == nil)
     }
 
+    @Test func partialCostKeysDecodeAndAreOptional() throws {
+        let row = """
+        {"name": "WORKER", "kind": "desk", "role": "worker", "agent": "opencode", "engine": "opencode",
+         "mcps": [], "port": 4802, "url": "http://127.0.0.1:4802", "pid": 1, "runId": "run-w",
+         "cwd": "/tmp", "startedAt": 1763290000000, "state": "idle", "queueDepth": 0,
+         "costUsd": 0.5, "costPartial": true, "unpricedRuns": 1,
+         "treeCostUsd": 0.75, "treeCostPartial": true, "treeUnpricedRuns": 2}
+        """
+        let r = try dec.decode(RosterRow.self, from: Data(row.utf8))
+        #expect(r.costPartial == true && r.unpricedRuns == 1)
+        #expect(r.treeCostPartial == true && r.treeUnpricedRuns == 2)
+
+        let cost = """
+        {"rows": [{"name": "WORKER", "kind": "desk", "runId": "run-w", "costUsd": 0.5, "costPartial": true, "unpricedRuns": 1, "lanes": []}]}
+        """
+        let c = try dec.decode(CostsResponse.self, from: Data(cost.utf8)).rows[0]
+        #expect(c.costPartial == true && c.unpricedRuns == 1)
+
+        let plain = try dec.decode(RosterView.self, from: Fixtures.data(Fixtures.rosterView)).rows[0]
+        #expect(plain.costPartial == nil && plain.unpricedRuns == nil && plain.treeCostPartial == nil && plain.treeUnpricedRuns == nil)
+    }
+
     @Test func rosterViewDecodesDeskLanePendingAndDecision() throws {
         let v = try dec.decode(RosterView.self, from: Fixtures.data(Fixtures.rosterView))
         #expect(v.version == desksAPIVersion)

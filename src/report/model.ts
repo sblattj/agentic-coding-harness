@@ -14,9 +14,10 @@ import {
   type UsageAvailability,
 } from "../core/types.ts";
 import { VerifyResultSchema, type VerifyResult } from "../core/verify.ts";
-import { createPricer, statedCostUsd, type Pricer } from "../core/pricing.ts";
+import { createPricer, priceDetail, statedCostUsd, type Pricer } from "../core/pricing.ts";
 import type { Provenance } from "../core/provenance.ts";
 import { PackRunInfoSchema, type PackRunInfo, type RunRecord } from "../core/registry.ts";
+import { pricedCost } from "../web/compare.ts";
 import type { LeaderboardDoc } from "./leaderboard.ts";
 
 /** Tolerant RunResult view: `harness run --json` writes the full envelope, but
@@ -41,8 +42,9 @@ export interface LoadedRun {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
-  /** Sum of per-token-record costUsd when any record defines one; else
-   * result.totalCost when defined; else undefined (rendered 'n/a'). */
+  /** Sum of per-token-record costUsd when every record with tokens states one;
+   * else result.totalCost when defined; else undefined (rendered 'n/a'). Also
+   * undefined when only some records have a price: the run is then unpriced. */
   costUsd: number | undefined;
   /** Provenance of costUsd (issue #33): per-record provider costs are
    * `reported`; the driver's totalCost fallback is pricer math, `computed`.
@@ -152,6 +154,8 @@ export function toLoadedRun(
   let costSum: number | undefined;
   let hasCost = false;
   let zeroDropped = false;
+  let unstated = false;
+  let unpriceable = false;
   let credits: number | null = null;
   let model: string | null = null;
   for (const t of tokens) {
@@ -166,6 +170,9 @@ export function toLoadedRun(
     if (c !== undefined) {
       costSum = (costSum ?? 0) + c;
       hasCost = true;
+    } else if (toNum(t.inputTokens) + toNum(t.outputTokens) + toNum(t.cacheReadTokens) + toNum(t.cacheWriteTokens) > 0) {
+      unstated = true;
+      if (typeof t.model !== "string" || !Number.isFinite(priceDetail(pricer(), t).costUsd)) unpriceable = true;
     }
     const ex = (t.extra ?? {}) as Record<string, unknown>;
     const cr = toNumOrUndefined(ex.credits);
@@ -173,9 +180,11 @@ export function toLoadedRun(
   }
   // A stated 0 that is no price (statedCostUsd): the run's own total priced those
   // tokens. A total of 0 then comes from an older ach, which took the 0 as a price.
-  if (zeroDropped) hasCost = false;
+  // The same goes for records that state no cost: the known ones are only a part.
+  const mixed = hasCost && unstated;
+  if (zeroDropped || mixed) hasCost = false;
   const runTotal = toNumOrUndefined(result.totalCost);
-  const totalCost = zeroDropped && runTotal === 0 ? undefined : runTotal;
+  const totalCost = (zeroDropped && runTotal === 0) || (mixed && unpriceable) ? undefined : runTotal;
   // Truthful usage: parse defensively — a hand-trimmed fixture may carry a
   // partial `usage`, and an artifact written before this landed carries none.
   // `undefined` means "no claim", which renders exactly as it always did.
@@ -315,9 +324,8 @@ export async function loadTrials(root: string): Promise<TrialSet> {
  */
 export function loadedRunFromRecord(rec: RunRecord, dir: string, label: string): LoadedRun {
   const t = rec.totals;
-  const usdUnavailable = rec.metering === "none" || rec.usage?.usd.available === false;
-  const cost = t?.costUsd;
-  const costUsd = usdUnavailable || cost === undefined || !Number.isFinite(cost) ? undefined : cost;
+  const usdUnavailable = rec.metering === "none" || rec.usage?.usd.available === false || t?.costUnpriced === true;
+  const costUsd = pricedCost(rec) ?? undefined;
   const end = rec.endedAt ?? rec.updatedAt ?? rec.startedAt;
   const exitStatus = (rec.exitStatus ?? rec.status ?? "unknown") as RunResult["exitStatus"];
   const model = t?.byModel?.[0]?.model ?? null;
@@ -330,7 +338,7 @@ export function loadedRunFromRecord(rec: RunRecord, dir: string, label: string):
       sessionId: rec.sessionId ?? "",
       events: [],
       tokens: [],
-      totalCost: costUsd ?? 0,
+      totalCost: costUsd ?? null, // unknown, not free
       ...(costUsd !== undefined && t?.costEstimate !== undefined ? { costEstimate: t.costEstimate } : {}),
       durationMs: Math.max(0, end - rec.startedAt),
       exitStatus,

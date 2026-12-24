@@ -6,7 +6,8 @@
 //   session_id, model.id, model.display_name, cost.total_cost_usd,
 //   workspace.current_dir (falling back to cwd)
 // and print ONE line:
-//   <model> · session $X · today $Y[ (+N unpriced)] · block $Z|n/a[ · budget $B left[ [NEAR LIMIT]|[OVER BUDGET]]]
+//   <model> · session $X · today $Y|n/a[ ([partial, ]+N unpriced)] · block $Z|n/a[ · budget $B|n/a left[ [NEAR LIMIT]|[OVER BUDGET]]]
+//   (a partial spend prints "budget at most $B left")
 //
 // - session cost is Claude Code's own client-side estimate from stdin;
 // - today / block / budget come from the shared status snapshot (status.ts),
@@ -23,9 +24,11 @@ import { parseArgs } from "node:util";
 import { HarnessError } from "../core/types.ts";
 import { stateDir } from "../core/store.ts";
 import { markerFor } from "../core/provenance.ts";
-import { fmtUsd, noCostKnown } from "./lib.ts";
+import { unpricedNote } from "../core/cost-total.ts";
+import { fmtUsd } from "./lib.ts";
 import {
   StatusSnapshotSchema,
+  blockNote,
   budgetFromEnv,
   computeStatusSnapshot,
   currentBlockCost,
@@ -176,16 +179,17 @@ export async function renderStatusline(o: StatuslineOptions): Promise<Statusline
   const parts = [
     input.modelName ?? input.modelId ?? "n/a",
     `session ${input.sessionCostUsd === undefined ? "n/a" : fmtUsd(input.sessionCostUsd)}`,
-    `today ${snap ? (noCostKnown(snap.today) ? "n/a" : fmtUsd(snap.today.costUsd)) + (snap.today.estimatedRecords ? markerFor("estimated") : "") + ((snap.today.unpricedRecords ?? 0) > 0 ? ` (+${snap.today.unpricedRecords} unpriced)` : "") : "n/a"}`,
-    `block ${snap && snap.block.costUsd !== null ? fmtUsd(snap.block.costUsd) + (snap.block.estimated ? markerFor("estimated") : "") : "n/a"}`,
+    `today ${snap ? (snap.today.costUsd === null ? "n/a" : fmtUsd(snap.today.costUsd) + (snap.today.estimatedRecords ? markerFor("estimated") : "")) + unpricedNote(snap.today.records, snap.today.unpricedRecords ?? 0) : "n/a"}`,
+    `block ${snap && snap.block.costUsd !== null ? fmtUsd(snap.block.costUsd) + (snap.block.estimated ? markerFor("estimated") : "") + blockNote(snap.block) : "n/a"}`,
   ];
   // Budget is re-derived from the CURRENT env against the (possibly cached)
   // spend, so changing the budget takes effect on the next refresh.
   if (snap) {
-    const b = deriveBudget(snap.today.costUsd, budgetUsd);
+    const b = deriveBudget(snap.today.costUsd, budgetUsd, snap.today.costPartial === true);
     if (b.configured) {
       const marker = b.state === "exceeded" ? " [OVER BUDGET]" : b.state === "near" ? " [NEAR LIMIT]" : "";
-      parts.push(`budget ${signedUsd(b.remainingUsd)} left${snap.today.estimatedRecords ? markerFor("estimated") : ""}${marker}`);
+      const est = snap.today.estimatedRecords ? markerFor("estimated") : "";
+      parts.push(b.remainingUsd === null ? "budget n/a left" : `budget ${b.costPartial ? "at most " : ""}${signedUsd(b.remainingUsd)} left${est}${marker}`);
     }
   }
   const segment = parts.join(" · ");

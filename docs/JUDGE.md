@@ -63,7 +63,9 @@ RunRecord in the registry, with its own tokens and cost, so `ach stats` and budg
 judge record has `workflow: "judge"`, `parentRunId: <judged run>` and
 `metadata: {judgeOf, attempt}`. `judge.judgeRunId` names the attempt that produced the verdict
 (the last attempt when none did), and `judge.attempts` lists every attempt's runId, exit status,
-tokens and cost. `judge.tokens` and `judge.costUsd` sum them.
+tokens and cost. `judge.tokens` and `judge.costUsd` sum them. An attempt nothing could price
+has `costUsd: null`; the sum is `null` when no attempt has a cost, and has `costPartial: true` and
+`unpricedAttempts` when only some do.
 
 - `--agent` / `--judge-agent` picks the judge (default `claude`). Any agent works, including
   `custom --template '...'` (`ach judge` only) and `agents.d` descriptors.
@@ -139,8 +141,8 @@ the judge records an error naming the capture mode instead of launching.
 ## RunRecord fields
 
 `judge`: `status` (`scored` | `error`), `score`, `criteria`, `weights`, `summary`, `error`,
-`judgeRunId`, `attempts[]`, `agent`, `model`, `rubric` (`path`, `sha256`), `tokens`, `costUsd`,
-`costEstimate` (only when the cost is an estimate: the reason),
+`judgeRunId`, `attempts[]`, `agent`, `model`, `rubric` (`path`, `sha256`), `tokens`, `costUsd`
+(nullable), `costPartial`, `unpricedAttempts`, `costEstimate` (only when the cost is an estimate: the reason),
 `limits` (`maxTokens`, `wallMs`, `retries`), `transcriptTruncated`, `at`.
 
 `outcome`: `status`, `score`, `pass`, `failedBy`, `threshold`, `weight`, `judge`, `verify`, `error`, `at`.

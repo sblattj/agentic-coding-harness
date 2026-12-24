@@ -27,13 +27,56 @@ import Testing
 
     @Test func lanesCostTodayCountsOnlyLanesStartedSinceLocalMidnight() {
         // LANE1 started 11:00 UTC today ($1.50), LANE0 yesterday (null cost), LISTENER is a desk ($0.42 not counted)
-        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon, calendar: utc) == 1.5)
+        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon, calendar: utc) == CostTotal(usd: 1.5))
         // the next day nothing started yet
-        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon.addingTimeInterval(86400), calendar: utc) == 0)
+        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon.addingTimeInterval(86400), calendar: utc) == CostTotal(usd: 0))
         // local midnight decides "today": in UTC-12 the day starts at 12:00Z
         var kiri = Calendar(identifier: .gregorian); kiri.timeZone = TimeZone(secondsFromGMT: -12 * 3600)!
         // at 12:00Z it is 00:00 on 11-17 in UTC-12, midnight = 12:00Z, so LANE1 (11:00Z) is "yesterday"
-        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon, calendar: kiri) == 0)
+        #expect(Derived.lanesCostToday(rows: roster.rows, now: Fixtures.noon, calendar: kiri) == CostTotal(usd: 0))
+    }
+
+    func lanesToday(_ costs: [Double?]) -> CostTotal {
+        let rows = costs.map { c -> RosterRow in
+            var r = roster.rows[1]
+            r.costUsd = c
+            return r
+        }
+        return Derived.lanesCostToday(rows: rows, now: Fixtures.noon, calendar: utc)
+    }
+
+    @Test func lanesCostTodayTellsUnknownFromZero() {
+        #expect(lanesToday([nil, nil]) == CostTotal(usd: nil, unpriced: 2))
+        #expect(lanesToday([1.5, nil]) == CostTotal(usd: 1.5, unpriced: 1))
+        #expect(lanesToday([1.5, 0.25]) == CostTotal(usd: 1.75))
+        #expect(lanesToday([0, 0]) == CostTotal(usd: 0))
+        #expect(lanesToday([]) == CostTotal(usd: 0))
+    }
+
+    @Test func summedCostText() {
+        #expect(Derived.costText(CostTotal(usd: nil, unpriced: 2)) == "n/a (+2 unpriced)")
+        #expect(Derived.costText(CostTotal(usd: 1.5, unpriced: 2)) == "$1.50 (partial, +2 unpriced)")
+        #expect(Derived.costText(CostTotal(usd: 1.5)) == "$1.50")
+        #expect(Derived.costText(CostTotal(usd: 0)) == "$0.00")
+        #expect(Derived.costText(CostTotal(usd: nil)) == "n/a") // a server that sends no count
+    }
+
+    @Test func treeCostComesWithItsCount() {
+        var r = roster.rows[0]
+        #expect(Derived.treeCost(r) == CostTotal(usd: 1.92))
+        r.treeUnpricedRuns = 2
+        #expect(Derived.treeCost(r) == CostTotal(usd: 1.92, unpriced: 2))
+        r.treeCostUsd = nil
+        #expect(Derived.treeCost(r) == CostTotal(usd: nil, unpriced: 2))
+    }
+
+    @Test func budgetOfAnUnknownCostIsNotZeroPercent() {
+        #expect(Derived.budgetFraction(cost: nil, budget: 5) == nil)
+        #expect(Derived.budgetFraction(cost: 0, budget: 5) == 0)
+        #expect(Derived.budgetText(cost: CostTotal(usd: nil, unpriced: 1), budget: 5) == "Budget $5.00, cost unknown")
+        #expect(Derived.budgetText(cost: CostTotal(usd: 1, unpriced: 1), budget: 5) == "Budget $5.00, cost partial (+1 unpriced)")
+        #expect(Derived.budgetText(cost: CostTotal(usd: 1), budget: 5) == "Budget $5.00")
+        #expect(Derived.budgetText(cost: CostTotal(usd: 1), budget: nil) == nil)
     }
 
     @Test func runningLanesExcludeDeadAndDesks() {
@@ -157,7 +200,7 @@ import Testing
         #expect(opened == ["D1"])
         #expect(badge == 1)
         #expect(transitions.isEmpty) // first snapshot never notifies
-        #expect(store.costToday == 0 || store.costToday == 1.5) // depends on the host timezone; Derived tests pin UTC
+        #expect(store.costToday == CostTotal(usd: 0) || store.costToday == CostTotal(usd: 1.5)) // depends on the host timezone; Derived tests pin UTC
 
         // answer arrives over SSE -> badge drops, and a later roster copy of D1 cannot reopen it
         let answered = try JSONDecoder().decode(Decision.self, from: Fixtures.data(Fixtures.answeredDecision))

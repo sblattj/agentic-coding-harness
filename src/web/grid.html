@@ -828,8 +828,14 @@ function createTermPane(container, opts) {
     return st;
   }
 
+/* Text after a summed cost; mirrors unpricedNote in src/core/cost-total.ts. */
+function unpricedNote(count, unpriced) {
+  if (!unpriced) return "";
+  return unpriced >= count ? " (+" + unpriced + " unpriced)" : " (partial, +" + unpriced + " unpriced)";
+}
 function runCost(r) {
   if (!r || r.metering === "none" || (r.usage && r.usage.usd && r.usage.usd.available === false)) return null;
+  if (r.totals && r.totals.costUnpriced === true) return null; /* its costUsd 0 is a placeholder */
   var n = r.totals && r.totals.costUsd;
   return typeof n === "number" && isFinite(n) ? n : null;
 }
@@ -1198,7 +1204,7 @@ function runCost(r) {
     });
     elRuns.textContent = String(live);
     elTok.textContent = fmtTok(tok);
-    elCost.textContent = (priced ? "$" + cost.toFixed(2) + est : "n/a") + (unpriced ? " + " + unpriced + " unpriced" : "");
+    elCost.textContent = (unpriced && !priced ? "n/a" : "$" + cost.toFixed(2) + est) + unpricedNote(priced + unpriced, unpriced);
   }
 
   // Which tiles a run-list message removes (pure; tested in

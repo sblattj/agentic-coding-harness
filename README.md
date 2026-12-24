@@ -1277,7 +1277,8 @@ API (`/api/runs`, `/api/stats`, `/api/compare`, `/health`) stay open on the loop
   queue that is running or ended in the last 24 h ([docs/QUEUE.md](docs/QUEUE.md)). Token-gated.
 - **`GET /api/stats`** — global totals across every recorded run, also shown as the stats bar at the
   top of the main dashboard: `totalRuns`, `activeRuns`, `tokens` (input / output / cacheRead /
-  cacheWrite / total), `costUsd` (priced runs only; `unpricedRuns` counted separately, never as $0),
+  cacheWrite / total), `costUsd` (priced runs only; `null` when none has a price, with `costPartial: true` when only some
+  do; `unpricedRuns` counts the rest, never as $0),
   `successRate` (successes over runs with a verdict; `unavailable`, interrupted and still-running runs have no verdict and are left out), `byAgent` and `byModel` (runs, success rate,
   tokens, cost), `byStatus` / `byExitStatus` counts, and `perRun` avg / p50 / p95 of duration,
   tokens and cost. A run's model is the observed model (`+`-joined if several), else the requested

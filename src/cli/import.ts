@@ -41,6 +41,7 @@
 //   under <stateDir>/raw. It validates the file (src/monitors/cursor-dashboard.ts)
 //   and copies it verbatim to <stateDir>/cursor-dashboard/<sha256>.<csv|json>,
 //   content-addressed, so re-importing the same file writes nothing.
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -399,6 +400,9 @@ export interface CursorExportRow {
   lastTimestamp: string | null;
   /** Sum of the dashboard-stated cost over records that carry one; null when none do. */
   costUsd: number | null;
+  /** True when only some records state a cost, and how many do not. */
+  costPartial?: true;
+  unpricedRecords?: number;
 }
 
 export interface CursorExportImportResult {
@@ -440,7 +444,8 @@ export function importCursorUsageExports(opts: { files: string[]; stateDir: stri
         records: records.length,
         firstTimestamp: stamps[0] ?? null,
         lastTimestamp: stamps[stamps.length - 1] ?? null,
-        costUsd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+        ...costTotal(costs.reduce((a, b) => a + b, 0), records.length, records.length - costs.length),
+        ...(costs.length < records.length ? { unpricedRecords: records.length - costs.length } : {}),
       },
     });
   }
@@ -460,7 +465,8 @@ export function formatCursorExportText(res: CursorExportImportResult): string {
       .map((r) => {
         const span = r.firstTimestamp && r.lastTimestamp ? `${r.firstTimestamp}..${r.lastTimestamp}` : "n/a";
         const cost = r.costUsd === null ? "n/a" : `$${r.costUsd.toFixed(4)}`;
-        return `${r.outcome.padEnd(12)} ${r.file}: records=${r.records} span=${span} reported-cost=${cost}${r.outcome === "unchanged" ? " (already stored)" : ""}`;
+        const note = unpricedNote(r.records, r.unpricedRecords ?? 0);
+        return `${r.outcome.padEnd(12)} ${r.file}: records=${r.records} span=${span} reported-cost=${cost}${note}${r.outcome === "unchanged" ? " (already stored)" : ""}`;
       })
       .join("\n") + "\n"
   );

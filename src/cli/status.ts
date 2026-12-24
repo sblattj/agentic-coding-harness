@@ -27,12 +27,15 @@ import { writeJsonAtomic } from "../core/run-artifacts.ts";
 import { createPricer, priceDetail, statedCostUsd } from "../core/pricing.ts";
 import { markerFor } from "../core/provenance.ts";
 import { scanAll } from "../monitors/transcripts.ts";
-import { aggregate, fmtUsd, noCostKnown, type AggregatableRecord, type UsageBucket } from "./lib.ts";
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
+import { aggregate, fmtUsd, type AggregatableRecord, type UsageBucket } from "./lib.ts";
 import { currentBlock } from "../core/usage-windows.ts";
 import { noDataExitCode, parseExitCodesMode } from "./exit-codes.ts";
 
-/** Bump only on a breaking change (rename/remove/retype). Additive fields do not bump. */
-export const STATUS_SCHEMA_VERSION = 1;
+/** Bump only on a breaking change (rename/remove/retype). Additive fields do not bump.
+ *  2: costUsd, remainingUsd and usedFraction are null when no record has a price
+ *  (they were 0), and budget.state can be "unknown". */
+export const STATUS_SCHEMA_VERSION = 2;
 /** Budget state flips ok -> near at this fraction of the budget used. */
 export const BUDGET_NEAR_FRACTION = 0.8;
 /** Trailing window "today" covers — identical to `ach stats --days 1`. */
@@ -52,9 +55,13 @@ const BudgetSchema = z.discriminatedUnion("configured", [
   z.object({
     configured: z.literal(true),
     usd: z.number(),
-    remainingUsd: z.number(),
-    usedFraction: z.number(),
-    state: z.enum(["ok", "near", "exceeded"]),
+    /** Null when the spend is unknown; at most this much is left when costPartial. */
+    remainingUsd: z.number().nullable(),
+    /** Null when the spend is unknown; at least this much is used when costPartial. */
+    usedFraction: z.number().nullable(),
+    /** "unknown": no record has a price, or the priced ones alone are still under nearFraction. */
+    state: z.enum(["ok", "near", "exceeded", "unknown"]),
+    costPartial: z.literal(true).optional(),
     nearFraction: z.number(),
   }),
 ]);
@@ -84,12 +91,16 @@ export const StatusSnapshotSchema = z.object({
     })
     .nullable(),
   today: z.object({
-    costUsd: z.number(),
+    /** Null when no record has a price; a true zero is 0. */
+    costUsd: z.number().nullable(),
+    /** True when only some records have a price: costUsd is then a lower bound. */
+    costPartial: z.literal(true).optional(),
     records: z.number().int(),
     byAgent: z.record(
       z.string(),
       z.object({
-        costUsd: z.number(),
+        costUsd: z.number().nullable(),
+        costPartial: z.literal(true).optional(),
         records: z.number().int(),
         unpricedRecords: z.number().int().optional(),
         estimatedRecords: z.number().int().optional(),
@@ -104,7 +115,7 @@ export const StatusSnapshotSchema = z.object({
     costEstimates: z.array(z.string()).optional(),
   }),
   // `estimated` only when the block's cost is an estimate; `today.costEstimates` says why.
-  block: z.object({ costUsd: z.number().nullable(), source: z.enum(["unavailable", "provider"]), estimated: z.literal(true).optional() }),
+  block: z.object({ costUsd: z.number().nullable(), source: z.enum(["unavailable", "provider"]), estimated: z.literal(true).optional(), costPartial: z.literal(true).optional(), unpricedRecords: z.number().int().optional() }),
   budget: BudgetSchema,
 });
 
@@ -138,8 +149,8 @@ export type BlockCostProvider = (ctx: {
   stateDir: string;
   records?: readonly AggregatableRecord[];
 }) => BlockCost | Promise<BlockCost>;
-/** A plain number is an exact cost. */
-export type BlockCost = number | null | { costUsd: number; estimated: boolean };
+/** A plain number is an exact cost; `unpricedRecords` counts the block's records with no price. */
+export type BlockCost = number | null | { costUsd: number | null; estimated?: boolean; costPartial?: boolean; unpricedRecords?: number };
 
 /**
  * The default provider `ach status` / `ach statusline` use: the open Claude
@@ -152,8 +163,13 @@ export type BlockCost = number | null | { costUsd: number; estimated: boolean };
 export const currentBlockCost: BlockCostProvider = ({ now, records }) => {
   if (!records) return null;
   const block = currentBlock(records, now);
-  if (!block || block.records - block.unpricedRecords === 0) return null;
-  return block.estimatedRecords === undefined ? block.costUsd : { costUsd: block.costUsd, estimated: true };
+  if (!block || block.costUsd === null) return null;
+  if (block.estimatedRecords === undefined && !block.costPartial) return block.costUsd;
+  return {
+    costUsd: block.costUsd,
+    estimated: block.estimatedRecords !== undefined,
+    ...(block.costPartial ? { costPartial: true, unpricedRecords: block.unpricedRecords } : {}),
+  };
 };
 
 export interface SnapshotOptions {
@@ -165,10 +181,17 @@ export interface SnapshotOptions {
   blockCost?: BlockCostProvider;
 }
 
-export function deriveBudget(costUsd: number, budgetUsd: number | undefined): BudgetView {
+/**
+ * Where the spend stands against the budget. An unknown spend (null) is never
+ * "ok"; a partial one can only prove "near" or "exceeded", never "ok".
+ */
+export function deriveBudget(costUsd: number | null, budgetUsd: number | undefined, partial = false): BudgetView {
   if (budgetUsd === undefined) return { configured: false };
+  if (costUsd === null) {
+    return { configured: true, usd: budgetUsd, remainingUsd: null, usedFraction: null, state: "unknown", nearFraction: BUDGET_NEAR_FRACTION };
+  }
   const usedFraction = budgetUsd > 0 ? round6(costUsd / budgetUsd) : costUsd > 0 ? Infinity : 0;
-  const state = usedFraction >= 1 ? "exceeded" : usedFraction >= BUDGET_NEAR_FRACTION ? "near" : "ok";
+  const state = usedFraction >= 1 ? "exceeded" : usedFraction >= BUDGET_NEAR_FRACTION ? "near" : partial ? "unknown" : "ok";
   return {
     configured: true,
     usd: budgetUsd,
@@ -176,6 +199,7 @@ export function deriveBudget(costUsd: number, budgetUsd: number | undefined): Bu
     // JSON has no Infinity: a zero budget with any spend reports 1 (fully used).
     usedFraction: Number.isFinite(usedFraction) ? usedFraction : 1,
     state,
+    ...(partial ? { costPartial: true as const } : {}),
     nearFraction: BUDGET_NEAR_FRACTION,
   };
 }
@@ -343,18 +367,24 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
   const agg = aggregate(todayRecords);
   const estimated = (b: UsageBucket) => (b.estimatedRecords ? { estimatedRecords: b.estimatedRecords } : {});
   const costEstimates = [...new Set(todayRecords.flatMap((r) => (r.costEstimate !== undefined ? [r.costEstimate] : [])))].sort();
-  const byAgent: Record<string, { costUsd: number; records: number; unpricedRecords: number; estimatedRecords?: number }> = {};
+  const byAgent: StatusSnapshot["today"]["byAgent"] = {};
   for (const [agent, b] of Object.entries(agg.byAgent).sort(([a], [b]) => a.localeCompare(b))) {
-    byAgent[agent] = { costUsd: b.costUsd, records: b.records, unpricedRecords: b.unpricedRecords, ...estimated(b) };
+    byAgent[agent] = { ...costTotal(b.costUsd ?? 0, b.records, b.unpricedRecords), records: b.records, unpricedRecords: b.unpricedRecords, ...estimated(b) };
   }
 
   let blockCostUsd: number | null = null;
-  let blockEstimated = false;
+  let blockNotes: Omit<StatusSnapshot["block"], "costUsd" | "source"> = {};
   if (opts.blockCost) {
     const v = await opts.blockCost({ now, stateDir: dir, records: todayRecords });
     const usd = typeof v === "object" && v !== null ? v.costUsd : v;
     blockCostUsd = typeof usd === "number" && Number.isFinite(usd) ? round6(usd) : null;
-    blockEstimated = blockCostUsd !== null && typeof v === "object" && v !== null && v.estimated;
+    if (blockCostUsd !== null && typeof v === "object" && v !== null) {
+      blockNotes = {
+        ...(v.estimated ? { estimated: true as const } : {}),
+        ...(v.costPartial ? { costPartial: true as const } : {}),
+        ...(v.unpricedRecords ? { unpricedRecords: v.unpricedRecords } : {}),
+      };
+    }
   }
 
   const budgetUsd = opts.budgetUsd ?? budgetFromEnv().usd;
@@ -376,9 +406,9 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
           durationMs: end === undefined ? null : Math.max(0, end - newest.rec.startedAt),
         }
       : null,
-    today: { costUsd: agg.totals.costUsd, records: agg.totals.records, byAgent, unpricedRecords: agg.totals.unpricedRecords, ...estimated(agg.totals), ...(costEstimates.length > 0 ? { costEstimates } : {}) },
-    block: { costUsd: blockCostUsd, source: blockCostUsd === null ? "unavailable" : "provider", ...(blockEstimated ? { estimated: true as const } : {}) },
-    budget: deriveBudget(agg.totals.costUsd, budgetUsd),
+    today: { ...costTotal(agg.totals.costUsd ?? 0, agg.totals.records, agg.totals.unpricedRecords), records: agg.totals.records, byAgent, unpricedRecords: agg.totals.unpricedRecords, ...estimated(agg.totals), ...(costEstimates.length > 0 ? { costEstimates } : {}) },
+    block: { costUsd: blockCostUsd, source: blockCostUsd === null ? "unavailable" : "provider", ...blockNotes },
+    budget: deriveBudget(agg.totals.costUsd, budgetUsd, agg.totals.costPartial === true),
   };
   return snap;
 }
@@ -389,7 +419,9 @@ export async function computeStatusSnapshot(opts: SnapshotOptions = {}): Promise
  * `runs=N running=N success=N error=N cost_today=$X.XXXX[ budget_left=$X.XXXX][ unpriced=N]`
  * Fixed key order; budget_left only when a budget is configured; unpriced
  * only when some record in the window carried no cost (cost_today excludes it);
- * estimated=N only when the cost of N records is an estimate.
+ * estimated=N only when the cost of N records is an estimate; costPartial=true
+ * only when some records are priced and some are not. An unknown cost_today or
+ * budget_left is `n/a`.
  */
 export function formatCompact(s: StatusSnapshot): string {
   const parts = [
@@ -397,15 +429,21 @@ export function formatCompact(s: StatusSnapshot): string {
     `running=${s.runs.running}`,
     `success=${s.runs.success}`,
     `error=${s.runs.error}`,
-    `cost_today=${fmtUsd(s.today.costUsd)}`,
+    `cost_today=${usdOrNa(s.today.costUsd)}`,
   ];
-  if (s.budget.configured) parts.push(`budget_left=${fmtUsd(s.budget.remainingUsd)}`);
+  if (s.budget.configured) parts.push(`budget_left=${usdOrNa(s.budget.remainingUsd)}`);
   // Additive trailing key, only when some record in the window has no cost.
   const unpriced = s.today.unpricedRecords ?? 0;
   if (unpriced > 0) parts.push(`unpriced=${unpriced}`);
   if (s.today.estimatedRecords) parts.push(`estimated=${s.today.estimatedRecords}`);
+  if (s.today.costPartial) parts.push("costPartial=true");
   return parts.join(" ");
 }
+
+const usdOrNa = (n: number | null): string => (n === null ? "n/a" : fmtUsd(n));
+
+/** ` (partial, +N unpriced)` for a block whose cost leaves records out, else "". */
+export const blockNote = (b: StatusSnapshot["block"]): string => (b.costPartial ? ` (partial, +${b.unpricedRecords ?? 0} unpriced)` : "");
 
 function fmtDuration(ms: number): string {
   const sec = Math.round(ms / 1000);
@@ -417,11 +455,17 @@ function fmtDuration(ms: number): string {
 
 export function formatBudgetCell(b: BudgetView): string {
   if (!b.configured) return "n/a";
+  if (b.remainingUsd === null || b.usedFraction === null) return `n/a left of ${fmtUsd(b.usd)} (spend unknown)`;
   const pct = (b.usedFraction * 100).toFixed(0);
+  if (b.costPartial) return `at most ${fmtUsd(b.remainingUsd)} left of ${fmtUsd(b.usd)} (at least ${pct}% used, ${b.state})`;
   return `${fmtUsd(b.remainingUsd)} left of ${fmtUsd(b.usd)} (${pct}% used, ${b.state})`;
 }
 
 const EST = markerFor("estimated");
+
+/** `n/a`, or the dollars with the estimate marker. */
+const estCost = (b: { costUsd: number | null; estimatedRecords?: number | undefined }): string =>
+  b.costUsd === null ? "n/a" : `${fmtUsd(b.costUsd)}${b.estimatedRecords ? EST : ""}`;
 
 export function formatHuman(s: StatusSnapshot): string {
   const r = s.runs;
@@ -430,14 +474,14 @@ export function formatHuman(s: StatusSnapshot): string {
     .map(([a, n]) => `${a}=${n}`)
     .join(" ");
   const perAgent = Object.entries(s.today.byAgent)
-    .map(([a, b]) => `${a}=${noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd)}${b.estimatedRecords ? EST : ""}`)
+    .map(([a, b]) => `${a}=${estCost(b)}${unpricedNote(b.records, b.unpricedRecords ?? 0)}`)
     .join(" ");
   const nr = s.newestRun;
   const lines = [
     `runs       ${r.total} (running=${r.running} success=${r.success} error=${r.error} aborted=${r.aborted} interrupted=${r.interrupted} unavailable=${r.unavailable}) · trailing 24h`,
     `active     ${r.running}${active ? ` (${active})` : ""}`,
-    `today      ${noCostKnown(s.today) ? "n/a" : fmtUsd(s.today.costUsd)}${s.today.estimatedRecords ? EST : ""}${perAgent ? ` (${perAgent})` : ""}${(s.today.unpricedRecords ?? 0) > 0 ? ` (+${s.today.unpricedRecords} unpriced)` : ""}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
-    `block      ${s.block.costUsd === null ? "n/a" : fmtUsd(s.block.costUsd) + (s.block.estimated ? EST : "")}`,
+    `today      ${estCost(s.today)}${perAgent ? ` (${perAgent})` : ""}${unpricedNote(s.today.records, s.today.unpricedRecords ?? 0)}${s.sources.includes("transcripts") ? "" : " · state dir only"}`,
+    `block      ${s.block.costUsd === null ? "n/a" : fmtUsd(s.block.costUsd) + (s.block.estimated ? EST : "") + blockNote(s.block)}`,
     `budget     ${formatBudgetCell(s.budget)}${s.budget.configured && s.today.estimatedRecords ? " (cost is an estimate)" : ""}`,
     `newest     ${nr ? `${nr.agent} ${nr.status} ${nr.runId} · ${nr.durationMs === null ? "n/a" : fmtDuration(nr.durationMs)} wall-clock` : "-"}`,
     ...(s.today.costEstimates ?? []).map((reason) => `estimate   ${reason}`),

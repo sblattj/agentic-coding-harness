@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import { fmtInt, fmtUsd, noCostKnown } from "./lib.ts";
 import {
   civilDaysBetween,
@@ -87,7 +88,12 @@ export interface PeriodTotals {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
+  /** Null when no record in the window has a price. */
   costUsd: number | null;
+  /** True when only some records have a price: costUsd is then a lower bound. */
+  costPartial?: true;
+  /** Records with no price, left out of costUsd; absent when there are none. */
+  unpricedRecords?: number;
   runs: number;
   records: number;
   /** Records whose cost is only an estimate; absent when there are none. */
@@ -117,6 +123,8 @@ export function periodTotals(b: PeriodBucketLike, runs: number): PeriodTotals {
     reasoningTokens: b.reasoningTokens,
     // An all-unpriced period has no cost: its 0 sum would give a false delta.
     costUsd: noCostKnown(b) ? null : b.costUsd,
+    ...(b.unpricedRecords ? { unpricedRecords: b.unpricedRecords } : {}),
+    ...(b.unpricedRecords && !noCostKnown(b) ? { costPartial: true as const } : {}),
     runs,
     records: b.records,
     ...(b.estimatedRecords ? { estimatedRecords: b.estimatedRecords } : {}),
@@ -126,6 +134,8 @@ export function periodTotals(b: PeriodBucketLike, runs: number): PeriodTotals {
 export interface CompareDelta {
   tokens: number;
   costUsd: number | null;
+  /** True when either window's cost is partial, so the change may only be a missing price. */
+  costPartial?: true;
   runs: number;
   /** Percent change vs the previous window; null when the base is zero or unknown (never -100% or Infinity). */
   tokensPct: number | null;
@@ -143,6 +153,7 @@ export function compareDelta(current: PeriodTotals, previous: PeriodTotals): Com
   return {
     tokens: current.tokens - previous.tokens,
     costUsd: cost === null ? null : Math.round(cost * 1e10) / 1e10,
+    ...(cost !== null && (current.costPartial || previous.costPartial) ? { costPartial: true as const } : {}),
     runs: current.runs - previous.runs,
     tokensPct: pct(current.tokens, previous.tokens),
     costUsdPct: pct(current.costUsd, previous.costUsd),
@@ -156,6 +167,9 @@ export interface UnexplainedDay {
   tokens: number;
   /** Sum of the runs that have a cost; null when none has one. */
   costUsd: number | null;
+  /** True when only some runs have a cost, and how many do not. */
+  costPartial?: true;
+  unpricedRuns?: number;
 }
 
 export interface UnexplainedRun {
@@ -180,7 +194,7 @@ export function unexplainedDays(
   timeZone: string,
   hasData: ReadonlySet<string>,
   exists: (p: string) => boolean = fs.existsSync,
-): { days: UnexplainedDay[]; runs: number; tokens: number; costUsd: number | null } {
+): { days: UnexplainedDay[]; runs: number; tokens: number; costUsd: number | null; costPartial?: true; unpricedRuns?: number } {
   const byDay = new Map<string, UnexplainedDay>();
   for (const r of runs) {
     if (r.startedAt < window.sinceMs || r.startedAt >= window.untilMs) continue;
@@ -192,14 +206,19 @@ export function unexplainedDays(
     d.runs += 1;
     d.tokens += tokens;
     if (t !== undefined && t.costUnpriced !== true && r.usage?.usd.available !== false) d.costUsd = (d.costUsd ?? 0) + t.costUsd;
+    else d.unpricedRuns = (d.unpricedRuns ?? 0) + 1;
     byDay.set(day, d);
   }
   const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+  for (const d of days) Object.assign(d, costTotal(d.costUsd ?? 0, d.runs, d.unpricedRuns ?? 0));
+  const allRuns = days.reduce((s, d) => s + d.runs, 0);
+  const unpriced = days.reduce((s, d) => s + (d.unpricedRuns ?? 0), 0);
   return {
     days,
-    runs: days.reduce((s, d) => s + d.runs, 0),
+    runs: allRuns,
     tokens: days.reduce((s, d) => s + d.tokens, 0),
-    costUsd: days.reduce<number | null>((s, d) => (d.costUsd === null ? s : (s ?? 0) + d.costUsd), days.length === 0 ? 0 : null),
+    ...costTotal(days.reduce((s, d) => s + (d.costUsd ?? 0), 0), allRuns, unpriced),
+    ...(unpriced > 0 ? { unpricedRuns: unpriced } : {}),
   };
 }
 
@@ -273,11 +292,15 @@ export function renderCompareText(
       signedPct(d.costUsdPct) + (d.costUsdPct === null ? "" : either),
     ),
   );
+  const missing = [["current", t] as const, ["previous", p] as const].filter(([, x]) => x.unpricedRecords);
+  if (missing.length > 0) {
+    out.push(`  cost leaves out records with no price: ${missing.map(([label, x]) => `${label}${unpricedNote(x.records, x.unpricedRecords ?? 0)}`).join(", ")}`);
+  }
   out.push(row("runs", fmtInt(t.runs), fmtInt(p.runs), signed(d.runs, fmtInt), signedPct(d.runsPct)));
   for (const [label, u] of [["previous", c.previous.unexplained], ["current", c.current.unexplained]] as const) {
     for (const day of u.days) {
       out.push(
-        `  unexplained (${label}) ${day.day}: ${fmtInt(day.runs)} run(s), ${fmtInt(day.tokens)} tokens, ${day.costUsd === null ? "n/a" : fmtUsd(day.costUsd)} in run records, transcript gone (not in the totals above)`,
+        `  unexplained (${label}) ${day.day}: ${fmtInt(day.runs)} run(s), ${fmtInt(day.tokens)} tokens, ${day.costUsd === null ? "n/a" : fmtUsd(day.costUsd)}${unpricedNote(day.runs, day.unpricedRuns ?? 0)} in run records, transcript gone (not in the totals above)`,
       );
     }
   }

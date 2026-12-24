@@ -1,6 +1,18 @@
 // Pure view-model rules (tested in AchDeskCoreTests/ViewModelTests.swift).
 import Foundation
 
+/// A summed cost: nil when no run in it has a price, a lower bound when only some have one.
+public struct CostTotal: Equatable, Sendable {
+    public var usd: Double?
+    /// Runs without a price.
+    public var unpriced: Int
+
+    public init(usd: Double?, unpriced: Int = 0) {
+        self.usd = usd
+        self.unpriced = unpriced
+    }
+}
+
 public enum Derived {
     /// Sidebar + Dock badge: open decisions (decisions list wins over the roster copy, deduped by id).
     public static func decisionBadgeCount(roster: RosterView?, decisions: [Decision]) -> Int {
@@ -24,10 +36,21 @@ public enum Derived {
     }
 
     /// "Cost today": the contract has no dated cost, so the rule is the summed costUsd of lanes whose
-    /// startedAt is on or after local midnight (a lane's cost is its whole run's cost). Null costs count 0.
-    public static func lanesCostToday(rows: [RosterRow], now: Date, calendar: Calendar = .current) -> Double {
+    /// startedAt is on or after local midnight (a lane's cost is its whole run's cost). No lane today is 0;
+    /// lanes without a price are counted, and the total is nil when none has one.
+    public static func lanesCostToday(rows: [RosterRow], now: Date, calendar: Calendar = .current) -> CostTotal {
         let midnight = startOfDayMs(now, calendar: calendar)
-        return rows.filter { $0.isLane && $0.entry.startedAt >= midnight }.reduce(0) { $0 + ($1.costUsd ?? 0) }
+        let today = rows.filter { $0.isLane && $0.entry.startedAt >= midnight }
+        let known = today.compactMap(\.costUsd)
+        return CostTotal(
+            usd: known.isEmpty && !today.isEmpty ? nil : known.reduce(0, +),
+            unpriced: today.reduce(0) { $0 + ($1.unpricedRuns ?? ($1.costUsd == nil ? 1 : 0)) }
+        )
+    }
+
+    /// Cost of a row with every lane below it.
+    public static func treeCost(_ row: RosterRow) -> CostTotal {
+        CostTotal(usd: row.treeCostUsd, unpriced: row.treeUnpricedRuns ?? 0)
     }
 
     /// Lanes still running (host alive and not stopping/error).
@@ -89,10 +112,17 @@ public enum Derived {
         return "\(p.verified)/\(p.total)"
     }
 
-    /// Fraction of budget used, clamped to 0...1 (nil without a budget).
+    /// Fraction of budget used, clamped to 0...1 (nil without a budget or a known cost: unknown is not 0%).
     public static func budgetFraction(cost: Double?, budget: Double?) -> Double? {
+        guard let b = budget, b > 0, let cost else { return nil }
+        return min(1, max(0, cost / b))
+    }
+
+    /// Budget line of a lane card (nil without a budget); says so when the cost is unknown or partial.
+    public static func budgetText(cost: CostTotal, budget: Double?) -> String? {
         guard let b = budget, b > 0 else { return nil }
-        return min(1, max(0, (cost ?? 0) / b))
+        let note = cost.usd == nil ? ", cost unknown" : cost.unpriced > 0 ? ", cost partial (+\(cost.unpriced) unpriced)" : ""
+        return "Budget \(costText(b))" + note
     }
 
     public static func elapsedText(startedAtMs: Double, now: Date) -> String {
@@ -105,6 +135,16 @@ public enum Derived {
     public static func costText(_ c: Double?) -> String {
         guard let c else { return "-" }
         return String(format: "$%.2f", c)
+    }
+
+    /// A summed cost: "$1.50", "$1.50 (partial, +2 unpriced)" or "n/a (+2 unpriced)".
+    public static func costText(_ t: CostTotal) -> String {
+        (t.usd == nil ? "n/a" : costText(t.usd)) + unpricedNote(t)
+    }
+
+    static func unpricedNote(_ t: CostTotal) -> String {
+        guard t.unpriced > 0 else { return "" }
+        return t.usd == nil ? " (+\(t.unpriced) unpriced)" : " (partial, +\(t.unpriced) unpriced)"
     }
 }
 

@@ -98,7 +98,8 @@ RunRecord written for the same run does. The `ach run` summary prints its
 A run with `usage.usd.available: false` or `metering: "none"` shows `n/a`
 for cost, even if its compatibility totals contain zero. Explicitly known
 zero remains `$0.00`. Main and grid aggregates show the known sum plus an
-unpriced-run count; with no priced runs, the sum is `n/a`. Compare means are
+unpriced-run count, marked partial (`costPartial: true` in JSON); with no priced runs, the sum is
+`n/a` (`null`). The same rule holds for every cost total ach prints. Compare means are
 `null` (`n/a`) whenever any member lacks a price, with `unpricedRuns` recording
 how many members are missing.
 

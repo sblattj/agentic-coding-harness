@@ -1,6 +1,7 @@
 // CLI-local pure helpers: streaming-event formatting, run summary rendering,
 // usage aggregation. Parsing of machine transcripts lives in
 // src/monitors/transcripts.ts; pricing in src/core/pricing.ts.
+import { costTotal } from "../core/cost-total.ts";
 import path from "node:path";
 
 import { HarnessError, type AgentEvent, type UsageAvailability } from "../core/types.ts";
@@ -345,7 +346,10 @@ export interface UsageBucket {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
-  costUsd: number;
+  /** Sum of the priced records; null when the bucket has records and none of them has a price. */
+  costUsd: number | null;
+  /** True when only some records have a price: costUsd is then a lower bound (see unpricedRecords). */
+  costPartial?: true;
   /**
    * Where costUsd came from (issue #28): "reported" or "computed" when every
    * cost-bearing record in the bucket shares that source; null when no record
@@ -384,7 +388,13 @@ export function emptyBucket(): UsageBucket {
   };
 }
 
-/** Records, and none of them has a cost: text output shows n/a, since the 0 sum would read as free. */
+/** Trailing key=value cells of a stats line: ` unpriced=N`, plus ` costPartial=true` when the cost is a lower bound. */
+export function unpricedCells(b: { records: number; unpricedRecords: number }): string {
+  if (b.unpricedRecords <= 0) return "";
+  return ` unpriced=${fmtInt(b.unpricedRecords)}${noCostKnown(b) ? "" : " costPartial=true"}`;
+}
+
+/** Records, and none of them has a cost: the total is unknown (n/a), since a 0 would read as free. */
 export function noCostKnown(b: { records: number; unpricedRecords?: number }): boolean {
   return b.records > 0 && b.unpricedRecords === b.records;
 }
@@ -396,7 +406,7 @@ function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cac
   a.cacheReadTokens += r.cacheReadTokens;
   a.cacheWriteTokens += r.cacheWriteTokens;
   a.reasoningTokens += r.reasoningTokens;
-  a.costUsd += r.costUsd ?? 0;
+  a.costUsd = (a.costUsd ?? 0) + (r.costUsd ?? 0);
   if (r.costUsd === undefined) a.unpricedRecords += 1;
   if (r.costEstimate !== undefined) a.estimatedRecords = (a.estimatedRecords ?? 0) + 1;
   if (r.costSource !== undefined && r.costUsd !== undefined) {
@@ -407,7 +417,7 @@ function add(a: UsageBucket, r: { inputTokens: number; outputTokens: number; cac
 const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
 function roundCost(a: UsageBucket): UsageBucket {
-  a.costUsd = round6(a.costUsd);
+  Object.assign(a, costTotal(round6(a.costUsd ?? 0), a.records, a.unpricedRecords));
   const { reported, computed } = a.costBySource;
   a.costBySource = {
     reported: reported === null ? null : round6(reported),

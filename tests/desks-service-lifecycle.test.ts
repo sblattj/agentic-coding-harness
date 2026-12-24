@@ -257,16 +257,17 @@ describe('desk costs across an engine switch', () => {
     assert.equal(rows[0]!.inputTokens, 20);
     assert.deepEqual(rows[0]!.lanes.map((l) => l.name).sort(), ['live-lane', 'stopped-lane']);
     const v = await deskRoster({ stateDir: sd, stack: 't', prune: false });
-    assert.equal(v.rows.find((r) => r.name === 'DEC')!.treeCostUsd, null, 'live lane without a record is unknown');
+    const dec = v.rows.find((r) => r.name === 'DEC')!;
+    assert.deepEqual([dec.treeCostUsd, dec.treeCostPartial, dec.treeUnpricedRuns], [1.75, true, 1], 'live lane without a record is the missing part');
   });
 
-  it('an unpriced earlier run makes the desk cost unknown', async () => {
+  it('an unpriced earlier run makes the desk cost partial', async () => {
     const sd = tmpDir();
     await putEntry(sd, 't', entry('DEC', { kind: 'desk', role: 'decisions', runId: 'r-new', port: 2 }));
     writeRunRecord(sd, rec('r-old', 'DEC', 'desk', 0, { totals: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, costUnpriced: true } }));
     writeRunRecord(sd, rec('r-new', 'DEC', 'desk', 0.5, { startedAt: 2 }));
     const rows = await deskCosts({ stateDir: sd, stack: 't' });
-    assert.equal(rows[0]!.costUsd, null);
+    assert.deepEqual([rows[0]!.costUsd, rows[0]!.costPartial, rows[0]!.unpricedRuns], [0.5, true, 1]);
   });
   it('lost token records from the run records are summed onto the desk row', async () => {
     const sd = tmpDir();

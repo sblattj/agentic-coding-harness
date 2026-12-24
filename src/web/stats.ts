@@ -4,13 +4,16 @@
 // duration, tokens and cost per run. Pure function over a RunRecord[] snapshot:
 // no server, no fs, no rounding, so it stays O(n) over the in-memory hub
 // snapshot. Honesty rules mirror compare.ts: an unpriced run (metering none,
-// usage.usd unavailable, missing or non-finite cost) is counted in
-// `unpricedRuns` and kept OUT of the USD sums (never a fabricated $0); an
+// usage.usd unavailable, costUnpriced, missing or non-finite cost) is counted in
+// `unpricedRuns` and kept OUT of the USD sums (never a fabricated $0: a sum with
+// no priced run is null, one with only some is marked costPartial); an
 // `unavailable` outage carries no task verdict and stays out of success-rate
 // denominators. So do `interrupted` (passive transcript rows and dead runs have
 // no verdict) and `running` (no verdict yet): the rate is
 // success / (success + error + aborted) on effective status.
+import { costTotal } from "../core/cost-total.ts";
 import { effectiveStatus, runVerdict, type RunRecord } from "../core/registry.ts";
+import { pricedCost } from "./compare.ts";
 
 export type StatsWindow = "24h" | "7d" | "all";
 export const STATS_WINDOWS: readonly StatsWindow[] = ["24h", "7d", "all"];
@@ -36,8 +39,10 @@ export interface StatsGroup {
    *  unavailable runs are excluded from the denominator; null when no verdicts. */
   successRate: number | null;
   tokens: number;
-  /** Sum over priced runs only. */
-  costUsd: number;
+  /** Sum over priced runs only; null when there are runs and none has a price. */
+  costUsd: number | null;
+  /** Present (true) only when some, but not all, runs have a price: costUsd is a lower bound. */
+  costPartial?: true;
   unpricedRuns: number;
   /** Priced runs whose cost is only an estimate; present only when > 0. */
   estimatedRuns?: number;
@@ -48,7 +53,9 @@ export interface GlobalStats {
   /** Runs whose effective status is `running` (live heartbeat). */
   activeRuns: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-  costUsd: number;
+  /** Same rule as StatsGroup.costUsd; 0 when there are no runs. */
+  costUsd: number | null;
+  costPartial?: true;
   unpricedRuns: number;
   /** Priced runs whose cost is only an estimate; present only when > 0. */
   estimatedRuns?: number;
@@ -72,11 +79,6 @@ export function runModel(rec: RunRecord): string {
   if (m?.observed !== undefined && m.observed.length > 0) return [...m.observed].sort().join("+");
   if (m?.requested !== undefined && m.requested !== "") return m.requested;
   return UNKNOWN_MODEL;
-}
-
-function isPriced(rec: RunRecord): boolean {
-  const v = rec.totals?.costUsd;
-  return !(rec.metering === "none" || rec.usage?.usd.available === false || v === undefined || !Number.isFinite(v));
 }
 
 /** Nearest-rank percentile of an ascending-sorted, non-empty array. */
@@ -112,7 +114,7 @@ function finish(a: Acc): StatsGroup {
     runs: a.runs,
     successRate: a.verdicts > 0 ? a.successes / a.verdicts : null,
     tokens: a.tokens,
-    costUsd: a.costUsd,
+    ...costTotal(a.costUsd, a.runs, a.unpricedRuns),
     unpricedRuns: a.unpricedRuns,
     ...(a.estimatedRuns > 0 ? { estimatedRuns: a.estimatedRuns } : {}),
   };
@@ -163,9 +165,8 @@ export function computeGlobalStats(
     const end = rec.endedAt ?? rec.updatedAt ?? rec.startedAt;
     durations.push(Math.max(0, end - rec.startedAt));
 
-    const priced = isPriced(rec);
-    const cost = priced ? rec.totals!.costUsd : 0;
-    if (priced) costs.push(cost);
+    const cost = pricedCost(rec);
+    if (cost !== null) costs.push(cost);
 
     const verdict = runVerdict(rec, now);
     const isVerdict = verdict === "success" || verdict === "failure";
@@ -174,7 +175,7 @@ export function computeGlobalStats(
     for (const a of [all, slot(agents, rec.agent), slot(models, runModel(rec))]) {
       a.runs++;
       a.tokens += runTokens;
-      if (priced) {
+      if (cost !== null) {
         a.costUsd += cost;
         if (rec.totals!.costEstimate !== undefined) a.estimatedRuns++;
       } else a.unpricedRuns++;
@@ -190,7 +191,7 @@ export function computeGlobalStats(
     totalRuns: all.runs,
     activeRuns: active,
     tokens: { ...tok, total: tok.input + tok.output + tok.cacheRead + tok.cacheWrite },
-    costUsd: all.costUsd,
+    ...costTotal(all.costUsd, all.runs, all.unpricedRuns),
     unpricedRuns: all.unpricedRuns,
     ...(all.estimatedRuns > 0 ? { estimatedRuns: all.estimatedRuns } : {}),
     successRate: finish(all).successRate,

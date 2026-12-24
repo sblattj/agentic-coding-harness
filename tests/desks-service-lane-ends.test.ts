@@ -207,7 +207,7 @@ describe('laneStatus after stop', () => {
 });
 
 describe('deskCosts honesty', () => {
-  it('unpriced usage stays null (flagged records and legacy 0-cost desk-host records), tree total with an unknown part is null', async () => {
+  it('unpriced usage stays null (flagged records and legacy 0-cost desk-host records), tree total with an unknown part is partial', async () => {
     const sd = tmpDir();
     await putEntry(sd, 't', entry('ORCH', { kind: 'desk', runId: 'r-orch', port: 2 }));
     await putEntry(sd, 't', entry('PRICED', { kind: 'desk', runId: 'r-priced', port: 3 }));
@@ -222,7 +222,9 @@ describe('deskCosts honesty', () => {
     assert.equal(by('ORCH').lanes[0]!.costUsd, 0.5, 'priced lane keeps its number');
     const v = await deskRoster({ stateDir: sd, stack: 't', prune: false });
     const row = (n: string) => v.rows.find((r) => r.name === n)!;
-    assert.equal(row('ORCH').treeCostUsd, null, 'a tree with an unknown part is unknown');
+    assert.equal(row('ORCH').treeCostUsd, 0.5, 'a tree with an unknown part keeps its known sum');
+    assert.equal(row('ORCH').treeCostPartial, true);
+    assert.equal(row('ORCH').treeUnpricedRuns, 1);
     assert.equal(by('PRICED').costUsd, 0.25);
     assert.equal(row('PRICED').treeCostUsd, 0.25);
     assert.equal(by('LEGACY').costUsd, null, 'legacy desk-host record: 0 cost with tokens and no costSource is unknown');

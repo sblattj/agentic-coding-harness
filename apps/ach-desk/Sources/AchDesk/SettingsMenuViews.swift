@@ -181,7 +181,7 @@ struct MenuBarView: View {
                     Text(l.name).font(.caption.weight(.semibold))
                     Text(l.goalStatus?.state ?? l.state).font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text(Derived.costText(l.treeCostUsd ?? l.costUsd)).font(.caption.monospacedDigit())
+                    Text(Derived.costText(Derived.treeCost(l))).font(.caption.monospacedDigit())
                 }
             }
             Divider()

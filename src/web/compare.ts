@@ -74,6 +74,14 @@ function groupValue(rec: RunRecord, key: CompareGroupKey): string | undefined {
   return rec[key];
 }
 
+/** A run's cost, or null when it has no trustworthy price. `costUnpriced` marks
+ *  a desk record whose costUsd 0 is only a placeholder. */
+export function pricedCost(rec: RunRecord): number | null {
+  const value = rec.totals?.costUsd;
+  if (rec.metering === "none" || rec.usage?.usd.available === false || rec.totals?.costUnpriced === true) return null;
+  return value === undefined || !Number.isFinite(value) ? null : value;
+}
+
 /** Aggregate records into one CompareRow per distinct group-key tuple.
  *  Undefined group values OMIT the column (JSON drops it); rows sort by
  *  group-key values ascending with undefined last, then runs descending. */
@@ -127,8 +135,8 @@ export function computeCompareGroups(records: RunRecord[], groupBy: string[], no
     for (const rec of group.records) {
       if (rec.verify !== undefined) outcomes.push(rec.verify.status === "pass");
       totalTokens += (rec.totals?.inputTokens ?? 0) + (rec.totals?.outputTokens ?? 0);
-      const value = rec.totals?.costUsd;
-      if (rec.metering === "none" || rec.usage?.usd.available === false || value === undefined || !Number.isFinite(value)) unpricedRuns++;
+      const value = pricedCost(rec);
+      if (value === null) unpricedRuns++;
       else {
         costUsd += value;
         if (rec.totals?.costEstimate !== undefined) estimatedRuns++;

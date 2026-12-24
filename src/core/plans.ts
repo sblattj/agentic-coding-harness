@@ -113,7 +113,10 @@ export interface PlanUsage {
   /** input + output tokens in the window (the basis the allowance is expressed in). */
   windowTokensUsed: number;
   tokensPct: number;
-  usdPct: number;
+  /** null when nothing in the window has a price; a lower bound when costPartial. */
+  usdPct: number | null;
+  /** True when only some usage in the window has a price. */
+  costPartial?: true;
   /** null when the plan has no message allowance. */
   messagesPct: number | null;
 }
@@ -128,7 +131,8 @@ export function planUsage(block: UsageBlock, plan: PlanPreset): PlanUsage {
     estimate: plan.estimate,
     windowTokensUsed: used,
     tokensPct: pct(used, plan.windowTokens),
-    usdPct: pct(block.costUsd, plan.windowUsd),
+    usdPct: block.costUsd === null ? null : pct(block.costUsd, plan.windowUsd),
+    ...(block.costPartial ? { costPartial: true as const } : {}),
     messagesPct: plan.windowMessages === undefined ? null : pct(block.records, plan.windowMessages),
   };
 }

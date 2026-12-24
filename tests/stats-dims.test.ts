@@ -118,7 +118,7 @@ describe("per-model breakdown (#27)", () => {
     assert.equal(sum("reasoningTokens"), totals.reasoningTokens);
     close(
       rows.reduce((a, b) => a + (b.costUsd ?? Number.NaN), 0),
-      totals.costUsd,
+      totals.costUsd ?? Number.NaN,
     );
     close(dims.byModel["claude/claude-opus-4-8"]!.costUsd, 0.1);
     close(dims.byModel["claude/claude-haiku-4-5"]!.costUsd, 0.002);

@@ -104,7 +104,8 @@ failed connects in a row the app also polls every 2 s until the stream is back.
   10 minutes old, and either `data.active` is true or the feed note contains none of: ended, exit,
   stopped, waiting, inactive, not active, idle, closed, error, failed. The feed note wording is not fixed by the contract yet.
 - **"Cost today"** sums `costUsd` of lanes that started since local midnight; the contract has no
-  dated cost series.
+  dated cost series. Lanes without a price are counted beside it (`$1.50 (partial, +2 unpriced)`); when
+  no lane has a price it reads `n/a (+2 unpriced)`.
 - **Notifications** need the bundled `.app` (UNUserNotificationCenter requires a bundle id). Under
   `swift run` they are skipped. First launch asks for permission. Notification buttons show up to 3
   options (recommended first, marked) plus a Reply text field; a decision with more options can be

@@ -9,6 +9,7 @@ import type { LeaderboardDoc, LeaderboardRow } from "./leaderboard.ts";
 import { VERSION } from "../version.ts";
 import { repeatStats } from "../core/repeat-stats.ts";
 import { NO_BRANCH } from "../cli/stats-dims.ts";
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import { markerFor, PROVENANCE_LEGEND } from "../core/provenance.ts";
 import { modelProvenanceText, usageScopeBadge } from "../core/usage-scope.ts";
 import { describePrivacy, type PrivacyMode } from "../core/privacy.ts";
@@ -204,9 +205,13 @@ function renderCharts(runs: LoadedRun[]): string {
     TOKEN_CLASSES.some((c) => r[c.key] > 0),
   );
   const tokenSvg = withTokens.length === 0 ? emptyChart("no token data") : tokenBarChart(withTokens);
-  const costRuns = runs.filter((r) => r.costUsd !== undefined);
+  // An unknown cost gets no bar: a bar at the axis would read as $0.
+  const costRuns = runs.filter((r): r is PricedRun => !r.usdUnavailable && r.costUsd !== undefined);
+  const missing = runs.length - costRuns.length;
   const costSvg =
-    costRuns.length === 0 ? emptyChart("no cost data") : costBarChart(costRuns);
+    costRuns.length === 0
+      ? emptyChart("no cost data")
+      : costBarChart(costRuns) + (missing > 0 ? `<div class="legend">${missing} unpriced run${missing === 1 ? "" : "s"} not shown</div>` : "");
   return `  <section class="charts">
     <div class="chart-card"><h3>tokens by class</h3>${tokenSvg}</div>
     <div class="chart-card"><h3>cost (USD)</h3>${costSvg}</div>
@@ -269,7 +274,9 @@ ${labels.join("\n")}
   </svg><div class="legend">${legend}</div></div>`;
 }
 
-function costBarChart(runs: LoadedRun[]): string {
+type PricedRun = LoadedRun & { costUsd: number };
+
+function costBarChart(runs: PricedRun[]): string {
   const barW = 26;
   const gap = 16;
   const h = 180;
@@ -278,7 +285,7 @@ function costBarChart(runs: LoadedRun[]): string {
   const padT = 10;
   const plotH = h - padB - padT;
   const w = padL + runs.length * (barW + gap) - gap + 10;
-  const maxVal = Math.max(...runs.map((r) => r.costUsd ?? 0));
+  const maxVal = Math.max(...runs.map((r) => r.costUsd));
   const max = niceMax(maxVal <= 0 ? 1 : maxVal);
   const gridlines: string[] = [];
   for (let i = 0; i <= AXIS_LABELS; i++) {
@@ -291,7 +298,7 @@ function costBarChart(runs: LoadedRun[]): string {
   const bars: string[] = [];
   const labels: string[] = [];
   runs.forEach((r, i) => {
-    const v = r.costUsd ?? 0;
+    const v = r.costUsd;
     const bh = Math.max(1, (plotH * v) / max);
     const bx = padL + i * (barW + gap);
     bars.push(
@@ -590,12 +597,12 @@ function renderBranchTable(runs: LoadedRun[]): string {
   const rows = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, g]) => {
-      const allUnpriced = g.unpriced === g.runs;
-      const cost = allUnpriced ? "n/a" : fmtCost(g.cost) + (g.estimated ? markerFor("estimated") : "") + (g.unpriced > 0 ? ` + ${g.unpriced} unpriced` : "");
+      const { costUsd, costPartial } = costTotal(g.cost, g.runs, g.unpriced);
+      const cost = fmtCost(costUsd ?? undefined) + (g.estimated ? markerFor("estimated") : "") + unpricedNote(g.runs, g.unpriced);
       const cells = [
         `<td data-v="${esc(key)}" class="agent-cell">${esc(key)}</td>`,
         `<td data-v="${g.runs}" class="num">${g.runs}</td>`,
-        `<td data-v="${allUnpriced ? "" : g.cost}" class="num">${esc(cost)}</td>`,
+        `<td data-v="${costUsd ?? ""}"${costPartial ? ' data-partial="1"' : ""} class="num">${esc(cost)}</td>`,
         `<td data-v="${g.tokens}" class="num">${fmtInt(g.tokens)}</td>`,
       ];
       return `      <tr>${cells.join("")}</tr>`;
@@ -803,6 +810,10 @@ const JS = `
 (function () {
   "use strict";
   var STATE = {};
+  function rank(cell, v, asc) {
+    if (v === null || v === "") return 2;
+    return asc && cell && cell.getAttribute("data-partial") ? 1 : 0;
+  }
   document.querySelectorAll("table.sortable").forEach(function (table) {
     var tbody = table.querySelector("tbody");
     if (!tbody) return;
@@ -816,6 +827,9 @@ const JS = `
         rows.sort(function (ra, rb) {
           var va = ra.children[col] ? ra.children[col].getAttribute("data-v") : "";
           var vb = rb.children[col] ? rb.children[col].getAttribute("data-v") : "";
+          // n/a stays last both ways, and a partial sum never ranks as the cheapest.
+          var ka = rank(ra.children[col], va, asc), kb = rank(rb.children[col], vb, asc);
+          if (ka !== kb) return ka - kb;
           var na = va !== null && va !== "" && !isNaN(parseFloat(va)) && isFinite(Number(va));
           var cmp;
           if (na && vb !== null && vb !== "" && !isNaN(parseFloat(vb)) && isFinite(Number(vb))) {

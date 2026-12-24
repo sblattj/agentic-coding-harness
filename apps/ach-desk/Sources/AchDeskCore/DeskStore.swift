@@ -47,7 +47,7 @@ public final class DeskStore: ObservableObject {
     public var pendingLanes: [PendingLane] { (roster?.pendingLanes ?? []).filter { $0.state == "pending" } }
     public var openDecisions: [Decision] { Derived.openDecisions(roster: roster, decisions: decisions) }
     public var decisionBadge: Int { Derived.decisionBadgeCount(roster: roster, decisions: decisions) }
-    public var costToday: Double { Derived.lanesCostToday(rows: roster?.rows ?? [], now: now) }
+    public var costToday: CostTotal { Derived.lanesCostToday(rows: roster?.rows ?? [], now: now) }
     public var runningLanes: [RosterRow] { Derived.runningLanes(rows: roster?.rows ?? []) }
     public var liveCallDesks: [String] { Derived.liveCallDesks(rows: roster?.rows ?? [], eventsByDesk: eventsByDesk, now: now) }
     public var listenerName: String? { Derived.listenerName(rows: roster?.rows ?? []) }

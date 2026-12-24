@@ -444,9 +444,18 @@ export interface RosterRow extends RosterEntry {
   goalStatus?: GoalStatus;
   /** Stopped lanes: the final goal state recorded at stop (from the lane's last goal event), or "dead"/"none". */
   goalState?: GoalStatus["state"] | "dead";
-  /** Cost of this run; for desks also the sum over its lane tree. */
+  /** Own cost (a desk's covers its earlier runs, as in DeskCostRow); null when no run has a price. */
   costUsd: number | null;
+  /** Present (true) when only some of the runs in costUsd have a price: it is then a lower bound. */
+  costPartial?: true;
+  /** Runs in costUsd without a price; set when a desk row stands for several runs and some have none. */
+  unpricedRuns?: number;
+  /** Own cost plus every lane below; null only when no run in the tree has a price. */
   treeCostUsd: number | null;
+  /** Present (true) when only some of the runs in the tree have a price. */
+  treeCostPartial?: true;
+  /** Runs in the tree without a price (present only when > 0). */
+  treeUnpricedRuns?: number;
   /** Why costUsd / treeCostUsd is only an estimate; absent = it is not one. */
   costEstimate?: string;
   treeCostEstimate?: string;
@@ -469,7 +478,12 @@ export interface DeskCostRow {
   kind: DeskKind;
   runId: string;
   parentRunId?: string;
+  /** null when no run in the row has a price. */
   costUsd: number | null;
+  /** Present (true) when only some of the row's runs have a price: costUsd is then a lower bound. */
+  costPartial?: true;
+  /** Runs without a price; set when a desk row stands for several runs and some have none. */
+  unpricedRuns?: number;
   /** Why costUsd is only an estimate; absent = it is not one. */
   costEstimate?: string;
   inputTokens: number;

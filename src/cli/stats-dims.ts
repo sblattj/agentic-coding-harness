@@ -8,8 +8,9 @@
 //    friendly-name alias map; `unknown` when the record has no cwd.
 //  - cacheHitRatio (#69) on every row (see src/core/cache-ratio.ts).
 //
-// Honesty rules: an unpriced model's cost is null (never $0) and it is listed
-// in unpricedModels; a record with no per-model slices whose model label is a
+// Honesty rules: a model with no price at all has a null cost (never $0), one
+// with some unpriced slices has a partial cost, and both are listed in
+// unpricedModels; a record with no per-model slices whose model label is a
 // composite ("a+b", "multi") or absent goes to the explicit `unattributed`
 // bucket, never into a guessed dominant model.
 import fs from "node:fs";
@@ -18,10 +19,11 @@ import { selectCost, type CostMode } from "./cost-mode.ts";
 import path from "node:path";
 import { cacheHitRatio, fmtCacheHit } from "../core/cache-ratio.ts";
 import { priceDetail, statedCostUsd, type Pricer } from "../core/pricing.ts";
+import { costTotal } from "../core/cost-total.ts";
 import { markerFor } from "../core/provenance.ts";
 import type { RunRecord } from "../core/registry.ts";
 import { HarnessError } from "../core/types.ts";
-import { emptyBucket, fmtInt, fmtUsd, type AggregatableRecord, type UsageBucket } from "./lib.ts";
+import { emptyBucket, fmtInt, fmtUsd, unpricedCells, type AggregatableRecord, type UsageBucket } from "./lib.ts";
 import { homeDir } from "../core/home.ts";
 
 export const UNATTRIBUTED = "unattributed";
@@ -51,14 +53,12 @@ export interface DimRecord extends AggregatableRecord {
   desk?: string | null;
 }
 
-/** Per-model row: cost is null when any contribution could not be priced. */
-export interface ModelBucket extends Omit<UsageBucket, "costUsd"> {
-  costUsd: number | null;
+/** Per-model row. Its records (and unpricedRecords) count per-model slices, so one record can count in several rows. */
+export interface ModelBucket extends UsageBucket {
   cacheHitRatio: number | null;
 }
 
-export interface RatioBucket extends Omit<UsageBucket, "costUsd"> {
-  costUsd: number | null;
+export interface RatioBucket extends UsageBucket {
   cacheHitRatio: number | null;
 }
 
@@ -92,7 +92,7 @@ export interface DimOptions {
 
 export interface DimAggregates {
   byModel: Record<string, ModelBucket>;
-  /** Sorted `agent/model` (or merged) keys whose cost is null. */
+  /** Sorted `agent/model` (or merged) keys with any slice that has no price (cost null or partial). */
   unpricedModels: string[];
   byModelDay?: Record<string, Record<string, ModelBucket>>;
   byProject?: Record<string, RatioBucket>;
@@ -227,13 +227,18 @@ function addContribution(b: ModelBucket, c: Contribution): void {
   b.cacheReadTokens += c.cacheReadTokens;
   b.cacheWriteTokens += c.cacheWriteTokens;
   b.reasoningTokens += c.reasoningTokens;
-  b.costUsd = b.costUsd === null || c.costUsd === null ? null : b.costUsd + c.costUsd;
+  b.costUsd = (b.costUsd ?? 0) + (c.costUsd ?? 0); // null or partial is settled in settleCost
   if (c.costUsd === null) b.unpricedRecords += 1;
   if (c.estimated) b.estimatedRecords = (b.estimatedRecords ?? 0) + 1;
 }
 
+/** Round the sum, then make it null (nothing priced) or mark it partial (some priced). */
+function settleCost(b: UsageBucket): void {
+  Object.assign(b, costTotal(Math.round((b.costUsd ?? 0) * 1e6) / 1e6, b.records, b.unpricedRecords));
+}
+
 function finishModel(b: ModelBucket): ModelBucket {
-  if (b.costUsd !== null) b.costUsd = Math.round(b.costUsd * 1e6) / 1e6;
+  settleCost(b);
   b.cacheHitRatio = cacheHitRatio(b);
   return b;
 }
@@ -505,7 +510,7 @@ function addRatio(b: RatioBucket, r: DimRecord): void {
   b.cacheReadTokens += r.cacheReadTokens;
   b.cacheWriteTokens += r.cacheWriteTokens;
   b.reasoningTokens += r.reasoningTokens;
-  b.costUsd = b.costUsd === null || r.costUsd === undefined ? null : b.costUsd + r.costUsd;
+  b.costUsd = (b.costUsd ?? 0) + (r.costUsd ?? 0);
   if (r.costUsd === undefined) b.unpricedRecords += 1;
   if (r.costEstimate !== undefined) b.estimatedRecords = (b.estimatedRecords ?? 0) + 1;
 }
@@ -536,13 +541,13 @@ export function aggregateDims(records: DimRecord[], opts: DimOptions = {}): DimA
   for (const b of Object.values(byModel)) finishModel(b);
   for (const cells of Object.values(byModelDay)) for (const b of Object.values(cells)) finishModel(b);
   for (const b of [...Object.values(byProject), ...Object.values(byBranch), ...Object.values(byPr), ...Object.values(byDesk)]) {
-    if (b.costUsd !== null) b.costUsd = Math.round(b.costUsd * 1e6) / 1e6;
+    settleCost(b);
     b.cacheHitRatio = cacheHitRatio(b);
   }
   const out: DimAggregates = {
     byModel,
     unpricedModels: Object.entries(byModel)
-      .filter(([k, b]) => b.costUsd === null && !isUnattributedKey(k))
+      .filter(([k, b]) => b.unpricedRecords > 0 && !isUnattributedKey(k))
       .map(([k]) => k)
       .sort(),
   };
@@ -591,8 +596,8 @@ export function baseCacheRatios(agg: {
 }
 
 /** One text row, same columns as the base stats lines plus cacheHit. */
-export function statsLine(label: string, b: Omit<UsageBucket, "costUsd"> & { costUsd: number | null }): string {
-  return `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd) + (b.estimatedRecords ? markerFor("estimated") : "")} cacheHit=${fmtCacheHit(cacheHitRatio(b))}`;
+export function statsLine(label: string, b: UsageBucket): string {
+  return `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd) + (b.estimatedRecords ? markerFor("estimated") : "")} cacheHit=${fmtCacheHit(cacheHitRatio(b))}${unpricedCells(b)}`;
 }
 
 /** Text sections for the extra dimensions. byModel prints only with --by model. */

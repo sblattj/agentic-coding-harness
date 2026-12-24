@@ -11,7 +11,8 @@ export interface JudgeAttempt {
   exitStatus: string;
   /** Tokens this attempt used (input + output + cache read + cache write). */
   tokens: number;
-  costUsd: number;
+  /** Null when the attempt used tokens nothing could price. */
+  costUsd: number | null;
   /** Why costUsd is only an estimate; absent = it is not one. */
   costEstimate?: string;
   /** Why this attempt produced no score (malformed reply, timeout, token cap). */
@@ -44,7 +45,11 @@ export interface JudgeResult {
   rubric: { path?: string; sha256: string };
   /** Sums over every attempt: what judging this run cost. */
   tokens: number;
-  costUsd: number;
+  /** Null when no attempt has a cost; a lower bound when costPartial. */
+  costUsd: number | null;
+  costPartial?: true;
+  /** Attempts with no cost, left out of costUsd; absent when 0. */
+  unpricedAttempts?: number;
   /** Why costUsd is only an estimate; absent = it is not one. */
   costEstimate?: string;
   /** The caps the judge ran under. */
@@ -93,7 +98,8 @@ export const JudgeResultSchema = z.object({
       runId: z.string().min(1),
       exitStatus: z.string(),
       tokens: z.number().min(0),
-      costUsd: z.number().min(0),
+      costUsd: z.number().min(0).nullable(),
+      costEstimate: z.string().optional(),
       error: z.string().optional(),
     }),
   ),
@@ -101,7 +107,10 @@ export const JudgeResultSchema = z.object({
   model: z.string().optional(),
   rubric: z.object({ path: z.string().optional(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
   tokens: z.number().min(0),
-  costUsd: z.number().min(0),
+  costUsd: z.number().min(0).nullable(),
+  costPartial: z.literal(true).optional(),
+  unpricedAttempts: z.number().int().positive().optional(),
+  costEstimate: z.string().optional(),
   limits: z.object({ maxTokens: z.number().int().positive(), wallMs: z.number().int().positive(), retries: z.number().int().min(0) }),
   transcriptTruncated: z.boolean().optional(),
   at: z.number(),

@@ -113,7 +113,7 @@ describe("unpriced state-store records", () => {
     const s = JSON.parse(r.stdout) as StatusSnapshot & { today: { unpricedRecords: number; byAgent: Record<string, { unpricedRecords: number }> } };
     assert.ok(StatusSnapshotSchema.strict().safeParse(s).success);
     assert.equal(s.today.costUsd, stats.total.costUsd);
-    assert.ok(s.today.costUsd > 0);
+    assert.ok(s.today.costUsd !== null && s.today.costUsd > 0);
     assert.equal(s.today.records, 2);
     assert.equal(s.today.unpricedRecords, 1);
     assert.equal(s.today.byAgent.claude!.unpricedRecords, 1);
@@ -125,16 +125,16 @@ describe("unpriced state-store records", () => {
   it("status human and compact renders say how many records are unpriced", () => {
     const h = runCli(["status"], env);
     assert.equal(h.code, 0, h.stderr);
-    assert.match(h.stdout, /^today .*\(\+1 unpriced\)/m);
+    assert.match(h.stdout, /^today .*\(partial, \+1 unpriced\)/m);
     const c = runCli(["status", "--compact"], env);
     assert.equal(c.code, 0, c.stderr);
-    assert.match(c.stdout, / unpriced=1$/m);
+    assert.match(c.stdout, / unpriced=1 costPartial=true$/m);
   });
 
   it("statusline marks today's spend as a lower bound when records are unpriced", () => {
     const r = runCli(["statusline", "--no-cache"], env);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, / · today \$\d+\.\d{4} \(\+1 unpriced\) · block /);
+    assert.match(r.stdout, / · today \$\d+\.\d{4} \(partial, \+1 unpriced\) · block /);
     const free = runCli(["statusline", "--no-cache"], freeEnv);
     assert.doesNotMatch(free.stdout, /unpriced/);
   });

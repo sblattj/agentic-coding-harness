@@ -179,7 +179,7 @@ describe("status snapshot (#45 / #62)", () => {
       const snap = await withState(dir, () => computeStatusSnapshot({ now: NOW }), "2");
       const parsed = StatusSnapshotSchema.strict().safeParse(snap);
       assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
-      assert.equal(snap.schemaVersion, 1);
+      assert.equal(snap.schemaVersion, 2);
       assert.deepEqual(Object.keys(snap), [...STATUS_JSON_KEYS]);
     }
   });

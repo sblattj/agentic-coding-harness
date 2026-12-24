@@ -63,7 +63,7 @@ struct DeskCard: View {
                 GridRow { Text("Engine").foregroundStyle(.secondary); Text("\(row.entry.agent) (\(row.entry.engine))") }
                 GridRow { Text("Model").foregroundStyle(.secondary); Text(row.entry.model ?? "default") }
                 GridRow { Text("Queue").foregroundStyle(.secondary); Text("\(row.queueDepth)") }
-                GridRow { Text("Cost").foregroundStyle(.secondary); Text(Derived.costText(row.treeCostUsd ?? row.costUsd)) }
+                GridRow { Text("Cost").foregroundStyle(.secondary); Text(Derived.costText(Derived.treeCost(row))) }
             }
             .font(.caption)
         }
@@ -160,7 +160,7 @@ struct DeskChatView: View {
             if let row {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text(row.entry.role).font(.headline); StatePill(text: row.state) }
-                    Text("\(row.entry.agent) / \(row.entry.model ?? "default model")  -  queue \(row.queueDepth)  -  \(Derived.costText(row.treeCostUsd ?? row.costUsd))")
+                    Text("\(row.entry.agent) / \(row.entry.model ?? "default model")  -  queue \(row.queueDepth)  -  \(Derived.costText(Derived.treeCost(row)))")
                         .font(.caption).foregroundStyle(.secondary)
                     if let g = row.goalStatus, !g.objective.isEmpty {
                         Text("Goal (\(g.state)): \(g.objective)").font(.caption).lineLimit(2)

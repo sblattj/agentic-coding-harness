@@ -423,11 +423,13 @@ name errors with the valid list) lets you pick:
 Every JSON bucket (`total`, `byAgent.*`, `byDay.*`) carries `costSource`: `"reported"` or
 `"computed"` when all of its cost-bearing records share that source, `null` when none carried a
 cost or when both contributed, plus `costBySource: {reported, computed}` (USD, `null` for a
-source nothing used). In `display`/`calculate`, a bucket with no cost of the accepted source has
-`costUsd: null`; `auto` keeps `0` for a bucket with no priceable record. Every bucket also carries
+source nothing used). A bucket whose records all lack a cost has `costUsd: null` in every mode
+(before 0.53.0, `auto` said `0`); a bucket with no records, or one that really cost nothing, says
+`0`. Every bucket also carries
 `unpricedRecords` (0.11.1): how many of its records got no cost under the active mode (in `auto`,
 an unknown model with nothing reported). They count in `records` and the token sums but not in
-`costUsd`, which is then a lower bound; text rows append `unpriced=N`, and `ach status` reports the
+`costUsd`. When only some records have a cost, `costUsd` is a lower bound and the bucket also has
+`costPartial: true`; text rows append `unpriced=N`, then `costPartial=true`, and `ach status` reports the
 same count as `today.unpricedRecords`. When no record in a text row has a cost, the row shows
 `cost=n/a`. A bucket with estimated costs in it carries
 `estimatedRecords`, present only when > 0. One deliberate change
@@ -634,7 +636,9 @@ slices belongs to its `model` when that names one model; an absent,
 `multi`, `unknown`, or joined (`a+b`, the `usage_raw` lane) label goes to the
 explicit `agent/unattributed` row, never to a guessed dominant model.
 An unpriceable model keeps its tokens, gets `costUsd: null`, and is listed in
-`unpricedModels` plus a stderr warning; its cost is excluded from `total`.
+`unpricedModels` plus a stderr warning; its cost is excluded from `total`. A model
+priced in only some records is listed too, and its row has `costPartial: true`.
+Here `unpricedRecords` counts the row's slices.
 `--by model` adds `byModelDay` (`{day: {key: row}}`) and the model × day
 table; compose with `--days N`. `--merge-models` (with
 `--model-alias FROM=TO`, repeatable) is the only way scoped rows combine into

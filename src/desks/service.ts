@@ -16,6 +16,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, 
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { listRunRecords, type RunRecord } from "../core/registry.ts";
+import { addKnownCost, costTotal } from "../core/cost-total.ts";
 import { joinEstimates } from "../core/pricing.ts";
 import { AGENTS, isKnownAgent } from "../core/types.ts";
 import { resolveCaptureMode, STRIPPED } from "../core/capture.ts";
@@ -858,7 +859,7 @@ async function rowsFor(stateDir: string, stack: string, entries: RosterEntry[], 
       if (e.off !== undefined) {
         // No host to ask: an off desk is listed, never probed (its port may be someone else's now).
         const { feedPid: _f, terminal: _t, ...rest } = e;
-        return { ...rest, state: "off", queueDepth: 0, costUsd: c0?.costUsd ?? null, treeCostUsd: c0 ? treeCost(c0) : null, ...rowEstimates(c0) };
+        return { ...rest, state: "off", queueDepth: 0, ...rowCosts(c0), ...rowEstimates(c0) };
       }
       const h = await hostHealth(e.url, 1500);
       const ok = h !== null && h.runId === e.runId;
@@ -870,8 +871,7 @@ async function rowsFor(stateDir: string, stack: string, entries: RosterEntry[], 
         state: ok ? h.state : "dead",
         queueDepth: ok ? h.queueDepth : 0,
         ...(ok && h.goal !== undefined ? { goalStatus: h.goal } : {}),
-        costUsd: c?.costUsd ?? null,
-        treeCostUsd: c ? treeCost(c) : null,
+        ...rowCosts(c),
         ...rowEstimates(c),
       };
     }),
@@ -2405,23 +2405,39 @@ export async function decisionList(o: StackOpts & { state?: Decision["state"] } 
 // Costs
 // ---------------------------------------------------------------------------
 
-/** Own cost + every lane below it. null when nothing in the tree has a record. */
-function treeCost(r: DeskCostRow): number | null {
-  if (r.costUsd === null) return null;
-  let sum = r.costUsd;
+/** Runs without a price in a row: a merged desk row says how many, a single run is its own null. */
+const unpricedRunsOf = (r: DeskCostRow): number => r.unpricedRuns ?? (r.costUsd === null ? 1 : 0);
+
+/** Known cost of a row plus every lane below it (null when no run has a price), and the runs without one. */
+function treeCost(r: DeskCostRow): { costUsd: number | null; unpriced: number } {
+  let costUsd = r.costUsd;
+  let unpriced = unpricedRunsOf(r);
   for (const l of r.lanes) {
     const c = treeCost(l);
-    if (c === null) return null; // any unknown part makes the tree total unknown, never a partial sum
-    sum += c;
+    costUsd = addKnownCost(costUsd, c.costUsd);
+    unpriced += c.unpriced;
   }
-  return sum;
+  return { costUsd, unpriced };
+}
+
+/** Own and tree cost of a roster row. No cost row at all is one run without a price. */
+function rowCosts(r: DeskCostRow | undefined): Pick<RosterRow, "costUsd" | "costPartial" | "unpricedRuns" | "treeCostUsd" | "treeCostPartial" | "treeUnpricedRuns"> {
+  const tree = r === undefined ? { costUsd: null, unpriced: 1 } : treeCost(r);
+  return {
+    costUsd: r?.costUsd ?? null,
+    ...(r?.costPartial ? { costPartial: true } : {}),
+    ...(r?.unpricedRuns !== undefined ? { unpricedRuns: r.unpricedRuns } : {}),
+    treeCostUsd: tree.costUsd,
+    ...(tree.costUsd !== null && tree.unpriced > 0 ? { treeCostPartial: true } : {}),
+    ...(tree.unpriced > 0 ? { treeUnpricedRuns: tree.unpriced } : {}),
+  };
 }
 
 /** Estimate reasons of a row's own cost and of its tree cost, each only beside a known cost. */
 function rowEstimates(r: DeskCostRow | undefined): Pick<RosterRow, "costEstimate" | "treeCostEstimate"> {
   if (r === undefined) return {};
   const reasons = (x: DeskCostRow): string[] => [...(x.costEstimate !== undefined ? [x.costEstimate] : []), ...x.lanes.flatMap(reasons)];
-  const tree = treeCost(r) === null ? [] : reasons(r);
+  const tree = treeCost(r).costUsd === null ? [] : reasons(r);
   return {
     ...(r.costEstimate !== undefined ? { costEstimate: r.costEstimate } : {}),
     ...(tree.length > 0 ? { treeCostEstimate: tree.reduce((a, b) => joinEstimates(a, b)) } : {}),
@@ -2501,8 +2517,9 @@ export async function deskCosts(o: StackOpts = {}): Promise<DeskCostRow[]> {
 
   /**
    * A desk's row covers every run of that desk name in the stack (an engine switch or an earlier
-   * `desk up` starts a new run): own cost and tokens are summed over them (any unpriced or missing
-   * record makes the cost null), and lanes launched by any of them nest here. runId stays the live run.
+   * `desk up` starts a new run): own cost and tokens are summed over them (runs without a price
+   * or a record make it partial, null when none has one), and lanes launched by any of them nest here.
+   * runId stays the live run.
    */
   const deskRow = (e: RosterEntry, seen: Set<string>): DeskCostRow => {
     const earlier = records
@@ -2514,12 +2531,14 @@ export async function deskCosts(o: StackOpts = {}): Promise<DeskCostRow[]> {
     const first = parts[0]!;
     if (parts.length === 1) return first;
     const { costEstimate: _own, ...rest } = first;
-    const costUsd = parts.some((x) => x.costUsd === null) ? null : parts.reduce((sum, x) => sum + (x.costUsd as number), 0);
+    const unpriced = parts.filter((x) => x.costUsd === null).length;
+    const cost = costTotal(parts.reduce((sum, x) => sum + (x.costUsd ?? 0), 0), parts.length, unpriced);
     const costEstimate = parts.reduce<string | undefined>((a, x) => (x.costEstimate !== undefined ? joinEstimates(a, x.costEstimate) : a), undefined);
     return {
       ...rest,
-      costUsd,
-      ...(costUsd !== null && costEstimate !== undefined ? { costEstimate } : {}),
+      ...cost,
+      ...(unpriced > 0 ? { unpricedRuns: unpriced } : {}),
+      ...(costEstimate !== undefined ? { costEstimate } : {}),
       inputTokens: parts.reduce((sum, x) => sum + x.inputTokens, 0),
       outputTokens: parts.reduce((sum, x) => sum + x.outputTokens, 0),
       ...(parts.some((x) => (x.tokenRecordFailures ?? 0) > 0)

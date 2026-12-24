@@ -29,11 +29,11 @@ it('main and grid shipped aggregators distinguish unknown, known zero, and parti
     const ctx = { runs: [] as unknown, $: () => out, elRuns: {}, elTok: {}, elCost: out,
       isLive: () => false, tokensOf: () => 10, fmtTok: String, provMark: () => '', PROV_MARK: { computed: '~' } };
     const fn = page === 'index' ? 'renderAggregate' : 'updateAggregates';
-    const code = source(page, 'runCost') + (page === 'index' ? source(page, 'fmtCost') : '') + source(page, fn);
+    const code = source(page, 'runCost') + source(page, 'unpricedNote') + (page === 'index' ? source(page, 'fmtCost') : '') + source(page, fn);
     for (const [records, expected] of [
-      [[record(0, true)], /n\/a.*1 unpriced/],
+      [[record(0, true)], /n\/a \(\+1 unpriced\)/],
       [[record(0)], /\$0\.00/],
-      [[record(2), record(0, true)], /\$2\.00.*1 unpriced/],
+      [[record(2), record(0, true)], /\$2\.00(00)? \(partial, \+1 unpriced\)/],
     ] as const) {
       ctx.runs = page === 'index' ? records : new Map(records.map((rec, i) => [i, { rec }]));
       runInNewContext(code + `\n${fn}();`, ctx);

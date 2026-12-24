@@ -110,9 +110,11 @@ repeat    da4a807c agent=kiro experiment=demo variant=baseline runs=3/3 succeede
 }
 ```
 
-`totalCostUsd` and `meanCostUsd` are left out when any member's USD cost is
-unknowable (for example kiro, which reports credits only). The text line
-shows them as `n/a`.
+`totalCostUsd` is left out when no member's USD cost is known (for example kiro, which
+reports credits only). When only some are known it is their sum, with `costPartial: true`.
+`unpricedRuns` counts the members it leaves out. `meanCostUsd` is left out when any member's
+cost is unknown. The text line shows a missing number as `n/a`, and a partial total as
+`cost=$0.4000 (partial, +1 unpriced)`.
 
 ### `ach report`
 

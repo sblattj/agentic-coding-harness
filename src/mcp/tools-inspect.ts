@@ -266,8 +266,11 @@ interface StatRow {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
-  costUsd: number;
-  /** Records with no stated cost (nothing is priced here), left out of costUsd; absent when 0. */
+  /** Null when no record has a stated cost (nothing is priced here). */
+  costUsd: number | null;
+  /** True when only some records have one: costUsd is then a lower bound. */
+  costPartial?: true;
+  /** Records with no stated cost, left out of costUsd; absent when 0. */
   unpricedRecords?: number;
   /** Kiro metering credits (only kiro-unit records; copilot AIU is in `aiu`). */
   credits?: number;
@@ -293,6 +296,7 @@ function rowWithCredits(
     cacheWriteTokens: bucket.cacheWriteTokens,
     reasoningTokens: bucket.reasoningTokens,
     costUsd: bucket.costUsd,
+    ...(bucket.costPartial ? { costPartial: true as const } : {}),
   };
   if (bucket.unpricedRecords > 0) row.unpricedRecords = bucket.unpricedRecords;
   if (units?.credits !== undefined && units.credits > 0) row.credits = Math.round(units.credits * 100) / 100;
@@ -400,7 +404,7 @@ export function registerInspectTools(server: McpServer, opts: ToolOpts): void {
   server.registerTool({
     name: "harness_stats",
     description:
-      "Aggregate token/cost stats from the harness state store (same aggregation as `harness stats`). A row with `unpricedRecords` has records with no stated cost: its costUsd leaves them out.",
+      "Aggregate token/cost stats from the harness state store (same aggregation as `harness stats`). A row with `unpricedRecords` has records with no stated cost: its costUsd leaves them out and `costPartial` is true, or costUsd is null when no record has one.",
     inputSchema: {
       type: "object",
       properties: {

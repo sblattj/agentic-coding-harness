@@ -132,8 +132,7 @@ describe('text surfaces', () => {
     assert.equal('estimate' in buildRunMetrics({ agent: 'stub', result: exact.result }).cost, false);
     const b = { records: 2, inputTokens: 1, costUsd: 1, estimatedRecords: 1 };
     const [head, row] = statsCsv({ total: b }).text.split('\r\n');
-    assert.equal(head!.split(',').at(-1), 'estimatedRecords');
-    assert.equal(row!.split(',').at(-1), '1');
+    assert.equal(row!.split(',')[head!.split(',').indexOf('estimatedRecords')], '1');
   });
 
   it('lane status: marked, with the reason under the table', () => {

@@ -7,6 +7,8 @@
 // An empty trailing window has no rate; a block whose records carry no price
 // has no $ projection.
 
+import { costTotal } from "./cost-total.ts";
+
 /** One usage event. Structurally compatible with src/cli/lib.ts AggregatableRecord. */
 export interface UsageWindowRecord {
   /** ISO-8601 string or ms epoch; null when the source exposes no timestamp. */
@@ -78,8 +80,10 @@ export interface UsageBlock {
   cacheWriteTokens: number;
   /** input + output + cacheRead + cacheWrite. */
   tokens: number;
-  /** Sum of priced records only (see unpricedRecords). */
-  costUsd: number;
+  /** Sum of the priced records; null when none of them has a price. */
+  costUsd: number | null;
+  /** True when only some records have a price: costUsd is then a lower bound. */
+  costPartial?: true;
   /** Records with no price: their tokens count, their cost is unknown. */
   unpricedRecords: number;
   /** Records whose cost is only an estimate; absent when there are none. */
@@ -167,7 +171,7 @@ function finishBlock(
     cacheReadTokens,
     cacheWriteTokens,
     tokens,
-    costUsd: round6(costUsd),
+    ...costTotal(round6(costUsd), recs.length, unpriced),
     unpricedRecords: unpriced,
     ...(estimated > 0 ? { estimatedRecords: estimated } : {}),
     active,
@@ -188,15 +192,14 @@ function finishBlock(
 export function projectBlock(block: UsageBlock, now: number): BlockProjection {
   const elapsedMs = Math.max(0, now - Date.parse(block.firstEventAt));
   const remainingMs = Math.max(0, Date.parse(block.end) - now);
-  const priced = block.records - block.unpricedRecords > 0;
-  const usdPerHour = elapsedMs > 0 && priced ? block.costUsd / (elapsedMs / HOUR_MS) : null;
+  const usdPerHour = elapsedMs > 0 && block.costUsd !== null ? block.costUsd / (elapsedMs / HOUR_MS) : null;
   const tokensPerMinute = elapsedMs > 0 ? block.tokens / (elapsedMs / MIN_MS) : null;
   return {
     elapsedMs,
     remainingMs,
     usdPerHour: usdPerHour === null ? null : round6(usdPerHour),
     tokensPerMinute: tokensPerMinute === null ? null : round6(tokensPerMinute),
-    projectedCostUsd: usdPerHour === null ? null : round6(block.costUsd + usdPerHour * (remainingMs / HOUR_MS)),
+    projectedCostUsd: usdPerHour === null || block.costUsd === null ? null : round6(block.costUsd + usdPerHour * (remainingMs / HOUR_MS)),
     projectedTokens:
       tokensPerMinute === null ? null : Math.round(block.tokens + tokensPerMinute * (remainingMs / MIN_MS)),
   };
@@ -232,6 +235,8 @@ export interface PaceWindow {
   tokensPerMinute: number | null;
   /** True when usdPerHour rests on a cost that is only an estimate. */
   estimated?: true;
+  /** True when some events in the window have no price: usdPerHour is then a lower bound. */
+  costPartial?: true;
   /** ISO time the budget is hit at this rate; null when no budget, no rate,
    *  rate 0, or the budget is already exhausted. */
   etaBudgetHit: string | null;
@@ -241,8 +246,11 @@ export interface Pace {
   asOf: string;
   budgetUsd: number | null;
   spentUsd: number | null;
-  /** null when no budget is set; "exhausted" once spent >= budget. */
-  budget: "ok" | "exhausted" | null;
+  /** null when no budget is set; "exhausted" once spent >= budget; "unknown" when
+   *  the spend is unknown, or partial and the known part is still under budget. */
+  budget: "ok" | "exhausted" | "unknown" | null;
+  /** True when spentUsd leaves out usage with no price: it is then a lower bound. */
+  costPartial?: true;
   /** True when spentUsd is partly an estimate. */
   estimated?: true;
   windows: Record<PaceWindowName, PaceWindow>;
@@ -251,8 +259,10 @@ export interface Pace {
 export interface PaceOptions {
   now: number;
   budgetUsd?: number;
-  /** What counts as spent against the budget (the caller defines the scope). */
-  spentUsd?: number;
+  /** What counts as spent against the budget (the caller defines the scope); null = unknown. */
+  spentUsd?: number | null;
+  /** True when spentUsd leaves out usage with no price. */
+  spentPartial?: boolean;
   /** True when part of spentUsd is only an estimate. */
   spentEstimated?: boolean;
   /** Observation start (e.g. a run's startedAt): shortens the denominator when
@@ -260,19 +270,21 @@ export interface PaceOptions {
   sinceMs?: number;
 }
 
-function budgetState(budgetUsd: number | undefined, spentUsd: number | undefined): Pace["budget"] {
+function budgetState(budgetUsd: number | undefined, spentUsd: number | null | undefined, partial = false): Pace["budget"] {
   if (budgetUsd === undefined) return null;
-  return (spentUsd ?? 0) >= budgetUsd ? "exhausted" : "ok";
+  if (spentUsd === null || spentUsd === undefined) return "unknown";
+  return spentUsd >= budgetUsd ? "exhausted" : partial ? "unknown" : "ok";
 }
 
 function eta(
   now: number,
   usdPerHour: number | null,
   budgetUsd: number | undefined,
-  spentUsd: number | undefined,
+  spentUsd: number | null | undefined,
 ): string | null {
   if (budgetUsd === undefined || usdPerHour === null || usdPerHour <= 0) return null;
-  const left = budgetUsd - (spentUsd ?? 0);
+  if (spentUsd === null || spentUsd === undefined) return null;
+  const left = budgetUsd - spentUsd;
   if (left <= 0) return null;
   return iso(now + (left / usdPerHour) * HOUR_MS);
 }
@@ -316,14 +328,16 @@ export function computePace(records: Iterable<UsageWindowRecord>, opts: PaceOpti
       usdPerHour,
       tokensPerMinute,
       ...(estimated ? { estimated: true as const } : {}),
+      ...(priced > 0 && priced < n ? { costPartial: true as const } : {}),
       etaBudgetHit: eta(now, usdPerHour, budgetUsd, spentUsd),
     };
   }
   return {
     asOf: iso(now),
     budgetUsd: budgetUsd ?? null,
-    spentUsd: spentUsd === undefined ? null : round6(spentUsd),
-    budget: budgetState(budgetUsd, spentUsd),
+    spentUsd: spentUsd === undefined || spentUsd === null ? null : round6(spentUsd),
+    budget: budgetState(budgetUsd, spentUsd, opts.spentPartial),
+    ...(opts.spentPartial ? { costPartial: true as const } : {}),
     ...(opts.spentEstimated ? { estimated: true as const } : {}),
     windows,
   };

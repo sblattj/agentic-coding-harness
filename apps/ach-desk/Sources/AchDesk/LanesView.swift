@@ -84,13 +84,17 @@ struct LaneCard: View {
             HStack(spacing: 12) {
                 if let plan = Derived.planText(row.goalStatus) { Label(plan, systemImage: "checklist") }
                 Label(Derived.elapsedText(startedAtMs: row.entry.startedAt, now: now), systemImage: "clock")
-                Label(Derived.costText(row.treeCostUsd ?? row.costUsd), systemImage: "dollarsign.circle")
+                Label(Derived.costText(Derived.treeCost(row)), systemImage: "dollarsign.circle")
                 Text(row.entry.agent).foregroundStyle(.secondary)
             }
             .font(.caption)
-            if let f = Derived.budgetFraction(cost: row.treeCostUsd ?? row.costUsd, budget: row.entry.budgetUsd) {
-                ProgressView(value: f) { Text("Budget \(Derived.costText(row.entry.budgetUsd))").font(.caption2) }
-                    .tint(f > 0.9 ? .red : (f > 0.7 ? .orange : .accentColor))
+            if let budget = Derived.budgetText(cost: Derived.treeCost(row), budget: row.entry.budgetUsd) {
+                if let f = Derived.budgetFraction(cost: row.treeCostUsd, budget: row.entry.budgetUsd) {
+                    ProgressView(value: f) { Text(budget).font(.caption2) }
+                        .tint(f > 0.9 ? .red : (f > 0.7 ? .orange : .accentColor))
+                } else {
+                    Text(budget).font(.caption2).foregroundStyle(.secondary)
+                }
             }
             if let reason = row.goalStatus?.reason, row.goalStatus?.state == "blocked" {
                 Text(reason).font(.caption).foregroundStyle(.orange).lineLimit(3)

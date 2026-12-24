@@ -12,7 +12,7 @@
 // runs gives byte-identical output.
 import type { RunRecord } from "../core/registry.ts";
 import { runVerdict, type RunVerdict } from "../core/registry.ts";
-import { computeCompareGroups, type CompareGroupKey } from "../web/compare.ts";
+import { computeCompareGroups, pricedCost, type CompareGroupKey } from "../web/compare.ts";
 import type { LoadedRun } from "./model.ts";
 
 /** `schema` value of every leaderboard document. */
@@ -84,13 +84,6 @@ function median(values: number[]): number {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
-/** Same unpriced rule as computeCompareRows. */
-function priced(rec: RunRecord): number | null {
-  const value = rec.totals?.costUsd;
-  if (rec.metering === "none" || rec.usage?.usd.available === false || value === undefined || !Number.isFinite(value)) return null;
-  return value;
-}
-
 /** Same duration rule as computeCompareRows. */
 function durationOf(rec: RunRecord): number {
   const end = rec.endedAt ?? rec.updatedAt ?? rec.startedAt;
@@ -126,7 +119,7 @@ export function computeLeaderboard(
   const sorted = rollupOrder(records);
   const groups = computeCompareGroups(sorted, [...LEADERBOARD_GROUP_BY], now);
   const rows: LeaderboardRow[] = groups.map(({ row, records: recs }) => {
-    const costs = recs.map(priced);
+    const costs = recs.map(pricedCost);
     const allPriced = costs.every((c) => c !== null);
     return {
       experiment: String(row.experiment),

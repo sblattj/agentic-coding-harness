@@ -150,6 +150,22 @@ describe('index.html filter mirror', () => {
   const html = readFileSync(new URL('../src/web/index.html', import.meta.url), 'utf8');
   const block = /\/\* runfilter:begin \*\/([\s\S]*?)\/\* runfilter:end \*\//.exec(html);
   const ctx = createContext({ isLive: () => false });
+  it('a run whose stored 0 is no price never matches a cost bound, in both', () => {
+    runInContext(block![1]!, ctx);
+    const zero = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const unknown = { available: false } as const;
+    const runs = [
+      rec({ runId: 'free', totals: zero }),
+      rec({ runId: 'no-usd', totals: zero, usage: { tokens: { available: true }, credits: unknown, usd: unknown } as RunRecord['usage'] }),
+      rec({ runId: 'unmetered', totals: zero, metering: 'none' }),
+      rec({ runId: 'desk', totals: { ...zero, costUnpriced: true } }),
+    ];
+    for (const qs of ['maxCost=1', 'minCost=0']) {
+      assert.deepEqual(runs.filter((r) => ids_sync(r, filter(qs))).map((r) => r.runId), ['free'], qs);
+      const f = ctx.parseRunFilterQuery(`?${qs}`);
+      assert.deepEqual(runs.filter((r) => ctx.runPassesFilter(JSON.parse(JSON.stringify(r)), f)).map((r) => r.runId), ['free'], qs);
+    }
+  });
   it('embeds the block and agrees with the server filter on the same cases', () => {
     assert.ok(block, 'index.html must carry the runfilter block');
     runInContext(block![1]!, ctx);

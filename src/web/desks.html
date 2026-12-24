@@ -145,6 +145,7 @@ section.panel > h2 .count { color: var(--amber); }
 .budget { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .budget i { display: block; height: 100%; background: var(--teal); }
 .budget.over i { background: var(--red); }
+.budget.unknown { background: repeating-linear-gradient(135deg, var(--line2) 0 4px, transparent 4px 8px); }
 .lane .acts { display: flex; gap: 6px; }
 .lane .steer { display: flex; gap: 4px; }
 .lane .steer input { flex: 1; min-width: 0; }
@@ -281,6 +282,10 @@ table.costs td.num, table.costs th.num { text-align: right; }
   }
   function estMark(v, why) { return v != null && why ? "\u2248" : ""; }
   function fmtCost(v) { return v == null ? "n/a" : "$" + (v < 10 ? v.toFixed(3) : v.toFixed(2)); }
+  // Runs without a price behind a cost: a merged desk row says how many, a single run is its own null.
+  function missingRuns(r) { return r.unpricedRuns != null ? r.unpricedRuns : r.costUsd == null ? 1 : 0; }
+  function unpricedNote(v, n) { return n > 0 ? (v == null ? " (+" : " (partial, +") + n + " unpriced)" : ""; }
+  function costText(v, why, n) { return fmtCost(v) + estMark(v, why) + unpricedNote(v, n); }
   function fmtTime(ms) { var d = new Date(ms); return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
   function fmtElapsed(ms) {
     var s = Math.max(0, Math.floor(ms / 1000));
@@ -433,6 +438,13 @@ table.costs td.num, table.costs th.num { text-align: right; }
   }
 
   /* ===== a desk/lane card with chat + input ===== */
+  function deskCostSpan(row) {
+    var tree = row.kind === "desk";
+    var v = tree ? row.treeCostUsd : row.costUsd, why = tree ? row.treeCostEstimate : row.costEstimate;
+    var s = el("span", "cost", costText(v, why, tree ? row.treeUnpricedRuns : row.unpricedRuns));
+    if (v != null && why) s.title = "estimate: " + why;
+    return s;
+  }
   function deskCard(row, slot) {
     var card = el("div", "desk" + (slot ? " slot-" + slot : ""));
     card.setAttribute("data-desk", row.name);
@@ -443,11 +455,7 @@ table.costs td.num, table.costs th.num { text-align: right; }
     h.appendChild(el("span", "agent", row.agent + (row.model ? " · " + row.model : "")));
     h.appendChild(el("span", "sp"));
     if (row.queueDepth) h.appendChild(el("span", "qd", "q " + row.queueDepth));
-    var useTree = row.kind === "desk" && row.treeCostUsd != null;
-    var hv = useTree ? row.treeCostUsd : row.costUsd, hwhy = useTree ? row.treeCostEstimate : row.costEstimate;
-    var hc = el("span", "cost", fmtCost(hv) + estMark(hv, hwhy));
-    if (hv != null && hwhy) hc.title = "estimate: " + hwhy;
-    h.appendChild(hc);
+    h.appendChild(deskCostSpan(row));
     h.appendChild(el("span", "badge s-" + row.state, row.state));
     if (row.kind === "desk") {
       var pw = powerButton(row);
@@ -612,6 +620,22 @@ table.costs td.num, table.costs th.num { text-align: right; }
       }
     }
   }
+  // An unknown cost has no share of the budget: a striped bar without a fill, not 0%.
+  function budgetBar(row) {
+    var bar = el("div", "budget");
+    if (row.costUsd == null) {
+      bar.className += " unknown";
+      bar.title = "cost unknown (n/a of " + fmtCost(row.budgetUsd) + ")";
+      return bar;
+    }
+    var frac = row.costUsd / row.budgetUsd;
+    if (frac >= 1) bar.className += " over";
+    var fill = el("i");
+    fill.style.width = Math.min(100, Math.round(frac * 100)) + "%";
+    bar.appendChild(fill);
+    bar.title = costText(row.costUsd, row.costEstimate, row.unpricedRuns) + " of " + fmtCost(row.budgetUsd);
+    return bar;
+  }
   function laneCard(row) {
     var card = el("div", "lane");
     card.setAttribute("data-lane", row.name);
@@ -627,21 +651,12 @@ table.costs td.num, table.costs th.num { text-align: right; }
     var el2 = el("span", "elapsed", fmtElapsed(Date.now() - row.startedAt));
     el2.setAttribute("data-started", String(row.startedAt));
     meta.appendChild(el2);
-    var mc = el("span", null, fmtCost(row.costUsd) + estMark(row.costUsd, row.costEstimate));
+    var mc = el("span", null, costText(row.costUsd, row.costEstimate, row.unpricedRuns));
     if (row.costUsd != null && row.costEstimate) mc.title = "estimate: " + row.costEstimate;
     meta.appendChild(mc);
     if (row.launchedBy) meta.appendChild(el("span", null, "by " + row.launchedBy));
     card.appendChild(meta);
-    if (row.budgetUsd) {
-      var bar = el("div", "budget");
-      var frac = row.costUsd == null ? 0 : row.costUsd / row.budgetUsd;
-      if (frac >= 1) bar.className += " over";
-      var fill = el("i");
-      fill.style.width = Math.min(100, Math.round(frac * 100)) + "%";
-      bar.appendChild(fill);
-      bar.title = fmtCost(row.costUsd) + estMark(row.costUsd, row.costEstimate) + " of " + fmtCost(row.budgetUsd);
-      card.appendChild(bar);
-    }
+    if (row.budgetUsd) card.appendChild(budgetBar(row));
     var acts = el("div", "acts");
     var stop = el("button", "btn warn", "stop");
     stop.type = "button";
@@ -937,22 +952,23 @@ table.costs td.num, table.costs th.num { text-align: right; }
     var hr = el("tr");
     ["desk / lane", "cost", "in", "out"].forEach(function (h, i) { hr.appendChild(el("th", i ? "num" : null, h)); });
     t.appendChild(hr);
-    var total = 0, any = false, est = false;
+    var total = null, missing = 0, est = false;
     function add(r, depth) {
       var tr = el("tr");
       tr.appendChild(el("td", null, (depth ? "  ".repeat(depth) + "└ " : "") + r.name));
-      var ct = el("td", "num", fmtCost(r.costUsd) + estMark(r.costUsd, r.costEstimate));
+      var ct = el("td", "num", costText(r.costUsd, r.costEstimate, r.unpricedRuns));
       if (r.costUsd != null && r.costEstimate) { ct.title = "estimate: " + r.costEstimate; est = true; }
       tr.appendChild(ct);
       tr.appendChild(el("td", "num", String(r.inputTokens || 0)));
       tr.appendChild(el("td", "num", String(r.outputTokens || 0)));
       t.appendChild(tr);
-      if (r.costUsd != null) { total += r.costUsd; any = true; }
+      if (r.costUsd != null) total += r.costUsd;
+      missing += missingRuns(r);
       (r.lanes || []).forEach(function (l) { add(l, depth + 1); });
     }
     rows.forEach(function (r) { add(r, 0); });
     box.appendChild(t);
-    $("totalCost").textContent = any ? fmtCost(total) + (est ? "\u2248" : "") : "n/a";
+    $("totalCost").textContent = costText(total, est, missing);
   }
 
   /* ===== roster ===== */

@@ -2,6 +2,7 @@
 // Default view: ANSI full-screen table redrawn ~2/s over <stateDir>/runs.
 // --json dumps RunRecords (+ live flag and effectiveStatus) for tools and
 // tests; no TTY falls back to that same dump with a hint on stderr.
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -65,19 +66,26 @@ function usdUnavailable(rec: RunRecord): boolean {
 }
 
 /**
- * Some run here has tokens nothing could price and no run has a cost, so a $0
- * sum would read as free. Kiro credits runs are not unpriced: they bill credits.
+ * How many runs a cost total covers and how many of them used tokens nothing
+ * could price. Kiro credits runs are not unpriced: they bill credits.
  */
-function noCostAmong(recs: RunRecord[]): boolean {
-  let unpriced = false;
+function pricedAmong(recs: RunRecord[]): { count: number; unpriced: number } {
+  let count = 0;
+  let unpriced = 0;
   for (const r of recs) {
     const t = r.totals;
     if (t === undefined) continue;
-    if (!usdUnavailable(r)) return false;
+    if (!usdUnavailable(r)) {
+      count++;
+      continue;
+    }
     if (tokensUnavailable(r) || t.credits !== undefined || r.usage?.credits?.available === true) continue;
-    if (t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens > 0) unpriced = true;
+    if (t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens > 0) {
+      count++;
+      unpriced++;
+    }
   }
-  return unpriced;
+  return { count, unpriced };
 }
 
 /** `≈10.0k (5.0%)` — DERIVED occupancy (provenance: estimated), visually distinct from billed tokens. */
@@ -245,11 +253,13 @@ function footer(visible: RunRecord[]): string {
       credits.add(creditUnitOfAgent(r.agent), t.credits);
     }
   }
+  const { count, unpriced } = pricedAmong(visible);
+  const total = costTotal(cost, count, unpriced);
   const parts = [
     `${visible.length} run${visible.length === 1 ? "" : "s"}`,
     `in ${compact(input)}`,
     `out ${compact(output)}`,
-    noCostAmong(visible) ? "cost n/a" : `cost ${fmtCost(cost)}${costEstimated ? PROVENANCE_MARKER.estimated : costComputed ? PROVENANCE_MARKER.computed : ""}`,
+    `cost ${total.costUsd === null ? "n/a" : `${fmtCost(total.costUsd)}${costEstimated ? PROVENANCE_MARKER.estimated : costComputed ? PROVENANCE_MARKER.computed : ""}`}${unpricedNote(count, unpriced)}`,
   ];
   if (!credits.isEmpty) parts.push(credits.format((n) => fmtCredits(n)));
   parts.push("? help", "q quit");
@@ -313,7 +323,8 @@ function paceRow(rec: RunRecord, p: Pace): string {
   const cell = (w: Pace["windows"]["1h"]): string =>
     `${w.usdPerHour === null ? "n/a" : `$${w.usdPerHour.toFixed(4)}/h${est}`} ${w.tokensPerMinute === null ? "n/a" : `${w.tokensPerMinute.toFixed(1)} tok/min`}`;
   const parts = [`pace  ${rec.runId.slice(0, COL.runId)}`, `15m ${cell(p.windows["15m"])}`, `1h ${cell(p.windows["1h"])}`];
-  if (p.budget === "exhausted") parts.push(`budget exhausted ($${p.spentUsd?.toFixed(4)}${est} of $${p.budgetUsd})`);
+  if (p.budget === "unknown") parts.push(`budget $${p.budgetUsd} spend n/a`);
+  else if (p.budget === "exhausted") parts.push(`budget exhausted ($${p.spentUsd?.toFixed(4)}${est} of $${p.budgetUsd})`);
   else if (p.budget === "ok") {
     const eta = p.windows["1h"].etaBudgetHit ?? p.windows["15m"].etaBudgetHit;
     parts.push(`budget $${p.budgetUsd} hit at ${eta === null ? "n/a" : hhmmLocal(eta) + est}`);
@@ -340,25 +351,32 @@ const SPARK_MAX_DAYS = 30;
 
 /** Cost per UTC startedAt day over the days the visible runs span (capped at the latest 30). Pure. */
 export function sparkCostLine(visible: RunRecord[], ascii: boolean): string {
-  const byDay: Record<string, { costUsd: number; inputTokens: number; outputTokens: number }> = {};
+  const byDay: Record<string, { costUsd: number | null; inputTokens: number; outputTokens: number }> = {};
   let first = Infinity;
   let last = -Infinity;
   let est = "";
+  let runs = 0;
+  let unpriced = 0;
   for (const r of visible) {
-    if (r.totals === undefined || usdUnavailable(r)) continue;
+    if (r.totals === undefined) continue;
+    const { count, unpriced: missing } = pricedAmong([r]);
+    if (count === 0) continue;
     const ms = r.startedAt;
     if (!Number.isFinite(ms)) continue;
     const day = new Date(ms).toISOString().slice(0, 10);
     const t = Date.parse(`${day}T00:00:00Z`);
     first = Math.min(first, t);
     last = Math.max(last, t);
-    const b = (byDay[day] ??= { costUsd: 0, inputTokens: 0, outputTokens: 0 });
-    b.costUsd += r.totals.costUsd;
+    const b = (byDay[day] ??= { costUsd: null, inputTokens: 0, outputTokens: 0 });
+    runs++;
+    unpriced += missing;
+    if (missing > 0) continue;
+    b.costUsd = (b.costUsd ?? 0) + r.totals.costUsd;
     if (provenanceOf(r).costUsd === "estimated") est = PROVENANCE_MARKER.estimated;
   }
   const span = Number.isFinite(first) ? Math.round((last - first) / 86_400_000) + 1 : 0;
   const values = span === 0 ? [] : lastNDays(byDay, Math.min(span, SPARK_MAX_DAYS), "cost");
-  return `cost trend: ${sparkline(values, { ascii, fmt: (n) => fmtCost(n) + est })}`;
+  return `cost trend: ${sparkline(values, { ascii, fmt: (n) => fmtCost(n) + est })}${unpricedNote(runs, unpriced)}`;
 }
 
 /** The "Queues" section: a summary line per queue, then one row per slice. Pure. */
@@ -553,6 +571,8 @@ export interface TitleStats {
   spendEstimated?: boolean;
   /** True when today's runs used tokens and none of them has a cost. */
   spendUnknown?: boolean;
+  /** How many of today's runs used tokens and have no cost, when others have one. */
+  spendUnpricedRuns?: number;
 }
 
 /**
@@ -581,7 +601,8 @@ export function titleStats(recs: RunRecord[], showAll: boolean, now: number = Da
     total++;
     if (isLive(r, now)) active++;
   }
-  return { active, done: total - active, total, spendUsd, ...(spendEstimated ? { spendEstimated: true } : {}), ...(noCostAmong(today) ? { spendUnknown: true } : {}) };
+  const { count, unpriced } = pricedAmong(today);
+  return { active, done: total - active, total, spendUsd, ...(spendEstimated ? { spendEstimated: true } : {}), ...(unpriced > 0 ? (unpriced === count ? { spendUnknown: true } : { spendUnpricedRuns: unpriced }) : {}) };
 }
 
 /** Renders FORMAT; an unknown `{token}` stays as written. */
@@ -591,7 +612,7 @@ export function renderTitle(format: string, s: TitleStats): string {
     done: String(s.done),
     total: String(s.total),
     pct: String(s.total === 0 ? 0 : Math.round((s.done / s.total) * 100)),
-    spend: s.spendUnknown ? "n/a" : `$${s.spendUsd.toFixed(2)}${s.spendEstimated ? PROVENANCE_MARKER.estimated : ""}`,
+    spend: s.spendUnknown ? "n/a" : `$${s.spendUsd.toFixed(2)}${s.spendEstimated ? PROVENANCE_MARKER.estimated : ""}${s.spendUnpricedRuns ? ` (partial, +${s.spendUnpricedRuns} unpriced)` : ""}`,
   };
   return format.replace(/\{(\w+)\}/g, (m, k: string) => values[k] ?? m);
 }

@@ -201,7 +201,8 @@ Usage stats across recorded runs.
 | agent | string | no | filter to one agent |
 
 Returns per-agent rows: runs, tokens, cost. A row has `unpricedRecords` when some of its records
-state no cost; `costUsd` leaves those out.
+state no cost. `costUsd` leaves those out: it is `null` when no record has a cost, and
+`costPartial: true` marks a sum over only some of them.
 
 ### harness_agents
 

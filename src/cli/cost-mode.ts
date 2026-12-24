@@ -79,13 +79,12 @@ export function formatDisagreement(label: string, d: CostDisagreement): string {
 }
 
 /** A stats bucket as emitted: costUsd is null when the mode found no cost to show. */
-export type CostModeBucket = Omit<UsageBucket, "costUsd"> & { costUsd: number | null };
+export type CostModeBucket = UsageBucket;
 
 /**
- * `auto` keeps costUsd numeric (0 for an unpriced bucket, byte-identical to the
- * pre-mode output). `display` / `calculate` report null when no record in the
- * bucket had a cost of the one source they accept, so "nothing reported" is
- * never rendered as "$0".
+ * Every mode reports null for a bucket whose records all lack a price (see
+ * aggregate()). `display` / `calculate` also report null for an empty bucket,
+ * so "nothing reported" is never rendered as "$0"; `auto` keeps 0 there.
  */
 export function applyCostMode(b: UsageBucket, mode: CostMode): CostModeBucket {
   if (mode === "auto") return b;

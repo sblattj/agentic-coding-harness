@@ -289,8 +289,12 @@ td.num.succ { color: var(--cyan); }
     var key = s.key;
     rows.sort(function (a, b) {
       var r;
-      if (isMetric(key)) r = (Number(metricValue(a, key)) || 0) - (Number(metricValue(b, key)) || 0);
-      else r = String(a[key] ?? "").localeCompare(String(b[key] ?? ""));
+      if (isMetric(key)) {
+        var va = metricValue(a, key), vb = metricValue(b, key);
+        /* n/a stays last both ways: an unknown cost is not the cheapest */
+        if (va == null || vb == null) return (va == null ? 1 : 0) - (vb == null ? 1 : 0);
+        r = (Number(va) || 0) - (Number(vb) || 0);
+      } else r = String(a[key] ?? "").localeCompare(String(b[key] ?? ""));
       return s.dir * r;
     });
     return rows;

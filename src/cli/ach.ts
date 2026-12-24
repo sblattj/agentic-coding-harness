@@ -7,6 +7,7 @@
 // via the re-export below with NO CLI side effects — main() only runs when
 // this file is the process entry point (bin execution).
 export * from "../index.ts";
+import { costTotal, unpricedNote } from "../core/cost-total.ts";
 import fs from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { parseArgs as nodeParseArgs } from "node:util";
@@ -112,7 +113,7 @@ import { cachePanel, cachePanelsBySession, fmtCacheTtl, type CacheSample } from 
 import { createPricer, joinEstimates, priceDetail, pricingMeta, pricingStaleNotice, statedCostUsd } from "../core/pricing.ts";
 import { OfflineViolation, installOfflineGuard } from "../core/offline.ts";
 import { autoUpdateNotice, checkForUpdate, formatUpdateResult } from "./update-check.ts";
-import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, noCostKnown, orderedExtraArgs, resolveDirFlags, wantsHelp } from "./lib.ts";
+import { aggregate, fmtInt, fmtUsd, formatEventLine, formatLatencyLines, formatSummary, joinOptionValues, orderedExtraArgs, resolveDirFlags, unpricedCells, wantsHelp } from "./lib.ts";
 import { runLatency } from "../core/latency.ts";
 import {
   aggregateDims,
@@ -1749,19 +1750,20 @@ async function cmdWatch(rest: string[]): Promise<number> {
         watched.push({ file, agent: src.agent, parse: src.parse, ...(tagRoots && src.root !== undefined ? { root: src.root } : {}) });
       }
     }
-    const deltas = new Map<string, { agent: string; sessionId: string; root?: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; priced: boolean; costEstimate?: string }>();
+    const deltas = new Map<string, { agent: string; sessionId: string; root?: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; parts: number; unpriced: number; costEstimate?: string }>();
     const bump = (r: { agent?: string; sessionId?: string | null; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number; costEstimate?: string }, root?: string) => {
       const agent = r.agent ?? "unknown";
       const sessionId = r.sessionId ?? "unknown";
       // The same session under two roots stays two lines, one per root (#99).
       const key = root === undefined ? `${agent}\u0000${sessionId}` : `${agent}\u0000${sessionId}\u0000${root}`;
-      const d = deltas.get(key) ?? { agent, sessionId, ...(root !== undefined ? { root } : {}), input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, priced: true };
+      const d = deltas.get(key) ?? { agent, sessionId, ...(root !== undefined ? { root } : {}), input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, parts: 0, unpriced: 0 };
       d.input += r.inputTokens;
       d.output += r.outputTokens;
       d.cacheRead += r.cacheReadTokens;
       d.cacheWrite += r.cacheWriteTokens;
       d.cost += r.costUsd ?? 0;
-      if (r.costUsd === undefined) d.priced = false;
+      d.parts += 1;
+      if (r.costUsd === undefined) d.unpriced += 1;
       if (r.costEstimate !== undefined) d.costEstimate = joinEstimates(d.costEstimate, r.costEstimate);
       deltas.set(key, d);
     };
@@ -1864,17 +1866,20 @@ async function cmdWatch(rest: string[]): Promise<number> {
     if (fresh.length > 0) await appendRecords(fresh);
     for (const w of drainTranscriptWarnings()) process.stderr.write(`[warn] ${w}\n`);
     for (const d of deltas.values()) {
+      const total = costTotal(d.cost, d.parts, d.unpriced);
+      const estimated = total.costUsd !== null && d.costEstimate !== undefined;
       webhook?.post(watchId, "usage", {
         source: "watch",
         agent: d.agent,
         sessionId: d.sessionId,
         ...(d.root !== undefined ? { root: rewritePath(d.root, rewrites) } : {}),
         delta: { inputTokens: d.input, outputTokens: d.output, cacheReadTokens: d.cacheRead, cacheWriteTokens: d.cacheWrite },
-        costUsd: d.priced ? d.cost : null,
-        ...(d.priced && d.costEstimate !== undefined ? { costEstimate: d.costEstimate } : {}),
+        ...total,
+        ...(d.unpriced > 0 ? { unpricedRecords: d.unpriced } : {}),
+        ...(estimated ? { costEstimate: d.costEstimate } : {}),
       });
       process.stdout.write(
-        `${d.agent.padEnd(8)} ${d.sessionId.slice(0, 12).padEnd(12)} +${fmtInt(d.input)} input +${fmtInt(d.output)} output +${fmtInt(d.cacheRead)} cacheR +${fmtInt(d.cacheWrite)} cacheW ${d.priced ? `${fmtUsd(d.cost)}${d.costEstimate !== undefined ? markerFor("estimated") : ""}` : "n/a"} source: transcript${d.root !== undefined ? ` dir: ${rewritePath(d.root, rewrites)}` : ""}${d.priced && d.costEstimate !== undefined ? ` (estimate: ${d.costEstimate})` : ""}\n`,
+        `${d.agent.padEnd(8)} ${d.sessionId.slice(0, 12).padEnd(12)} +${fmtInt(d.input)} input +${fmtInt(d.output)} output +${fmtInt(d.cacheRead)} cacheR +${fmtInt(d.cacheWrite)} cacheW ${total.costUsd === null ? "n/a" : `${fmtUsd(total.costUsd)}${estimated ? markerFor("estimated") : ""}`}${unpricedNote(d.parts, d.unpriced)} source: transcript${d.root !== undefined ? ` dir: ${rewritePath(d.root, rewrites)}` : ""}${estimated ? ` (estimate: ${d.costEstimate})` : ""}\n`,
       );
     }
     firstTick = false;
@@ -2392,6 +2397,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     ...(plan !== undefined ? { plan } : {}),
     ...(statsBudgetUsd !== undefined ? { budgetUsd: statsBudgetUsd } : {}),
     spentUsd: agg.totals.costUsd,
+    spentPartial: agg.totals.costPartial === true,
     spentEstimated: agg.totals.estimatedRecords !== undefined,
   });
   // metering=none runs (#37) carry no token records: counted as runs, apart.
@@ -2447,15 +2453,16 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
 
   // The trend ends at the window's last day (today when --until is absent), so quiet
   // recent days show as low bars instead of dropping off the end.
-  const sparkDays = (costOf: (b: typeof agg.totals) => number, metric: "cost" | "tokens") =>
+  const sparkDays = (costOf: (b: typeof agg.totals) => number | null, metric: "cost" | "tokens") =>
     lastNDays(
       Object.fromEntries(Object.entries(agg.byDay).map(([d, b]) => [d, { ...b, costUsd: costOf(b) }])),
       SPARK_DAYS,
       metric,
       dayKey(window.untilMs !== undefined ? window.untilMs - 1 : Date.now(), timeZone),
     );
-  const sparkValues = sparkMetric === undefined ? undefined : sparkDays((b) => view(b).costUsd ?? 0, sparkMetric);
-  const sparkEstimated = sparkMetric === "cost" && sparkDays((b) => b.estimatedRecords ?? 0, "cost").some((n) => n > 0);
+  const sparkValues = sparkMetric === undefined ? undefined : sparkDays((b) => view(b).costUsd, sparkMetric);
+  const sparkPartial = sparkMetric === "cost" && sparkDays((b) => b.unpricedRecords, "cost").some((n) => n !== null && n > 0);
+  const sparkEstimated = sparkMetric === "cost" && sparkDays((b) => b.estimatedRecords ?? 0, "cost").some((n) => n !== null && n > 0);
   // #83: cache panel (read vs creation vs plain input) with a tier-labeled TTL, overall and per session.
   const cacheSamples: CacheSample[] = records.map((r) => {
     const ms = r.ts ? Date.parse(r.ts) : NaN;
@@ -2472,7 +2479,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
           ...(hasTranscripts ? { sources } : {}),
           ...(showOrigins ? { origin: wantOrigin, origins } : {}),
           ...Object.fromEntries(Object.entries(timeMaps).map(([k, v]) => [k, mapView(v, k === "byDay" ? prov.byDay : k === "byWeek" ? prov.byWeek ?? {} : prov.byMonth ?? {})])),
-          ...(sparkValues !== undefined ? { spark: { metric: sparkMetric, days: SPARK_DAYS, values: sparkValues } } : {}),
+          ...(sparkValues !== undefined ? { spark: { metric: sparkMetric, days: SPARK_DAYS, values: sparkValues, ...(sparkPartial ? { costPartial: true } : {}) } } : {}),
           timezone: timeZone,
           window: windowJson(window),
           ...(compare !== undefined ? { compare } : {}),
@@ -2510,14 +2517,14 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     );
   } else {
     const line = (label: string, b: CostModeBucket, p: ProvenanceMap | undefined) =>
-      `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null || noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd) + markerFor(p?.costUsd)} cacheHit=${fmtCacheHit(cacheHitRatio(b))}${b.unpricedRecords > 0 ? ` unpriced=${fmtInt(b.unpricedRecords)}` : ""}`;
+      `${label.padEnd(9)} records=${fmtInt(b.records)} input=${fmtInt(b.inputTokens)} output=${fmtInt(b.outputTokens)} cacheRead=${fmtInt(b.cacheReadTokens)} cacheWrite=${fmtInt(b.cacheWriteTokens)} reasoning=${fmtInt(b.reasoningTokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd) + markerFor(p?.costUsd)} cacheHit=${fmtCacheHit(cacheHitRatio(b))}${unpricedCells(b)}`;
     const sparkText =
       sparkValues === undefined
         ? ""
         : ` spark(${sparkMetric},${SPARK_DAYS}d)=${sparkline(sparkValues, {
             ascii: args.values["no-spark"] || !sparkSupported(),
             fmt: sparkMetric === "cost" ? (n) => fmtUsd(n) + (sparkEstimated ? markerFor("estimated") : "") : fmtInt,
-          })}`;
+          })}${sparkPartial ? " sparkPartial=true" : ""}`;
     process.stdout.write(line("totals", view(agg.totals), prov.total) + ` costMode=${costMode}` + sparkText + "\n");
     for (const reason of costEstimates) process.stdout.write(`${"estimate".padEnd(9)} ${reason}\n`);
     if (cache.ttl !== null) {

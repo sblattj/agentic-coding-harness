@@ -104,7 +104,12 @@ public struct RosterRow: Decodable, Equatable, Sendable, Identifiable {
     public var queueDepth: Int
     public var goalStatus: GoalStatus?
     public var costUsd: Double?
+    /// Present only when some of the runs behind the cost have no price: the cost is a lower bound.
+    public var costPartial: Bool?
+    public var unpricedRuns: Int?
     public var treeCostUsd: Double?
+    public var treeCostPartial: Bool?
+    public var treeUnpricedRuns: Int?
 
     public var id: String { entry.name }
     public var name: String { entry.name }
@@ -112,7 +117,7 @@ public struct RosterRow: Decodable, Equatable, Sendable, Identifiable {
     public var isAlive: Bool { state != "dead" && state != "off" }
     public var isOff: Bool { state == "off" }
 
-    enum CodingKeys: String, CodingKey { case state, queueDepth, goalStatus, costUsd, treeCostUsd }
+    enum CodingKeys: String, CodingKey { case state, queueDepth, goalStatus, costUsd, costPartial, unpricedRuns, treeCostUsd, treeCostPartial, treeUnpricedRuns }
 
     public init(entry: RosterEntry, state: String, queueDepth: Int, goalStatus: GoalStatus? = nil, costUsd: Double? = nil, treeCostUsd: Double? = nil) {
         self.entry = entry
@@ -130,7 +135,11 @@ public struct RosterRow: Decodable, Equatable, Sendable, Identifiable {
         queueDepth = try c.decodeIfPresent(Int.self, forKey: .queueDepth) ?? 0
         goalStatus = try c.decodeIfPresent(GoalStatus.self, forKey: .goalStatus)
         costUsd = try c.decodeIfPresent(Double.self, forKey: .costUsd)
+        costPartial = try c.decodeIfPresent(Bool.self, forKey: .costPartial)
+        unpricedRuns = try c.decodeIfPresent(Int.self, forKey: .unpricedRuns)
         treeCostUsd = try c.decodeIfPresent(Double.self, forKey: .treeCostUsd)
+        treeCostPartial = try c.decodeIfPresent(Bool.self, forKey: .treeCostPartial)
+        treeUnpricedRuns = try c.decodeIfPresent(Int.self, forKey: .treeUnpricedRuns)
     }
 }
 
@@ -315,11 +324,13 @@ public struct DeskCostRow: Codable, Equatable, Sendable {
     public var runId: String
     public var parentRunId: String?
     public var costUsd: Double?
+    public var costPartial: Bool?
+    public var unpricedRuns: Int?
     public var inputTokens: Int
     public var outputTokens: Int
     public var lanes: [DeskCostRow]
 
-    enum CodingKeys: String, CodingKey { case name, kind, runId, parentRunId, costUsd, inputTokens, outputTokens, lanes }
+    enum CodingKeys: String, CodingKey { case name, kind, runId, parentRunId, costUsd, costPartial, unpricedRuns, inputTokens, outputTokens, lanes }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -328,6 +339,8 @@ public struct DeskCostRow: Codable, Equatable, Sendable {
         runId = try c.decode(String.self, forKey: .runId)
         parentRunId = try c.decodeIfPresent(String.self, forKey: .parentRunId)
         costUsd = try c.decodeIfPresent(Double.self, forKey: .costUsd)
+        costPartial = try c.decodeIfPresent(Bool.self, forKey: .costPartial)
+        unpricedRuns = try c.decodeIfPresent(Int.self, forKey: .unpricedRuns)
         inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
         outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
         lanes = try c.decodeIfPresent([DeskCostRow].self, forKey: .lanes) ?? []

@@ -142,7 +142,9 @@ shorter than the interval posts none.
 `ach watch --event-webhook URL` posts one `usage` event per agent session per
 poll that saw new tokens, with payload `{source: "watch", agent, sessionId,
 root?, delta: {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens},
-costUsd}` (`costUsd` is `null` when the delta could not be priced). Watch posts
+costUsd}` (`costUsd` is `null` when nothing in the delta has a price; when only
+some of it has one it is the known part, with `costPartial: true`, and
+`unpricedRecords` counts what is missing in both cases). Watch posts
 nothing else: it tails other tools' transcripts and owns no run, so there is no
 run start, exit status or budget to report (`cmdWatch` in
 [`src/cli/ach.ts`](../src/cli/ach.ts) only ever prints per-poll deltas, and it

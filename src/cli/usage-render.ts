@@ -4,7 +4,8 @@
 // records, assembles the JSON fields, and renders text lines.
 import { BLOCK_AGENTS, computeBlocks, computePace, type Pace, type UsageBlock, type UsageWindowRecord } from "../core/usage-windows.ts";
 import { planUsage, type PlanPreset, type PlanUsage } from "../core/plans.ts";
-import { fmtInt, fmtUsd, noCostKnown } from "./lib.ts";
+import { unpricedNote } from "../core/cost-total.ts";
+import { fmtInt, fmtUsd } from "./lib.ts";
 import { markerFor } from "../core/provenance.ts";
 
 export const BLOCKS_NOTE =
@@ -17,8 +18,10 @@ export interface StatsExtrasInput {
   blocks: boolean;
   plan?: PlanPreset;
   budgetUsd?: number;
-  /** Spent against the budget: cost of the records in the stats scope. */
-  spentUsd: number;
+  /** Spent against the budget: cost of the records in the stats scope; null = unknown. */
+  spentUsd: number | null;
+  /** True when some of those records have no price. */
+  spentPartial?: boolean;
   /** True when part of spentUsd is only an estimate. */
   spentEstimated?: boolean;
 }
@@ -46,24 +49,26 @@ function planCurrent(active: UsageBlock | null, plan: PlanPreset): (PlanUsage & 
 
 export function formatPaceLine(p: Pace): string {
   const parts = (Object.entries(p.windows) as Array<[string, Pace["windows"]["1h"]]>).map(
-    ([name, w]) => `${name}: ${na(w.usdPerHour, rate)}${w.usdPerHour !== null && w.estimated ? EST : ""} ${na(w.tokensPerMinute, tpm)}`,
+    ([name, w]) => `${name}: ${na(w.usdPerHour, rate)}${w.usdPerHour !== null && w.estimated ? EST : ""}${w.costPartial ? " (partial)" : ""} ${na(w.tokensPerMinute, tpm)}`,
   );
   const est = p.estimated ? " (cost is an estimate)" : "";
   if (p.budget === "exhausted") parts.push(`budget $${p.budgetUsd} exhausted${est}`);
   else if (p.budget === "ok") {
     const eta = p.windows["1h"].etaBudgetHit ?? p.windows["15m"].etaBudgetHit;
     parts.push(`budget $${p.budgetUsd} hit at ${eta ?? "n/a (no current rate)"}${est}`);
+  } else if (p.budget === "unknown") {
+    parts.push(p.spentUsd === null ? `budget $${p.budgetUsd} spend n/a (no usage has a price)` : `budget $${p.budgetUsd} spend at least ${fmtUsd(p.spentUsd)} (partial, some usage has no price)${est}`);
   }
   return `${"pace".padEnd(9)} ${parts.join("  ")}`;
 }
 
 function blockLine(b: UsageBlock, plan: PlanPreset | undefined): string {
-  const unpriced = b.unpricedRecords > 0 ? ` (+${b.unpricedRecords} unpriced)` : "";
+  const unpriced = unpricedNote(b.records, b.unpricedRecords);
   const est = b.estimatedRecords ? EST : "";
-  let s = `  ${b.start.slice(0, 16)}Z → ${hhmm(b.end)}  records=${fmtInt(b.records)} tokens=${fmtInt(b.tokens)} cost=${noCostKnown(b) ? "n/a" : fmtUsd(b.costUsd)}${est}${unpriced}`;
+  let s = `  ${b.start.slice(0, 16)}Z → ${hhmm(b.end)}  records=${fmtInt(b.records)} tokens=${fmtInt(b.tokens)} cost=${b.costUsd === null ? "n/a" : fmtUsd(b.costUsd)}${est}${unpriced}`;
   if (plan) {
     const u = planUsage(b, plan);
-    s += `  plan ${pct(u.tokensPct)} tok ${pct(u.usdPct)}${est} $`;
+    s += `  plan ${pct(u.tokensPct)} tok ${na(u.usdPct, pct)}${u.usdPct === null ? "" : est} $`;
   }
   if (b.active && b.projection) {
     const p = b.projection;
@@ -74,7 +79,7 @@ function blockLine(b: UsageBlock, plan: PlanPreset | undefined): string {
 
 export function statsExtras(input: StatsExtrasInput): StatsExtras {
   const { records, now, plan, budgetUsd, spentUsd } = input;
-  const pace = computePace(records, { now, ...(budgetUsd !== undefined ? { budgetUsd, spentUsd, ...(input.spentEstimated ? { spentEstimated: true } : {}) } : {}) });
+  const pace = computePace(records, { now, ...(budgetUsd !== undefined ? { budgetUsd, spentUsd, ...(input.spentEstimated ? { spentEstimated: true } : {}), ...(input.spentPartial ? { spentPartial: true } : {}) } : {}) });
   const json: Record<string, unknown> = { pace };
   const text: string[] = [formatPaceLine(pace)];
 
@@ -102,7 +107,7 @@ export function statsExtras(input: StatsExtrasInput): StatsExtras {
     json.plan = { ...plan, current };
     const label = `plan ${plan.name}${plan.estimate ? ` (estimate, ${plan.source.split(" ")[0]} as of ${plan.asOf})` : ""}`;
     planLine = current
-      ? `  ${label}: ${pct(current.tokensPct)} of plan window used (${fmtInt(current.windowTokensUsed)}/${fmtInt(plan.windowTokens)} in+out tok), ${pct(current.usdPct)}${active?.estimatedRecords ? EST : ""} of $${plan.windowUsd.toFixed(2)}` +
+      ? `  ${label}: ${pct(current.tokensPct)} of plan window used (${fmtInt(current.windowTokensUsed)}/${fmtInt(plan.windowTokens)} in+out tok), ${na(current.usdPct, pct)}${current.usdPct !== null && active?.estimatedRecords ? EST : ""} of $${plan.windowUsd.toFixed(2)}${active ? unpricedNote(active.records, active.unpricedRecords) : ""}` +
         (current.messagesPct === null ? "" : `, ${pct(current.messagesPct)} of ${fmtInt(plan.windowMessages!)} msgs`) +
         ` [window ${hhmm(current.blockStart)}–${hhmm(current.blockEnd)}]`
       : `  ${label}: % of plan window used n/a (no active 5h window)`;

@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { costTotal } from '../core/cost-total.js';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import type { AgentEvent, CanonicalTokenRecord, EventTimestamp } from '../core/types.js';
@@ -18,7 +19,8 @@ function effectiveUsage(u: CanonicalTokenRecord): {
   cached: number;
   cacheWrite: number;
   reasoning: number;
-  cost: number;
+  /** Undefined when the usage states no cost. */
+  cost: number | undefined;
 } {
   const cacheRead = u.cacheReadTokens ?? 0;
   const cacheWrite = u.cacheWriteTokens ?? 0;
@@ -28,7 +30,7 @@ function effectiveUsage(u: CanonicalTokenRecord): {
     cached: u.cachedTokens ?? cacheRead,
     cacheWrite,
     reasoning: u.reasoningTokens ?? 0,
-    cost: u.costUsd ?? 0,
+    cost: u.costUsd,
   };
 }
 
@@ -51,7 +53,8 @@ export interface AtifStepMetrics {
   prompt_tokens: number;
   completion_tokens: number;
   cached_tokens: number;
-  cost_usd: number;
+  /** Null when the step used a model and none of its usage states a cost. */
+  cost_usd: number | null;
   extra?: Record<string, unknown>;
 }
 
@@ -71,8 +74,12 @@ export interface AtifFinalMetrics {
   total_prompt_tokens: number;
   total_completion_tokens: number;
   total_cached_tokens: number;
-  total_cost_usd: number;
+  /** Null when no usage in the trajectory states a cost; a true zero is 0. */
+  total_cost_usd: number | null;
   total_steps: number;
+  /** Only when some usage states no cost: `cost_partial` when total_cost_usd is a
+   *  lower bound, and `unpriced_usages`, how many usage records it leaves out. */
+  extra?: { cost_partial?: true; unpriced_usages: number };
 }
 
 export interface AtifTrajectory {
@@ -140,6 +147,9 @@ interface StepDraft {
   toolCalls: AtifToolCall[];
   observationResults: AtifObservationResult[];
   metrics: AtifStepMetrics;
+  /** Usage records in this step, and how many of them state no cost. */
+  usages: number;
+  unpricedUsages: number;
   llmCallCount: number;
 }
 
@@ -185,6 +195,8 @@ export class AtifWriter {
         cached_tokens: opts.metrics?.cached_tokens ?? 0,
         cost_usd: opts.metrics?.cost_usd ?? 0,
       },
+      usages: opts.metrics?.cost_usd === undefined ? 0 : 1,
+      unpricedUsages: opts.metrics?.cost_usd === null ? 1 : 0,
       llmCallCount: opts.llmCallCount ?? 0,
     };
     if (opts.metrics?.extra) draft.metrics.extra = { ...opts.metrics.extra };
@@ -200,10 +212,13 @@ export class AtifWriter {
         prompt: acc.prompt + s.metrics.prompt_tokens,
         completion: acc.completion + s.metrics.completion_tokens,
         cached: acc.cached + s.metrics.cached_tokens,
-        cost: acc.cost + s.metrics.cost_usd,
+        cost: acc.cost + (s.metrics.cost_usd ?? 0),
+        usages: acc.usages + s.usages,
+        unpriced: acc.unpriced + s.unpricedUsages,
       }),
-      { prompt: 0, completion: 0, cached: 0, cost: 0 },
+      { prompt: 0, completion: 0, cached: 0, cost: 0, usages: 0, unpriced: 0 },
     );
+    const cost = costTotal(round6(totals.cost), totals.usages, totals.unpriced);
     const trajectory: AtifTrajectory = {
       schema_version: SCHEMA_VERSION,
       session_id: this.agent.sessionId as string,
@@ -218,8 +233,11 @@ export class AtifWriter {
         total_prompt_tokens: totals.prompt,
         total_completion_tokens: totals.completion,
         total_cached_tokens: totals.cached,
-        total_cost_usd: round6(totals.cost),
+        total_cost_usd: cost.costUsd,
         total_steps: steps.length,
+        ...(totals.unpriced > 0
+          ? { extra: { ...(cost.costPartial ? { cost_partial: true as const } : {}), unpriced_usages: totals.unpriced } }
+          : {}),
       },
       extra: { ...(this.agent.extra ?? {}) },
     };
@@ -321,6 +339,8 @@ export class AtifWriter {
           toolCalls: [],
           observationResults: [],
           metrics: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_usd: 0 },
+          usages: 0,
+          unpricedUsages: 0,
           llmCallCount: 0,
         };
         writer.steps.push(current);
@@ -332,7 +352,9 @@ export class AtifWriter {
       draft.metrics.prompt_tokens += e.prompt;
       draft.metrics.completion_tokens += e.completion;
       draft.metrics.cached_tokens += e.cached;
-      draft.metrics.cost_usd += e.cost;
+      draft.usages += 1;
+      if (e.cost === undefined) draft.unpricedUsages += 1;
+      else draft.metrics.cost_usd = (draft.metrics.cost_usd ?? 0) + e.cost;
       draft.llmCallCount += 1;
       const extra: Record<string, unknown> = { ...(draft.metrics.extra ?? {}) };
       if (e.reasoning > 0) {
@@ -357,6 +379,8 @@ export class AtifWriter {
             toolCalls: [],
             observationResults: [],
             metrics: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_usd: 0 },
+            usages: 0,
+            unpricedUsages: 0,
             llmCallCount: 0,
           };
           writer.steps.push(draft);
@@ -401,7 +425,7 @@ export class AtifWriter {
       prompt_tokens: draft.metrics.prompt_tokens,
       completion_tokens: draft.metrics.completion_tokens,
       cached_tokens: draft.metrics.cached_tokens,
-      cost_usd: round6(draft.metrics.cost_usd),
+      cost_usd: costTotal(round6(draft.metrics.cost_usd ?? 0), draft.usages, draft.unpricedUsages).costUsd,
     };
     if (draft.metrics.extra) metrics.extra = draft.metrics.extra;
     const step: AtifStep = {
