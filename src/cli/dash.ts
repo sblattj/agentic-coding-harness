@@ -67,16 +67,22 @@ function usdUnavailable(rec: RunRecord): boolean {
 
 /**
  * How many runs a cost total covers and how many of them have no dollar cost
- * (credits-only runs included), the same count `/api/stats` gives. A run with no
- * totals yet has nothing to add and is not counted.
+ * (credits-only runs included). A run that has used nothing yet has nothing to
+ * price and is not counted.
  */
 function pricedAmong(recs: RunRecord[]): { count: number; unpriced: number } {
   let count = 0;
   let unpriced = 0;
   for (const r of recs) {
-    if (r.totals === undefined) continue;
+    const t = r.totals;
+    if (t === undefined) continue;
+    if (usdUnavailable(r)) {
+      const tokens = t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens;
+      const credits = t.credits !== undefined || r.usage?.credits?.available === true;
+      if (tokens === 0 && !credits && t.costUnpriced !== true) continue;
+      unpriced++;
+    }
     count++;
-    if (usdUnavailable(r)) unpriced++;
   }
   return { count, unpriced };
 }

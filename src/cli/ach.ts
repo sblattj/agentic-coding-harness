@@ -1931,8 +1931,7 @@ async function listGeminiChats(geminiDir: string): Promise<string[]> {
 
 /** Composite identity used to collapse the same logical record when it is
  * visible both in a machine transcript dir (scanAll) and in stateDir/raw
- * (legacy watch backfill): agent + session + model + day + token counts. Codex
- * input is left out: a copy stored before 0.53.0 has the cache writes in it. */
+ * (legacy watch backfill): agent + session + model + day + token counts. */
 function dedupeKey(r: {
   agent?: string;
   sessionId?: string | null;
@@ -1949,7 +1948,7 @@ function dedupeKey(r: {
     r.sessionId ?? "",
     r.model ?? "",
     r.ts ?? "",
-    r.agent === "codex" ? null : r.inputTokens,
+    r.inputTokens,
     r.outputTokens,
     r.cacheReadTokens,
     r.cacheWriteTokens,
@@ -2191,6 +2190,11 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
     ...(r.extra?.tokensAvailable === false ? { tokensAvailable: false } : {}),
   }));
   const seen = new Set(stateRecords.map(dedupeKey));
+  // A Codex copy stored before 0.53.0 has the cache writes in its input too; the
+  // session file it came from now reads without them.
+  for (const r of stateRecords) {
+    if (r.agent === "codex" && r.cacheWriteTokens > 0) seen.add(dedupeKey({ ...r, inputTokens: Math.max(0, r.inputTokens - r.cacheWriteTokens) }));
+  }
   // Sessions `ach run` owns (state records or a non-imported registry run).
   // Copilot's shutdown record is a CUMULATIVE per-session snapshot whose
   // timestamp never equals the run's own record, so the composite dedupeKey

@@ -113,13 +113,14 @@ describe('dash footer and title', () => {
     assert.equal(spendOf([rec]), 'n/a');
   });
 
-  it('no runs, no usage, a real $0 and kiro credits: $0 as before', async () => {
+  it('no runs, no usage and a real $0: $0 as before; kiro credits have no dollar price: n/a', async () => {
     assert.match(footerOf([]), /cost \$0\.0000/);
     assert.equal(spendOf([]), '$0.00');
     for (const [name, usages] of Object.entries(CASES)) {
       const { rec } = await run(usages);
-      assert.match(footerOf([rec]), /cost \$0\.0000/, name);
-      assert.equal(spendOf([rec]), '$0.00', name);
+      const credits = name === 'kiro credits';
+      assert.match(footerOf([rec]), credits ? /cost n\/a \(\+1 unpriced\)/ : /cost \$0\.0000/, name);
+      assert.equal(spendOf([rec]), credits ? 'n/a' : '$0.00', name);
     }
   });
 
