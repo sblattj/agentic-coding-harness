@@ -6,7 +6,7 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ### Fixed
 
-- Codex cache-write tokens are counted once. Codex's `input_tokens` already includes the tokens it wrote to the cache, and ach added them again, so a Codex run with cache writes showed too many input tokens and too high a computed cost. Live runs, session files, `ach audit`, imports and the raw normalizer all subtract them now. Runs without cache writes keep their numbers, and so does every other CLI. Runs already recorded keep their stored totals; `ach audit` reports the difference on them, and `ach audit --fix` corrects them.
+- Codex cache-write tokens are counted once. Codex's `input_tokens` already includes the tokens it wrote to the cache, and ach added them again, so a Codex run with cache writes showed too many input tokens and too high a computed cost. Live runs, session files, `ach audit` and the raw normalizer all subtract them now. Runs without cache writes keep their numbers, and so does every other CLI. `ach stats` also corrects usage lines ach recorded earlier, from the Codex counts kept beside them. A run record keeps its stored totals until `ach audit --fix`; `ach audit` reports the difference.
 - A cost total says it is unknown when nothing in it has a price, instead of `0`, and says so when it covers only some of its parts. In JSON the total is `null`, or the known sum with `costPartial: true` and a count of what is missing (`unpricedRecords`, `unpricedRuns` or `unpricedAttempts`). In text it is `n/a (+2 unpriced)` or `$2.0000 (partial, +1 unpriced)`; `key=value` lines add `unpriced=1 costPartial=true`. A total that really is zero, or that has nothing in it, still says `0`.
 
 ### Changed
@@ -24,7 +24,9 @@ What a script that reads these totals now has to handle:
 - `ach audit --json`: in `total`, `costUsd` can be `null` or partial on both sides, with `unpricedRuns`. A placeholder `0` is no longer added to the recorded side, and one run without a price no longer hides the recomputed total.
 - Judge results: `costUsd` of an attempt and of the whole judge can be `null`, with `costPartial` and `unpricedAttempts`. A stored run record now keeps the judge's `costEstimate` too.
 - `ach import --agent cursor --usage-export --json`: a partial `costUsd` has `costPartial` and `unpricedRecords`.
-- ATIF export: `cost_usd` and `final_metrics.total_cost_usd` can be `null`, and `final_metrics.extra` holds `unpriced_usages` and `cost_partial`.
+- ATIF export: `cost_usd` and `final_metrics.total_cost_usd` can be `null`, and `final_metrics.extra` holds `unpriced_usages` and `cost_partial`. A step whose usage is only partly priced has the same two fields in its own `metrics.extra`.
+- `ach dash`: a credits-only run (Kiro) counts as a run without a dollar price in the footer, trend and title. It was left out without a word.
+- The `ach stats` warning about unpriced models now reads `models with unpriced usage (tokens counted, missing from cost totals)`, because part of a listed model's usage can have a price.
 - `GET /api/stats`: `costUsd` in the total, `byAgent` and `byModel` is `null` when no run has a price, where it was `0`, and has `costPartial: true` when only some do. `perRun.costUsd` no longer counts placeholder zeros.
 - `GET /api/compare` and `leaderboard.json`: a desk run without a price now counts in `unpricedRuns`, so `avgCostUsd` and `medianCostUsd` are `null` where such a run used to count as $0.
 - `ach report --json`: with `--registry`, `result.totalCost` is `null` for a run without a price, where it was `0`. A run whose messages do not all state a cost shows the run's own total, or none if a message can't be priced. It used to show only the stated part.

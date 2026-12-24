@@ -3,7 +3,8 @@
 // take both out of the input lane, so no token is counted or priced twice.
 // All numbers here are invented.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -11,6 +12,7 @@ import { parseCodexLine } from "../src/adapters/codex.ts";
 import { extractRawTokens } from "../src/cli/audit.ts";
 import { normalizeUsage } from "../src/core/normalize.ts";
 import { createPricer } from "../src/core/pricing.ts";
+import { readStateDirRecords } from "../src/core/store.ts";
 import { parseCodexRollout, type CodexRecordMeta } from "../src/monitors/transcripts.ts";
 
 interface Native {
@@ -118,5 +120,65 @@ describe("Codex cache writes are counted once", () => {
       + price({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 300 }) + price({ inputTokens: 0, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 });
     assert.ok(want > 0);
     assert.ok(Math.abs(got - want) < 1e-12, `${got} vs ${want}`);
+  });
+});
+
+describe("usage ach stored before the fix", () => {
+  const old = (c: Case) => Math.max(0, c.native.input_tokens - (c.native.cached_input_tokens ?? 0));
+  const line = (c: Case, inputTokens: number, timestamp: number, data?: unknown) => ({
+    type: "usage", agent: "codex", sessionId: "made-up", timestamp,
+    usage: { agent: "codex", model: MODEL, inputTokens, outputTokens: 50, cacheReadTokens: c.want.read, cacheWriteTokens: c.want.write },
+    ...(data !== undefined ? { data } : {}),
+  });
+  const inState = async <T>(lines: unknown[], fn: (home: string, state: string) => Promise<T> | T): Promise<T> => {
+    const home = mkdtempSync(join(tmpdir(), "ach-codex-stored-"));
+    const state = join(home, "state");
+    mkdirSync(join(state, "raw"), { recursive: true });
+    writeFileSync(join(state, "raw", "codex-made-up.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    try {
+      return await fn(home, state);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+
+  for (const c of CASES) {
+    it(`${c.name}: stats reads the right count from an old line and from a new one`, async () => {
+      const at = Date.parse("2026-09-01T10:00:00.000Z");
+      const lines = [line(c, old(c), at, c.native), line(c, old(c), at + 1, { type: "turn.completed", usage: c.native }), line(c, c.want.input, at + 2, c.native)];
+      const got = await inState(lines, (_home, state) => readStateDirRecords(state));
+      assert.deepEqual(got.map((r) => r.inputTokens), [c.want.input, c.want.input, c.want.input]);
+    });
+  }
+
+  it("a line without Codex's own counts, or with another number, keeps what it says", async () => {
+    const c = CASES[3]!;
+    const got = await inState([line(c, 600, 1), line(c, 555, 2, c.native)], (_home, state) => readStateDirRecords(state));
+    assert.deepEqual(got.map((r) => r.inputTokens), [600, 555]);
+  });
+
+  it("an old stored copy of a session file is not counted a second time", async () => {
+    const c = CASES[3]!;
+    const ts = new Date(Date.now() - 60_000).toISOString();
+    const copy = { ts, agent: "codex", sessionId: "made-up", model: MODEL, inputTokens: old(c), outputTokens: 50, cacheReadTokens: c.want.read, cacheWriteTokens: c.want.write, reasoningTokens: 0 };
+    const total = await inState([copy], (home, state) => {
+      const dir = join(home, ".codex", "sessions", "2026", "09", "01");
+      mkdirSync(dir, { recursive: true });
+      const rows = [
+        { timestamp: ts, type: "session_meta", payload: { id: "made-up" } },
+        { timestamp: ts, type: "turn_context", payload: { model: MODEL } },
+        { timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: c.native, last_token_usage: c.native } } },
+      ];
+      writeFileSync(join(dir, "rollout-2026-09-01T10-00-00-made-up.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const cli = new URL("../src/cli/ach.ts", import.meta.url).pathname;
+      const isBun = (process.versions as { bun?: string }).bun !== undefined;
+      const args = ["stats", "--days", "2", "--agent", "codex", "--json"];
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AGENTIC_CODING_HARNESS_STATE_DIR: state };
+      delete env.CODEX_HOME;
+      const out = execFileSync(process.execPath, isBun ? [cli, ...args] : ["--import", "tsx", cli, ...args], { env, encoding: "utf8" });
+      return (JSON.parse(out) as { total: { records: number } }).total;
+    });
+    // The stored copy wins, as before; it has no Codex counts beside it to correct it from.
+    assert.equal(total.records, 1);
   });
 });

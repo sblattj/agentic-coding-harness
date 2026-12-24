@@ -23,6 +23,7 @@ import { addKnownCost, compareCost, costTotal, unpricedNote } from "../src/core/
 import { RunRecordSchema, type RunRecord } from "../src/core/registry.ts";
 import type { AgentEvent } from "../src/core/types.ts";
 import { paceFromSamples } from "../src/core/usage-windows.ts";
+import { computeGlobalStats } from "../src/web/stats.ts";
 import { AtifWriter } from "../src/emitters/atif.ts";
 import { registerInspectTools } from "../src/mcp/tools-inspect.ts";
 
@@ -278,6 +279,26 @@ for (const c of CASES) {
     });
   });
 }
+
+it("an ATIF step whose usage is only partly priced says so", () => {
+  const usage = (cost?: number) => ({ type: "usage", usage: { agent: "claude", ...tok, ...(cost !== undefined ? { costUsd: cost } : {}) }, timestamp: NOW });
+  const step = (...costs: (number | undefined)[]) => {
+    const events = [{ type: "message", role: "assistant", text: "m", timestamp: NOW }, ...costs.map(usage)] as unknown as AgentEvent[];
+    return AtifWriter.fromEvents(events, { agent: "claude", version: "1", modelName: "m" }).toTrajectory().steps.at(-1)!.metrics;
+  };
+  assert.deepEqual([step(2, undefined).cost_usd, step(2, undefined).extra], [2, { cost_partial: true, unpriced_usages: 1 }]);
+  assert.deepEqual([step(2, 3).cost_usd, step(2, 3).extra], [5, undefined]);
+  assert.deepEqual([step(undefined).cost_usd, step(undefined).extra], [null, undefined]);
+});
+
+it("dash counts a credits-only run as missing from the dollar total, like /api/stats", () => {
+  const credits = runRecord(1, null, { agent: "kiro", totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, credits: 3 }, usage: { tokens: { available: false }, credits: { available: true, value: 3 }, usd: { available: false } } as unknown as RunRecord["usage"] });
+  const footer = (recs: RunRecord[]) => frame(recs, "/s", true, 240, false).split("\n").at(-1)!;
+  assert.match(footer([credits]), /cost n\/a \(\+1 unpriced\)/);
+  assert.match(footer([runRecord(2, 2), credits]), /cost \$2\.0000\S* \(partial, \+1 unpriced\)/);
+  assert.equal(computeGlobalStats([credits]).costUsd, null);
+  assert.equal(computeGlobalStats([runRecord(2, 2), credits]).unpricedRuns, 1);
+});
 
 describe("ach watch: one session, two models", () => {
   // Watch prices tokens itself, so an override file gives the made-up models their prices.

@@ -1931,7 +1931,8 @@ async function listGeminiChats(geminiDir: string): Promise<string[]> {
 
 /** Composite identity used to collapse the same logical record when it is
  * visible both in a machine transcript dir (scanAll) and in stateDir/raw
- * (legacy watch backfill): agent + session + model + day + token counts. */
+ * (legacy watch backfill): agent + session + model + day + token counts. Codex
+ * input is left out: a copy stored before 0.53.0 has the cache writes in it. */
 function dedupeKey(r: {
   agent?: string;
   sessionId?: string | null;
@@ -1948,7 +1949,7 @@ function dedupeKey(r: {
     r.sessionId ?? "",
     r.model ?? "",
     r.ts ?? "",
-    r.inputTokens,
+    r.agent === "codex" ? null : r.inputTokens,
     r.outputTokens,
     r.cacheReadTokens,
     r.cacheWriteTokens,
@@ -2366,7 +2367,7 @@ async function cmdStats(rest: string[], write: (chunk: string) => void = (chunk)
   });
   if (dims.unpricedModels.length > 0) {
     process.stderr.write(
-      `[warn] unpriced models (tokens counted, cost n/a and excluded from totals): ${dims.unpricedModels.join(", ")}\n`,
+      `[warn] models with unpriced usage (tokens counted, missing from cost totals): ${dims.unpricedModels.join(", ")}\n`,
     );
   }
   // Run records from the registry, honouring the full #26 [since, until) window.

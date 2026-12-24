@@ -75,6 +75,8 @@ Event: `codex exec --json` → `turn.completed` with `usage`.
 Codex path uses the one helper, `codexUncachedInput` in `src/core/normalize.ts`: the live stream,
 the session files, `ach audit` and the raw normalizer. Before 0.53.0 only the cache reads came
 out, so cache writes were counted (and priced) twice.
+`ach stats` corrects a usage line stored before that from the Codex counts kept in its `data`; a
+line without them, and a run record until `ach audit --fix`, keep the old number.
 
 **Rollout files (`~/.codex/sessions/**/rollout-*-<threadId>.jsonl`, #140/#142).** Two
 cumulative per-thread formats: legacy `token_usage_record.thread_token_usage` and modern

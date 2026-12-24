@@ -9,7 +9,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { normalizeAuto } from "./normalize.js";
+import { codexUncachedInput, normalizeAuto } from "./normalize.js";
 import type { CanonicalTokenRecord } from "./types.js";
 import { homeDir } from "./home.js";
 
@@ -159,6 +159,23 @@ function agentFromPath(relPath: string): string | undefined {
 }
 
 /** Map a driver NDJSON event line to a canonical record, or null. */
+/**
+ * Codex usage lines written before 0.53.0 still have the cache writes inside
+ * `inputTokens`. The line keeps Codex's own counts in `data`, so the right number
+ * is recomputed from them. Only the exact old value is replaced.
+ */
+function storedInputTokens(line: Record<string, unknown>, usage: CanonicalTokenRecord): number | undefined {
+  const stored = usage.inputTokens;
+  if ((usage.agent ?? line.agent) !== "codex") return stored;
+  const data = line.data as { usage?: unknown } | null | undefined;
+  const native = (data?.usage ?? data) as Record<string, unknown> | null | undefined;
+  const input = native?.input_tokens;
+  const written = native?.cache_write_input_tokens;
+  const read = native?.cached_input_tokens ?? 0;
+  if (typeof input !== "number" || typeof written !== "number" || typeof read !== "number") return stored;
+  return stored === Math.max(0, input - read) ? codexUncachedInput(input, read, written) : stored;
+}
+
 function fromEventLine(line: Record<string, unknown>, fallbackAgent: string): CanonicalTokenRecord | null {
   const type = line.type;
   const ts = typeof line.timestamp === "number" ? line.timestamp : Date.now();
@@ -176,7 +193,7 @@ function fromEventLine(line: Record<string, unknown>, fallbackAgent: string): Ca
       model: usage.model,
       sessionId: typeof line.sessionId === "string" ? line.sessionId : undefined,
       timestamp: ts,
-      inputTokens: usage.inputTokens ?? Math.max(0, (usage.promptTokens ?? 0) - cached),
+      inputTokens: storedInputTokens(line, usage) ?? Math.max(0, (usage.promptTokens ?? 0) - cached),
       outputTokens: usage.outputTokens ?? usage.completionTokens ?? 0,
       cacheReadTokens: usage.cacheReadTokens ?? cached,
       cacheWriteTokens: usage.cacheWriteTokens ?? 0,

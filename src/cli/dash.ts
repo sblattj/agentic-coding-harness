@@ -66,24 +66,17 @@ function usdUnavailable(rec: RunRecord): boolean {
 }
 
 /**
- * How many runs a cost total covers and how many of them used tokens nothing
- * could price. Kiro credits runs are not unpriced: they bill credits.
+ * How many runs a cost total covers and how many of them have no dollar cost
+ * (credits-only runs included), the same count `/api/stats` gives. A run with no
+ * totals yet has nothing to add and is not counted.
  */
 function pricedAmong(recs: RunRecord[]): { count: number; unpriced: number } {
   let count = 0;
   let unpriced = 0;
   for (const r of recs) {
-    const t = r.totals;
-    if (t === undefined) continue;
-    if (!usdUnavailable(r)) {
-      count++;
-      continue;
-    }
-    if (tokensUnavailable(r) || t.credits !== undefined || r.usage?.credits?.available === true) continue;
-    if (t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens > 0) {
-      count++;
-      unpriced++;
-    }
+    if (r.totals === undefined) continue;
+    count++;
+    if (usdUnavailable(r)) unpriced++;
   }
   return { count, unpriced };
 }

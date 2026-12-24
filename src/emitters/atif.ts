@@ -55,6 +55,7 @@ export interface AtifStepMetrics {
   cached_tokens: number;
   /** Null when the step used a model and none of its usage states a cost. */
   cost_usd: number | null;
+  /** Holds `cost_partial` and `unpriced_usages` when only some of the step's usage states a cost. */
   extra?: Record<string, unknown>;
 }
 
@@ -421,13 +422,15 @@ export class AtifWriter {
   }
 
   private draftToStep(draft: StepDraft, stepId: number): AtifStep {
+    const cost = costTotal(round6(draft.metrics.cost_usd ?? 0), draft.usages, draft.unpricedUsages);
     const metrics: AtifStepMetrics = {
       prompt_tokens: draft.metrics.prompt_tokens,
       completion_tokens: draft.metrics.completion_tokens,
       cached_tokens: draft.metrics.cached_tokens,
-      cost_usd: costTotal(round6(draft.metrics.cost_usd ?? 0), draft.usages, draft.unpricedUsages).costUsd,
+      cost_usd: cost.costUsd,
     };
     if (draft.metrics.extra) metrics.extra = draft.metrics.extra;
+    if (cost.costPartial) metrics.extra = { ...metrics.extra, cost_partial: true, unpriced_usages: draft.unpricedUsages };
     const step: AtifStep = {
       step_id: stepId,
       timestamp: toIso(draft.timestamp),
