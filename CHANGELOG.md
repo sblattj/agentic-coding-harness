@@ -4,6 +4,20 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- A background `ach workflow` whose worker ended before it started the run is shown as failed, with the reason from its log, by `ach workflow status` and MCP `harness_workflow_status`. Both said `queued` forever. `ach workflow cancel` now says at once that such a run has stopped, instead of waiting 10 seconds. A worker that is only slow to start stays `queued`, and a run saved by an older version is never called dead. (#354)
+- A reader that closes early, as in `ach workflow status <id> --json | head -1`, ends the command quietly. It printed a stack trace and exited 1, in every command that prints to a pipe. A command that has already finished keeps its own exit code. One that is still at work, such as `ach watch` or a foreground workflow, stops the way it does on SIGTERM: the workflow is saved as cancelled and exits 130, without a message. Any other write error, such as a full disk, is still reported, and now stops the child processes too. (#354)
+- The settings saved in a workflow's `run.json` are the ones it used. With the judge off, `config.judge` is left out. `config.effort` no longer says `medium` when every panel model ran at another effort. Which model and effort a run uses has not changed. (#354)
+
+### Changed
+
+What a script that reads workflow runs may notice:
+
+- A run whose worker never started it has `state: "error"`, `error` and `exitCode: 1` in `status --json`, where it had `queued`. A run that broke off midway keeps `state: "running"`. Both have the new field `live.failure`, and `ach workflow status` exits 1 for them, where it exited 0. A queued run now has `live` too.
+- `config.judge` is missing in a run with the judge off and in a smoke test alone, and `config.effort` when the panel models of a prompt run used several efforts and none was the default. Runs saved by older versions open as before.
+- A background run has one more file, `launch.json`.
+
 ## [0.54.1] - 2026-12-27
 
 ### Fixed

@@ -8,9 +8,10 @@ import { HarnessError } from "../core/types.ts";
 import { answerParser, choiceFields, disagreementLines, disagreementSection, isValid, tallyAnswers, type Tally } from "./answers.ts";
 import { CHECK_PICTURE, checkCode, checkPassed, checkPrompt, codePicture } from "./check.ts";
 import {
-  answerFile, memberId, resolveMembers, stepOptionsSchema,
-  type ResolvedConfig, type ResolvedMember, type StepOptions,
+  answerFile, memberId, resolveMembers, savedConfig, stepOptionsSchema,
+  type ResolvedConfig, type ResolvedMember, type SavedConfig, type StepOptions,
 } from "./config.ts";
+import { DEFAULT_JUDGE } from "./settings.ts";
 import { abortable } from "./wait.ts";
 import { PROBE_TOOL } from "./deny.ts";
 import { fixtureSchema, promptTooLong, runHost, type Fixture, type FixtureReply, type HostResult, type Observed, type Tokens } from "./hosts.ts";
@@ -20,7 +21,7 @@ import {
   type Attachment, type CollectedFiles,
 } from "./workspace.ts";
 import { fileLines, filesNote, tellMainApart, withSavedPaths, type Place } from "./saved-files.ts";
-import { memberLife, progressMs, runLife, savedFolder } from "./live.ts";
+import { memberLife, progressMs, runLife, savedFolder, type RunLife } from "./live.ts";
 
 export interface StartOptions {
   script?: string;
@@ -70,7 +71,7 @@ export interface WorkflowRun {
   runDir: string;
   cwd: string;
   script?: string;
-  config: ResolvedConfig;
+  config: SavedConfig;
   panel: ResolvedMember[];
   options: Omit<StartOptions, "prompt">;
   /** A prompt run's input, as saved when the run was made. */
@@ -184,7 +185,7 @@ export function prepareRun(config: ResolvedConfig, options: StartOptions, warnin
     input = { sha256: createHash("sha256").update(prompt).digest("hex"), attachments };
   }
   const run: WorkflowRun = {
-    id, runDir, cwd: process.cwd(), script, config, panel: config.panel, options: saved, ...(input ? { prompt: input } : {}),
+    id, runDir, cwd: process.cwd(), script, config: savedConfig(config, script !== undefined ? "script" : prompt !== undefined ? "prompt" : "smoke"), panel: config.panel, options: saved, ...(input ? { prompt: input } : {}),
     ...(warnings.length ? { warnings } : {}),
     state: "queued", phase: null, createdAt: Date.now(), steps: [],
   };
@@ -192,10 +193,17 @@ export function prepareRun(config: ResolvedConfig, options: StartOptions, warnin
   return run;
 }
 
-/** For status: a worker that finished between the read and the look is done, not gone. */
-export function readRunForStatus(root: string, id: string): WorkflowRun {
+/**
+ * The record with what is known of its worker, looked at once. A worker that
+ * finished between the read and the look is done, not gone: what a gone process
+ * saved can't change any more, so the second read is the last word.
+ */
+export function readRunWithLife(root: string, id: string): { run: WorkflowRun; life?: RunLife } {
   const run = readRun(root, id);
-  return runLife(run)?.worker === "gone" ? readRun(root, id) : run;
+  const life = runLife(run);
+  if (life?.worker !== "gone") return { run, life };
+  const last = readRun(root, id);
+  return { run: last, life: runLife(last) };
 }
 
 export function readRun(root: string, id: string): WorkflowRun {
@@ -328,8 +336,8 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
     mkdirSync(answersDir, { mode: 0o700, recursive: true });
     writeFileSync(join(path, "prompt.txt"), prompt, { mode: 0o600 });
     const members = Object.fromEntries(panel.map((member) => [memberId(member), makeMember(member)]));
-    const judge = resolveMembers(run.config, [options.judge ?? run.config.judge], options)[0]!;
     const noJudge = !judgeOnly && run.config.judgeOff === true && options.judge === undefined;
+    const judge = resolveMembers(run.config, [options.judge ?? run.config.judge ?? DEFAULT_JUDGE], options)[0]!;
     const step: WorkflowStep = {
       number, phase: run.phase, startedAt: Date.now(), kind: probe ? "smoke" : judgeOnly ? "judge" : "agent", members,
       ...(probe || noJudge ? {} : { judge: makeMember(judge) }),

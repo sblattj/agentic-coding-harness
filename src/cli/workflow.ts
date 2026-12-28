@@ -9,12 +9,13 @@ import { promptTooLong } from "../workflow/hosts.ts";
 import { listModels, resolutionLines, resolveModelNames, type HostModels } from "../workflow/models.ts";
 import { BUILT_IN_SET, DEFAULT_JUDGE, formatMember, memberId, parseWorkflowValue, type Member, type WorkflowKey } from "../workflow/settings.ts";
 import { attachmentNote, checkAttachments } from "../workflow/workspace.ts";
-import { executeRun, prepareRun, readRun, readRunForStatus, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
+import { executeRun, prepareRun, readRun, readRunWithLife, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
 import { fileLines } from "../workflow/saved-files.ts";
-import { judgeLife, runLife, savedFolder, seconds, withLife } from "../workflow/live.ts";
+import { judgeLife, savedFolder, saveLaunch, seconds, withLife, type RunLife } from "../workflow/live.ts";
 import { smokeTable } from "../workflow/report.ts";
 import { PROBE_TOOL } from "../workflow/deny.ts";
 import { selfArgv } from "./queue.ts";
+import { stdoutReaderGone } from "./stdio-flush.ts";
 
 export const WORKFLOW_HELP = `Usage: ach workflow --prompt <text> [options]
        ach workflow --prompt-file <path or -> [options]
@@ -198,6 +199,7 @@ export async function startWorkflow(
       child.once("spawn", ready);
       child.once("error", fail);
     });
+    saveLaunch(run.runDir, child.pid!, writeJson);
     child.unref();
     return run;
   } catch (error) {
@@ -222,15 +224,17 @@ export async function workflowWorker(root: string, id: string): Promise<number> 
 
 export async function cancelWorkflow(root: string, id: string): Promise<WorkflowRun> {
   let run = requestCancel(root, id);
-  if (runLife(run)?.worker === "gone" && runLife(run = readRun(root, id))?.worker === "gone") {
-    throw new Error(`Workflow ${id} has already stopped: its worker process is gone`);
-  }
   const deadline = Date.now() + 10_000;
-  while (!terminal(run) && Date.now() < deadline) {
+  for (let nextLook = 0; !terminal(run); run = readRun(root, id)) {
+    if (Date.now() >= nextLook) {
+      const { run: last, life } = readRunWithLife(root, id);
+      if (terminal(last)) return last;
+      if (life?.failure !== undefined) throw new HarnessError(`Workflow ${id} has already stopped. ${life.failure}`, "WORKFLOW_GONE", 1);
+      nextLook = Date.now() + 500;
+    }
+    if (Date.now() >= deadline) throw new HarnessError(`Workflow ${id} has not acknowledged cancellation`, "WORKFLOW_CANCEL", 1);
     await delay(30);
-    run = readRun(root, id);
   }
-  if (!terminal(run)) throw new Error(`Workflow ${id} has not acknowledged cancellation`);
   return run;
 }
 
@@ -238,15 +242,19 @@ function panelLabel(run: WorkflowRun): string {
   return run.panel.map(({ host, model, effort }) => `${host}:${model} (${effort})`).join(", ");
 }
 
-function printStatus(run: WorkflowRun): void {
-  const life = runLife(run);
+function printStatus(run: WorkflowRun, life: RunLife | undefined): void {
+  const queued = run.state === "queued";
   const gone = life?.worker === "gone";
   const silent = life?.worker === "unknown" && life.workerSilentMs !== undefined;
-  const until = gone || silent ? run.worker!.aliveAt : Date.now();
+  const until = !queued && (gone || silent) ? run.worker!.aliveAt : Date.now();
   const elapsed = Math.max(0, (run.finishedAt ?? until) - (run.startedAt ?? run.createdAt));
-  console.log(`Workflow ${run.id}: ${gone ? "stopped" : silent ? "no sign of life" : run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
+  console.log(`Workflow ${run.id}: ${gone ? queued ? "failed" : "stopped" : silent && !queued ? "no sign of life" : run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
   console.log(`Panel: ${panelLabel(run)}`);
-  if (gone) console.log(`The worker process is gone. It last said it was alive ${seconds(Date.now() - run.worker!.aliveAt)} ago, and nothing more will come.`);
+  if (queued) {
+    if (gone) console.log(`${life.failure}. Nothing more will come.`);
+    else if (silent) console.log(`The worker has not started the run ${seconds(life.workerSilentMs!)} after its launch. It is very slow, or gone since a restart.`);
+    else if (life?.worker === "unknown") console.log("The record does not say which process here will do the work, so ach can't tell if it is still there.");
+  } else if (gone) console.log(`The worker process is gone. It last said it was alive ${seconds(Date.now() - run.worker!.aliveAt)} ago, and nothing more will come.`);
   else if (silent) console.log(`The worker has given no sign of life for ${seconds(life.workerSilentMs!)}. It is stuck, or gone since a restart.`);
   for (const step of run.steps) {
     console.log(`Step ${step.number} · ${step.phase ?? "—"}`);
@@ -335,10 +343,10 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
       throw new HarnessError(`Expected ach workflow ${verb} <id> [--run-dir <path>]`, "USAGE", 2);
     }
     const { runDir } = resolveWorkflowConfig(config, flags);
-    const run = verb === "status" ? readRunForStatus(runDir, id) : await cancelWorkflow(runDir, id);
-    if (values.json) process.stdout.write(JSON.stringify(withLife(run)) + "\n");
-    else printStatus(run);
-    return verb === "status" ? run.exitCode ?? 0 : 0;
+    const { run, life }: { run: WorkflowRun; life?: RunLife } = verb === "status" ? readRunWithLife(runDir, id) : { run: await cancelWorkflow(runDir, id) };
+    if (values.json) process.stdout.write(JSON.stringify(withLife(run, life)) + "\n");
+    else printStatus(run, life);
+    return verb === "status" ? run.exitCode ?? (life?.failure === undefined ? 0 : 1) : 0;
   }
   if (verb === "models") {
     if (id !== undefined || Object.keys(values).some((key) => !["json", "mock", "fixture"].includes(key))) throw usage("Expected ach workflow models [--json]");
@@ -400,6 +408,6 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
   console.log(`Run ID: ${run.id}`);
   console.log(`Artifacts: ${run.runDir}`);
   if (!values.background) console.log(`Report: ${join(run.runDir, "report.html")}`);
-  if (run.error) console.error(run.error);
+  if (run.error && !(run.state === "cancelled" && stdoutReaderGone())) console.error(run.error);
   return run.exitCode ?? 0;
 }

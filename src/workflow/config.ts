@@ -5,7 +5,7 @@ import { homeDir } from "../core/home.ts";
 import { stateDir } from "../core/store.ts";
 import { HarnessError } from "../core/types.ts";
 import {
-  BUILT_IN_SET, DEFAULT_JUDGE, DEFAULT_PANEL, effortSchema, formatMember, memberId, memberSchema, panelSchema, parseWorkflowValue, wallMinutesSchema,
+  BUILT_IN_SET, DEFAULT_EFFORT, DEFAULT_JUDGE, DEFAULT_PANEL, effortSchema, formatMember, memberId, memberSchema, panelSchema, parseWorkflowValue, wallMinutesSchema,
   WORKFLOW_KEYS, workflowConfigSchema, workflowEnvName,
   type Member, type WorkflowAccess, type WorkflowConfig, type WorkflowKey,
 } from "./settings.ts";
@@ -40,6 +40,21 @@ export interface ResolvedConfig {
   access?: WorkflowAccess;
   check: boolean;
   apiKeys: boolean;
+}
+
+/** What run.json keeps, and all a worker reads. Older runs have every field. */
+export type SavedConfig = Omit<ResolvedConfig, "judge" | "effort"> & Partial<Pick<ResolvedConfig, "judge" | "effort">>;
+
+/**
+ * Only settings the run uses. A smoke test alone has no judge. `effort` is a
+ * default: a script's steps can still take it, but with no script every panel
+ * model's own effort is known by now.
+ */
+export function savedConfig(config: ResolvedConfig, kind: "script" | "prompt" | "smoke"): SavedConfig {
+  const { judge, effort, ...rest } = config;
+  const used = new Set(config.panel.map((member) => member.effort));
+  const shown = kind === "script" || used.has(effort) ? effort : used.size === 1 ? [...used][0] : undefined;
+  return { ...rest, ...(config.judgeOff || kind === "smoke" ? {} : { judge }), ...(shown === undefined ? {} : { effort: shown }) };
 }
 
 /** Where each value came from: flag, env:<NAME>, file:<path> or default. */
@@ -78,7 +93,7 @@ function override<T extends string | number>(value: T | Record<string, T> | unde
   return value[memberId(member)];
 }
 
-export function resolveMembers(config: Pick<ResolvedConfig, "wallMinutes" | "effort">, members: readonly Member[], opts: StepOptions = {}): ResolvedMember[] {
+export function resolveMembers(config: Pick<SavedConfig, "wallMinutes" | "effort">, members: readonly Member[], opts: StepOptions = {}): ResolvedMember[] {
   const ids = new Set<string>();
   return members.map((member) => {
     // The run directory must also work on case-insensitive filesystems.
@@ -87,7 +102,7 @@ export function resolveMembers(config: Pick<ResolvedConfig, "wallMinutes" | "eff
     ids.add(file);
     return {
       ...member,
-      effort: override(opts.effort, member) ?? member.effort ?? config.effort,
+      effort: override(opts.effort, member) ?? member.effort ?? config.effort ?? DEFAULT_EFFORT,
       wallMinutes: override(opts.wallMinutes, member) ?? member.wallMinutes ?? config.wallMinutes,
     };
   });
@@ -160,7 +175,7 @@ export function resolveWorkflowSettings(
   apply(resolvePaths(envValues(env), process.cwd()), (key) => `env:${workflowEnvName(key)}`);
   apply(resolvePaths(workflowConfigSchema.parse(flags), process.cwd()), () => "flag");
 
-  const settings = { effort: merged.effort ?? "medium" as const, wallMinutes: merged.wallMinutes ?? 30 };
+  const settings = { effort: merged.effort ?? DEFAULT_EFFORT, wallMinutes: merged.wallMinutes ?? 30 };
   const fromEnv = Boolean(env.AGENTIC_CODING_HARNESS_STATE_DIR);
   const root = fromEnv ? stateDir() : configuredStateDir?.path ?? stateDir();
   if (merged.runDir === undefined && (fromEnv || configuredStateDir)) {

@@ -40,9 +40,61 @@ export function trackStdioBackpressure(streams: Stdio[] = defaultStreams()): voi
   }
 }
 
+/** Streams that failed: nothing queued on them will ever drain. */
+const broken = new WeakSet<Stdio>();
+
+/** What SIGTERM does, for a command that cleans up on it. False: nothing listens. */
+const stopAsAsked = (): boolean => process.emit("SIGTERM", "SIGTERM");
+
+/** Whatever code the command ends with on its way out, it failed. */
+const failAtExit = (): void => { process.once("exit", () => { process.exitCode = 1; }); };
+
+/** The code the command chose, once it is only waiting for its output to go out. */
+let chosenCode: number | undefined;
+let readerGone = false;
+
+/** Whoever read stdout closed it: nobody waits for a closing message. */
+export const stdoutReaderGone = (): boolean => readerGone;
+
+/**
+ * Call once at CLI start. A reader that closes early (`ach ... --json | head -1`)
+ * has what it wanted: end the command without a word, with its own exit code if
+ * it was done. Any other write error, such as a full disk, is reported and fails
+ * the command. One that cleans up on SIGTERM (watch, web, a foreground workflow
+ * and its child processes) does so in both cases.
+ */
+export function handleStdioErrors({ stdout = process.stdout, stderr = process.stderr, exit = (code) => process.exit(code), stop = stopAsAsked, fail = failAtExit }: {
+  stdout?: Stdio; stderr?: Stdio; exit?: (code: number) => void; stop?: () => boolean; fail?: () => void;
+} = {}): void {
+  let ended = false;
+  const failed = (): void => {
+    ended = true;
+    fail();
+    if (!stop()) exit(1);
+  };
+  stdout.on("error", (error: NodeJS.ErrnoException) => {
+    broken.add(stdout);
+    if (ended) return;
+    if (error.code === "EPIPE") {
+      ended = readerGone = true;
+      // A command that has just printed its last line chooses its code first;
+      // one that has just begun its work may only now listen for the stop.
+      if (!stop()) setImmediate(() => { if (!stop()) exit(chosenCode ?? 0); });
+      return;
+    }
+    stderr.write(`harness: cannot write the output: ${error.message}\n`);
+    failed();
+  });
+  stderr.on("error", (error: NodeJS.ErrnoException) => {
+    broken.add(stderr);
+    // Nobody reads the messages; the output may still have a reader.
+    if (error.code !== "EPIPE" && !ended) failed();
+  });
+}
+
 function waitForDrain(stream: Stdio): Promise<void> {
   return new Promise<void>((resolve) => {
-    if (stream.destroyed || stream.writableEnded) return resolve();
+    if (broken.has(stream) || stream.destroyed || stream.writableEnded) return resolve();
     const needsDrain = pending.get(stream) === true || stream.writableNeedDrain === true;
     const done = (): void => {
       stream.off("drain", onDrain);
@@ -65,7 +117,7 @@ function waitForDrain(stream: Stdio): Promise<void> {
   }).then(() => new Promise<void>((resolve) => {
     // Belt and braces for Node: an empty write's callback runs after every
     // previously queued chunk has been handed to the OS.
-    if (stream.destroyed || stream.writableEnded) return resolve();
+    if (broken.has(stream) || stream.destroyed || stream.writableEnded) return resolve();
     try {
       stream.write("", () => resolve());
     } catch {
@@ -81,6 +133,7 @@ export async function flushStdio(streams: Stdio[] = defaultStreams()): Promise<v
 
 /** Flush stdout/stderr, then process.exit(code). Use for every forced exit. */
 export async function flushAndExit(code: number): Promise<never> {
+  chosenCode = code;
   try {
     await flushStdio();
   } finally {

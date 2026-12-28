@@ -16,6 +16,7 @@ const MAX_WALL_MINUTES = 2_147_483_647 / 60_000;
 
 const pathString = z.string().min(1);
 export const effortSchema = z.enum(EFFORT_LEVELS);
+export const DEFAULT_EFFORT = "medium" satisfies z.infer<typeof effortSchema>;
 export const wallMinutesSchema = z.number().positive().max(MAX_WALL_MINUTES);
 export const memberSchema = z.strictObject({
   host: z.enum(WORKFLOW_HOSTS),

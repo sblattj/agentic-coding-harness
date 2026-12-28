@@ -87,7 +87,7 @@ ach workflow status <id>
 ach workflow cancel <id>
 ```
 
-Foreground runs print phase and member progress. While a model runs, one line a minute says how long it has been running and when it last printed something, or `quiet` when it printed nothing for a minute. Background runs print their ID and artifact directory immediately, and the same lines go to `worker.log`. Use the same config or `--run-dir` with `status` and `cancel`. `status` shows the same per running model. If the worker process is gone, the run and its models are `stopped`, not running; if it is there but has given no sign of life for a minute, `status` says that instead of `running`. In a run saved by an older ach the last activity is `unknown`. Quiet is not an error: a model can think for minutes without printing. The `status --json` option prints the full run snapshot. While the run is going it also has `live`, worked out when you ask: `worker` (`alive`, `gone` or `unknown`) and, for each running member, `activity` (`active`, `quiet`, `stopped` or `unknown`), `elapsedMs` and, while the worker is alive, `quietMs`. The status command reports the stored exit code for a finished run.
+Foreground runs print phase and member progress. While a model runs, one line a minute says how long it has been running and when it last printed something, or `quiet` when it printed nothing for a minute. Background runs print their ID and artifact directory immediately, and the same lines go to `worker.log`. Use the same config or `--run-dir` with `status` and `cancel`. `status` shows the same per running model. If the worker process is gone, the run and its models are `stopped`, not running; if it is there but has given no sign of life for a minute, `status` says that instead of `running`. A background run whose worker ended before it started is `failed`, with the reason from `worker.log`; one whose worker is only slow stays `queued`. In a run saved by an older ach the last activity is `unknown`, and so is the worker of a queued one, or, on Linux, of one started under another host name or in another container: `status` says so and does not call it dead. Quiet is not an error: a model can think for minutes without printing. The `status --json` option prints the full run snapshot. Until the run ends it also has `live`, worked out when you ask: `worker` (`alive`, `gone` or `unknown`) and, for each running member, `activity` (`active`, `quiet`, `stopped` or `unknown`), `elapsedMs` and, while the worker is alive, `quietMs`. When the worker is gone, `live.failure` says why the run will never finish; a run that never started then has the state `error`, and one that broke off keeps `running`. The status command reports the stored exit code for a finished run, 1 when the worker is gone, and 0 otherwise.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -216,7 +216,8 @@ A smoke probe uses `smoke` regardless of its step number. Adding a probe before 
 
 ```text
 <runDir>/<id>/
-  run.json                  Resolved config, phase, states, hashes and timings
+  run.json                  The settings used, phase, states, hashes and timings
+  launch.json               The background worker's process
   events.jsonl              Phase, step and member transitions
   worker.log                Background console output
   report.html               Standalone comparison with token counts and wall time
@@ -236,6 +237,8 @@ A smoke probe uses `smoke` regardless of its step number. Adding a probe before 
     judge.json
     <host>-<model>.transcript.jsonl
 ```
+
+`config` in `run.json` holds the settings the run used. `judge` is left out when the judge is off and for a smoke test alone. `effort` is about the panel: the default effort if a panel model ran at it, or else the one effort they all ran at; when they ran at several others it is left out. The judge has its own effort, in `judge` and in the step. In a script run `effort` is always the default, because a step can name more models. Each model's own effort is in `panel` and in the steps.
 
 The answer JSON records the parsed value when valid, the member state, and the SHA-256 of the actual sent prompt. Provider transcripts and raw answers may contain your prompt or model output. Step logs include separate judge timings and token usage. The smoke step also writes `smoke.txt`.
 

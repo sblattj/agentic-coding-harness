@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { applyConfig, cmdConfig, cmdProfiles, CONFIG_USAGE, PROFILES_USAGE, configuredCapturePolicy, loadedAlertRules, parseArgs, profileRecord, takeConfigFlag, takeResolution, type OptionTable } from "./config.ts";
 import { parseCaptureMode } from "../core/capture.ts";
 import { fileURLToPath } from "node:url";
-import { flushAndExit, trackStdioBackpressure } from "./stdio-flush.ts";
+import { flushAndExit, handleStdioErrors, trackStdioBackpressure } from "./stdio-flush.ts";
 import {
   AcpMcpServerSchema,
   EFFORT_LEVELS,
@@ -3107,6 +3107,7 @@ if (invokedAsCli()) {
   // Piped stdout is asynchronous: remember backpressure so the forced exit
   // below waits for queued output to drain instead of truncating it (#128).
   trackStdioBackpressure();
+  handleStdioErrors();
   main(process.argv.slice(2))
     .catch((err: unknown) => {
       if (err instanceof HarnessError) {
