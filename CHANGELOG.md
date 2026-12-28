@@ -4,12 +4,14 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-27
+
 ### Fixed
 
-- `ach workflow` records the effort Claude really used, from Claude's own session file for that run. When that file can't be found for sure, the record and the report say `not reported`. Before, the effort was missing without a word. Another model that Claude used, such as a small one for web search, is listed apart, with its number of web searches when Claude gives it.
-- A running `ach workflow` shows a sign of life. The log has one line a minute per running model with the time so far and when it last printed something, and `ach workflow status` shows the same. A silent model is called `quiet`. When the worker process is gone, `status` says `stopped`, and `cancel` says so at once; `status` used to say `running` forever.
-- Answers of `ach workflow --prompt --files` point at the saved files, not at a work folder that is already deleted. A path to something that was not saved is marked `(not saved)`. The model's exact text is kept next to it as `<host>-<model>.raw.md`.
-- The files of a prompt run are listed as the main result and the extras, in `run.json`, the output, `status`, the report and below the answer. All files are still kept, in the same place. When nothing tells which file is the main one, ach says so and lists them all. It also says when a model left no files, and which ones were not saved.
+- `ach workflow` records the effort Claude really used, from Claude's own session file for that run. When that file can't be found for sure, the record and the report say `not reported`. Before, the effort was missing without a word. Another model that Claude used, such as a small one for web search, is listed apart, with its number of web searches when Claude gives it. (#350)
+- A running `ach workflow` shows a sign of life. The log has one line a minute per running model with the time so far and when it last printed something, and `ach workflow status` shows the same. A silent model is called `quiet`. When the worker process is gone, `status` says `stopped`, and `cancel` says so at once; `status` used to say `running` forever. (#350)
+- Answers of `ach workflow --prompt --files` point at the saved files, not at a work folder that is already deleted. A path to something that was not saved is marked `(not saved)`. The model's exact text is kept next to it as `<host>-<model>.raw.md`. (#350)
+- The files of a prompt run are listed as the main result and the extras, in `run.json`, the output, `status`, the report and below the answer. All files are still kept, in the same place. When nothing tells which file is the main one, ach says so and lists them all. It also says when a model left no files, and which ones were not saved. (#350)
 
 ### Changed
 
