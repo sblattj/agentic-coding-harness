@@ -33,18 +33,23 @@ function names(folder: string): string[] {
 /** Whether a name that stops at `at` is whole there: `page.html` is not in `page.html.bak`. */
 function endsAt(text: string, at: number, name: string): boolean {
   if (/^\\["'`nrt]/.test(text.slice(at, at + 2))) return true;
+  // The end of `_path_` or `~~path~~`.
+  if (/^(?:_{1,3}|~~)(?![\p{L}\p{N}_~/\\-]|\.[\p{L}\p{N}])/u.test(text.slice(at, at + 8))) return true;
   const rest = /^\.*/.exec(text.slice(at, at + 8))![0].length;
   const next = String.fromCodePoint(text.codePointAt(at + rest) ?? 32);
   if (rest > 0) return !/[\p{L}\p{N}_-]/u.test(next);
   // Prose without spaces can follow a file name directly, but then the name has an extension.
   return !(/\.\w+$/.test(name) ? /[\w/\\%+~@=$-]/ : /[\p{L}\p{N}_/\\%+~@=$-]/u).test(next);
 }
-/** Whether nothing more of a path follows a slash that ends at `at`. */
+/**
+ * Whether nothing more of a path follows a slash that ends at `at`. A symbol that can start a name,
+ * such as an opening bracket, `~` or `-`, goes on with the path. `{a,b}` and `*` stand for several files.
+ */
 const slashEndsAt = (text: string, at: number): boolean => at >= text.length
-  || /^(?:\s|(?![[({<_\-.#@%&/\\])\p{P}|[`<>|{~]|\\["'`nrt]|\.+(?![\p{L}\p{N}_/.-]))/u.test(text.slice(at, at + 8));
+  || /^(?:\s|(?![[({<_\-.#@%&/\\!]|\p{Ps}|\p{Pi}|\p{Pd})\p{P}|(?!-)[!\p{Pd}](?![\p{L}\p{N}])|(?![-([{])[\p{Ps}\p{Pi}\p{Pd}](?![^\s/]*[./][\p{L}\p{N}])|~~(?![\p{L}\p{N}])|[`<>|]|\{[^{}\s/]*,[^{}\s]*\}|\\["'`nrt]|\.+(?![\p{L}\p{N}_/.-]))/u.test(text.slice(at, at + 200));
 
 /** The spellings of one path. `saved` is undefined for a file that was left out. */
-interface Target { spellings: string[]; saved: string | undefined }
+interface Target { path: string; spellings: string[]; saved: string | undefined }
 
 function targets({ files, skipped = [] }: Place): Target[] {
   const all = new Map<string, string | undefined>(files);
@@ -57,7 +62,7 @@ function targets({ files, skipped = [] }: Place): Target[] {
     }
   }
   for (const path of skipped) if (!all.has(path)) all.set(path, undefined);
-  return [...all].map(([path, copy]) => ({ spellings: spellings(path), saved: copy }));
+  return [...all].map(([path, copy]) => ({ path, spellings: spellings(path), saved: copy }));
 }
 
 /** The longest known path written at `at`. A trailing slash belongs to it. `saved` is undefined for a file that was left out. */
@@ -66,8 +71,8 @@ function known(text: string, at: number, candidates: readonly Target[]): { end: 
   for (const { spellings: written, saved } of candidates) for (const one of written) {
     if (!text.startsWith(one, at)) continue;
     const end = at + one.length, slash = text[end] === "/" && slashEndsAt(text, end + 1);
-    // `Final plan.html` is another file than the folder `Final`.
-    if (!slash && !/\.\w+$/.test(one) && /^(?: [\p{L}\p{N}_()-]+){1,4}\.\w/u.test(text.slice(end, end + 100))) continue;
+    // `Final plan.html` is another file than the folder `Final`. In `out and index.html` or `out in 2.5 s` the folder is meant.
+    if (!slash && !/\.\w+$/.test(one) && /^ (?:[\p{L}\p{N}_-]+|\(\d+\))\.[A-Za-z]\w/u.test(text.slice(end, end + 100))) continue;
     if ((slash || endsAt(text, end, one)) && end > (best?.end ?? -1)) best = { end, saved };
   }
   return best;
@@ -108,7 +113,8 @@ function codeMap(text: string): (at: number) => boolean {
   const code = new Uint8Array(text.length);
   let fence: string | undefined, at = 0;
   for (const line of text.split("\n")) {
-    const mark = /^(?:[ \t>]|[-*+] |\d+[.)] )*(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
+    // A fence can open in a list item. A list line inside the block is code, so it can't close it.
+    const mark = (fence === undefined ? /^(?:[ \t>]|[-*+] |\d+[.)] )*(`{3,}(?=[^`]*$)|~{3,})(.*)$/ : /^[ \t>]*(`{3,}|~{3,})(.*)$/).exec(line);
     if (fence !== undefined || mark) code.fill(1, at, at + line.length);
     if (fence === undefined && mark) fence = mark[1];
     else if (fence !== undefined && mark && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === "") fence = undefined;
@@ -172,9 +178,9 @@ export function withSavedPaths(text: string, places: readonly Place[]): string {
     const inLink = !inCode(from) && /\]\(<?$/.test(text.slice(Math.max(0, from - 3), from));
     const write = (path: string): string => inLink || scheme !== "" ? encoded(path) : path;
     const rest = at + hit.name.length;
-    const whole = text[rest] !== "/" || slashEndsAt(text, rest + 1);
-    const found = !whole ? known(text, rest + 1, hit.files)
-      : hit.place.saved !== undefined ? { end: rest, saved: hit.place.saved } : undefined;
+    const file = text[rest] === "/" ? known(text, rest + 1, hit.files) : undefined;
+    const whole = file === undefined && (text[rest] !== "/" || slashEndsAt(text, rest + 1));
+    const found = file ?? (whole && hit.place.saved !== undefined ? { end: rest, saved: hit.place.saved } : undefined);
     if (found?.saved !== undefined) {
       out += write(found.saved);
       at = found.end;
@@ -184,8 +190,15 @@ export function withSavedPaths(text: string, places: readonly Place[]): string {
     const { end, mark } = unsaved(text, from, at, inLink, found?.end ?? rest);
     // `a//b`, `a/../b` and `my\ page.html` are other ways to write a saved path.
     const written = text.slice(rest + 1, end), escaped = written.includes("\\ ");
-    const [, path = "", position = ""] = /^(.*?)((?::\d+)*|[#?].*)$/s.exec(written) ?? [];
-    const copy = whole ? undefined : hit.place.files.get(posix.normalize(path.replaceAll("\\ ", " ")).replace(/^\/+/, ""));
+    const lookUp = (path: string): string | undefined => {
+      if (whole) return undefined;
+      const plain = posix.normalize(path.replaceAll("\\ ", " ").replace(/^\/+/, ""));
+      const folder = plain.endsWith("/") ? hit.files.find((one) => one.path === plain.slice(0, -1))?.saved : undefined;
+      return folder === undefined ? hit.place.files.get(plain) : folder + "/";
+    };
+    // `#` and `?` can be part of the name, so the whole text goes first.
+    const [, path = "", after = ""] = /^(.*?)((?::\d+)*|[#?].*)$/s.exec(written) ?? [];
+    const full = lookUp(written), copy = full ?? lookUp(path), position = full === undefined ? after : "";
     if (copy !== undefined) {
       out += (escaped ? copy.replaceAll(" ", "\\ ") : write(copy)) + position;
       at = end;
@@ -231,13 +244,16 @@ const typeOf = (path: string): string => extname(path).toLowerCase();
 export function tellMainApart(collected: CollectedFiles, prompt: string, answer: string, folder: string): CollectedFiles {
   const paths = collected.files.map(({ path }) => path);
   if (paths.length === 0) return { ...collected, mainFrom: "none" };
-  const leftOut = collected.skipped.map(({ path }) => path).filter((path) => !path.split("/").some((part) => TOOL_FOLDERS.has(part)));
+  // A link without an extension, such as `python`, is a tool's too.
+  const skipped = collected.skipped.filter(({ path, reason }) => !path.split("/").some((part) => TOOL_FOLDERS.has(part))
+    && (reason !== "symbolic link" || extname(path) !== ""));
+  const leftOut = skipped.map(({ path }) => path);
   const all = [...paths, ...leftOut];
   const inPrompt = named(prompt, all, folder), inAnswer = named(answer, all, folder);
   const [main, mainFrom] = inPrompt.length ? [inPrompt, "prompt"] as const
     // An answer also names its notes, so only files like the first one count.
     : inAnswer.length ? [inAnswer.filter((path) => typeOf(path) === typeOf(inAnswer[0]!)), "answer"] as const
-    : all.length === 1 ? [paths, "only file"] as const : [undefined, "unknown"] as const;
+    : paths.length === 1 && skipped.every(({ reason }) => reason === "symbolic link") ? [paths, "only file"] as const : [undefined, "unknown"] as const;
   // What was asked for is not here in full, so nothing else is called the result.
   if (main === undefined || main.some((path) => leftOut.includes(path))) return { ...collected, mainFrom: "unknown" };
   return { ...collected, main: paths.filter((path) => main.includes(path)), extras: paths.filter((path) => !main.includes(path)), mainFrom };

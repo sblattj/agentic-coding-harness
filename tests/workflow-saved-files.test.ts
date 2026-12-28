@@ -150,3 +150,52 @@ test("what a tool left behind does not hide the main result", () => {
   assert.deepEqual(tellMainApart({ files: files.slice(0, 1), skipped }, "Draw", "Done", work).mainFrom, "only file");
   assert.deepEqual(tellMainApart({ files: ["a.PNG", "b.png"].map((path) => ({ ...files[0]!, path })), skipped: [] }, "Draw", "a.PNG and b.png", work).main, ["a.PNG", "b.png"]);
 });
+
+test("a saved folder in a sentence that also names a file or a number", () => {
+  for (const after of [" and index.html is the start", " in 2.5 s", ", then e.g. more", " e.g. more", " (index.html)"]) {
+    assert.equal(show(`Built ${work}/out${after}`, "out/index.html"), `Built ${saved}/out${after}`);
+  }
+});
+
+test("a name that starts with a symbol is not the saved folder", () => {
+  for (const name of ["\u3010final\u3011.mp4", "out/\u300c\u56f3\u300d.png", "~tmp.txt", "{id}/big.bin", "!notes.txt", "\u2014draft.txt", "/../a.txt"]) {
+    assert.equal(show(`See ${work}/${name} now`, "a.txt", "out/a.txt"), `See ${work}/${name} (not saved) now`);
+    if (!name.includes("..")) assert.equal(show(`See ${work}/${name} now`, name), `See ${saved}/${name} now`);
+  }
+  assert.equal(show(`[a](${work}/\u3010final\u3011 v.html)`, "\u3010final\u3011 v.html"), `[a](${encodeURI(`${saved}/\u3010final\u3011 v.html`)})`);
+  assert.equal(show(`${work}/! ${work}/*.txt ~~${work}/~~`, "a.txt"), `${saved}/! ${saved}/*.txt ~~${saved}/~~`);
+});
+
+test("an odd spelling of a name with # or ?", () => {
+  assert.equal(show(`open ${work}/my\\ chart\\ #2.html`, "my chart #2.html"), `open ${saved}/my\\ chart\\ #2.html`);
+  assert.equal(show(`open ${work}//c#notes.md`, "c#notes.md"), `open ${saved}/c#notes.md`);
+  assert.equal(show(`open ${work}//page.html#top`, "page.html"), `open ${saved}/page.html#top`);
+});
+
+test("a list line in a code block does not close it", () => {
+  const block = "```md\n- ```\n[a](page.html)\n```\n";
+  assert.equal(show(`${block}[p](page.html)`, "page.html"), `${block}[p](${saved}/page.html)`);
+});
+
+test("a link the model left behind does not hide the main result", () => {
+  const files = [{ path: "chart.png", bytes: 1, sha256: "", picture: false }];
+  const left = (path: string) => ({ files, skipped: [{ path, reason: "symbolic link" }] });
+  assert.deepEqual(tellMainApart(left("env/bin/python"), "Draw with `python`", "Made chart.png", work).main, ["chart.png"]);
+  assert.equal(tellMainApart(left("latest.png"), "Draw", "Done", work).mainFrom, "only file");
+  assert.equal(tellMainApart(left("latest.png"), "Make `latest.png`", "Done", work).mainFrom, "unknown");
+});
+
+test("a dash, bracket or quote right after a saved folder", () => {
+  for (const after of ["\u2014open index.html", "\u2013open it", "\uff08\u51713\uff09", "\u300cx\u300d", "\u201cx\u201d"]) {
+    assert.equal(show(`In ${work}/out/${after}`, "out/a.txt"), `In ${saved}/out/${after}`);
+  }
+});
+
+test("a path in italics or struck through, and an escaped folder", () => {
+  for (const mark of ["_", "__", "~~"]) for (const path of ["out/a.txt", "out"]) {
+    assert.equal(show(`${mark}${work}/${path}${mark}, ok`, "out/a.txt"), `${mark}${saved}/${path}${mark}, ok`);
+  }
+  assert.ok(show(`${work}/out/a.txt_old`, "out/a.txt").endsWith("a.txt_old (not saved)"));
+  assert.equal(show(`cd ${work}/My\\ Folder/ && ls ${work}//out/`, "My Folder/a.txt", "out/b.txt"), `cd ${saved}/My\\ Folder/ && ls ${saved}/out/`);
+  assert.ok(!show(`${work}/data (2).csv`, "data/a.txt").includes(saved));
+});
