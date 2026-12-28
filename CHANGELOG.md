@@ -4,6 +4,8 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.54.2] - 2026-12-28
+
 ### Fixed
 
 - A background `ach workflow` whose worker ended before it started the run is shown as failed, with the reason from its log, by `ach workflow status` and MCP `harness_workflow_status`. Both said `queued` forever. `ach workflow cancel` now says at once that such a run has stopped, instead of waiting 10 seconds. A worker that is only slow to start stays `queued`, and a run saved by an older version is never called dead. (#354)
