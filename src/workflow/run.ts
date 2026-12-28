@@ -444,7 +444,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
         if (!isJudge) {
           const saved = join(path, "files", file);
           const collected = tellMainApart(collectFiles(folder, attachments, saved), readFileSync(join(run.runDir, "prompt.txt"), "utf8"), result.raw, folder);
-          for (const { name } of attachments) copies.set(name, join(run.runDir, "attachments", name));
+          for (const { name } of attachments) if (!collected.skipped.some(({ path }) => path === name)) copies.set(name, join(run.runDir, "attachments", name));
           for (const { path: name } of collected.files) copies.set(name, join(saved, name));
           places.set(target, { folder, ...(collected.files.length ? { saved } : {}), files: copies, skipped: collected.skipped.map(({ path }) => path) });
           if (run.config.files || collected.files.length || collected.skipped.length) target.collected = collected;

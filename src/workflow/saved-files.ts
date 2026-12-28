@@ -40,7 +40,8 @@ function endsAt(text: string, at: number, name: string): boolean {
   return !(/\.\w+$/.test(name) ? /[\w/\\%+~@=$-]/ : /[\p{L}\p{N}_/\\%+~@=$-]/u).test(next);
 }
 /** Whether nothing more of a path follows a slash that ends at `at`. */
-const slashEndsAt = (text: string, at: number): boolean => at >= text.length || /^(?:[\s`"'<>)\]|*,;:!?\\]|\.+(?![\p{L}\p{N}_/-]))/u.test(text.slice(at, at + 8));
+const slashEndsAt = (text: string, at: number): boolean => at >= text.length
+  || /^(?:\s|(?![[({<_\-.#@%&/\\])\p{P}|[`<>|{~]|\\["'`nrt]|\.+(?![\p{L}\p{N}_/.-]))/u.test(text.slice(at, at + 8));
 
 /** The spellings of one path. `saved` is undefined for a file that was left out. */
 interface Target { spellings: string[]; saved: string | undefined }
@@ -59,15 +60,17 @@ function targets({ files, skipped = [] }: Place): Target[] {
   return [...all].map(([path, copy]) => ({ spellings: spellings(path), saved: copy }));
 }
 
-/** The longest known path written at `at`. A trailing slash belongs to it. */
-function known(text: string, at: number, candidates: readonly Target[]): { end: number; saved: string } | undefined {
+/** The longest known path written at `at`. A trailing slash belongs to it. `saved` is undefined for a file that was left out. */
+function known(text: string, at: number, candidates: readonly Target[]): { end: number; saved: string | undefined } | undefined {
   let best: { end: number; saved: string | undefined } | undefined;
   for (const { spellings: written, saved } of candidates) for (const one of written) {
     if (!text.startsWith(one, at)) continue;
     const end = at + one.length, slash = text[end] === "/" && slashEndsAt(text, end + 1);
+    // `Final plan.html` is another file than the folder `Final`.
+    if (!slash && !/\.\w+$/.test(one) && /^(?: [\p{L}\p{N}_()-]+){1,4}\.\w/u.test(text.slice(end, end + 100))) continue;
     if ((slash || endsAt(text, end, one)) && end > (best?.end ?? -1)) best = { end, saved };
   }
-  return best?.saved === undefined ? undefined : { end: best.end, saved: best.saved };
+  return best;
 }
 
 const NOT_SAVED = " (not saved)";
@@ -105,7 +108,7 @@ function codeMap(text: string): (at: number) => boolean {
   const code = new Uint8Array(text.length);
   let fence: string | undefined, at = 0;
   for (const line of text.split("\n")) {
-    const mark = /^[ \t>]*(`{3,}|~{3,})(.*)$/.exec(line);
+    const mark = /^(?:[ \t>]|[-*+] |\d+[.)] )*(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
     if (fence !== undefined || mark) code.fill(1, at, at + line.length);
     if (fence === undefined && mark) fence = mark[1];
     else if (fence !== undefined && mark && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === "") fence = undefined;
@@ -149,10 +152,10 @@ export function withSavedPaths(text: string, places: readonly Place[]): string {
       at += link.length;
       const dot = text.startsWith("./", at) ? 2 : 0;
       const found = known(text, at + dot, own);
-      if (found !== undefined) {
+      if (found?.saved !== undefined) {
         out += linkTo(found.saved);
         at = found.end;
-      } else if (dot) {
+      } else if (dot || found !== undefined) {
         const { mark } = unsaved(text, at, at, true);
         out += text.slice(at, mark) + NOT_SAVED;
         at = mark;
@@ -172,17 +175,19 @@ export function withSavedPaths(text: string, places: readonly Place[]): string {
     const whole = text[rest] !== "/" || slashEndsAt(text, rest + 1);
     const found = !whole ? known(text, rest + 1, hit.files)
       : hit.place.saved !== undefined ? { end: rest, saved: hit.place.saved } : undefined;
-    if (found !== undefined) {
+    if (found?.saved !== undefined) {
       out += write(found.saved);
       at = found.end;
       continue;
     }
-    const { end, mark } = unsaved(text, from, at, inLink, rest);
+    // The whole name of a file that was left out is known, spaces too.
+    const { end, mark } = unsaved(text, from, at, inLink, found?.end ?? rest);
     // `a//b`, `a/../b` and `my\ page.html` are other ways to write a saved path.
     const written = text.slice(rest + 1, end), escaped = written.includes("\\ ");
-    const copy = whole ? undefined : hit.place.files.get(posix.normalize("/" + written.replaceAll("\\ ", " ")).slice(1));
+    const [, path = "", position = ""] = /^(.*?)((?::\d+)*|[#?].*)$/s.exec(written) ?? [];
+    const copy = whole ? undefined : hit.place.files.get(posix.normalize(path.replaceAll("\\ ", " ")).replace(/^\/+/, ""));
     if (copy !== undefined) {
-      out += escaped ? copy.replaceAll(" ", "\\ ") : write(copy);
+      out += (escaped ? copy.replaceAll(" ", "\\ ") : write(copy)) + position;
       at = end;
       continue;
     }
@@ -218,19 +223,20 @@ function named(text: string, paths: readonly string[], folder: string): string[]
   return [...found];
 }
 
-/** Folders that tools make. Leaving them out says nothing about the result. */
-const TOOL_FOLDERS = new Set([".git", "node_modules"]);
+/** Folders that tools make. Leaving out something in them says nothing about the result. */
+const TOOL_FOLDERS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".cache"]);
+const typeOf = (path: string): string => extname(path).toLowerCase();
 
 /** The rule for the main result; docs/WORKFLOW.md says it in one sentence. */
 export function tellMainApart(collected: CollectedFiles, prompt: string, answer: string, folder: string): CollectedFiles {
   const paths = collected.files.map(({ path }) => path);
   if (paths.length === 0) return { ...collected, mainFrom: "none" };
-  const leftOut = collected.skipped.map(({ path }) => path).filter((path) => !TOOL_FOLDERS.has(basename(path)));
+  const leftOut = collected.skipped.map(({ path }) => path).filter((path) => !path.split("/").some((part) => TOOL_FOLDERS.has(part)));
   const all = [...paths, ...leftOut];
   const inPrompt = named(prompt, all, folder), inAnswer = named(answer, all, folder);
   const [main, mainFrom] = inPrompt.length ? [inPrompt, "prompt"] as const
     // An answer also names its notes, so only files like the first one count.
-    : inAnswer.length ? [inAnswer.filter((path) => extname(path) === extname(inAnswer[0]!)), "answer"] as const
+    : inAnswer.length ? [inAnswer.filter((path) => typeOf(path) === typeOf(inAnswer[0]!)), "answer"] as const
     : all.length === 1 ? [paths, "only file"] as const : [undefined, "unknown"] as const;
   // What was asked for is not here in full, so nothing else is called the result.
   if (main === undefined || main.some((path) => leftOut.includes(path))) return { ...collected, mainFrom: "unknown" };

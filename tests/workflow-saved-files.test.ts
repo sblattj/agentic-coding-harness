@@ -116,3 +116,37 @@ test("a long line does not take long", () => {
   tellMainApart({ files: Array.from({ length: 1000 }, (_, i) => ({ path: `file${i}.txt`, bytes: 1, sha256: "", picture: false })), skipped: [] }, "x", "file file1 file2 ".repeat(20_000), work);
   assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
 });
+
+test("a path that leaves the folder is not a saved path", () => {
+  for (const [path, file] of [["../other/x.html", "page.html"], ["..hidden", "page.html"], ["out/../missing.html", "out/a.txt"], ["sub/../../page.html", "page.html"]] as const) {
+    assert.equal(show(`See ${work}/${path} now`, file), `See ${work}/${path} (not saved) now`);
+  }
+});
+
+test("a file that was left out is marked after its whole name", () => {
+  const place1 = { ...place("Final/a.txt"), skipped: ["Final report.mp4", "movie.mp4"] };
+  assert.equal(withSavedPaths(`${work}/Final report.mp4 and [m](movie.mp4)`, [place1]), `${work}/Final report.mp4 (not saved) and [m](movie.mp4) (not saved)`);
+  assert.ok(!show(`${work}/Final plan.html`, "Final/a.txt").includes(saved));
+  assert.equal(show(`${work}/Final is the folder. Next`, "Final/a.txt"), `${saved}/Final is the folder. Next`);
+});
+
+test("links still work after a code block in a list and after inline code", () => {
+  for (const before of ["- ```js\n  x\n  ```\n", "```ls``` then\n", "1. ~~~\n   x\n   ~~~\n"]) {
+    assert.equal(show(`${before}[p](./my%20page.html) [m](./miss.html)`, "my page.html"), `${before}[p](${saved}/my%20page.html) [m](./miss.html) (not saved)`);
+  }
+});
+
+test("a folder before any punctuation", () => {
+  assert.equal(show(`${work}/\u3002 ${work}/out/\u3001 ${work}/\u2014 ${work}/{a,b}.html`, "out/a.txt"), `${saved}/\u3002 ${saved}/out/\u3001 ${saved}/\u2014 ${saved}/{a,b}.html`);
+});
+
+test("a line number after an odd spelling", () => {
+  assert.equal(show(`${work}//page.html:12 ok`, "page.html"), `${saved}/page.html:12 ok`);
+});
+
+test("what a tool left behind does not hide the main result", () => {
+  const files = ["chart.png", "draw.py"].map((path) => ({ path, bytes: 1, sha256: "", picture: false })), skipped = [{ path: ".venv/bin/python", reason: "symbolic link" }];
+  assert.deepEqual(tellMainApart({ files, skipped }, "Draw a chart with `python`", "Made chart.png", work).main, ["chart.png"]);
+  assert.deepEqual(tellMainApart({ files: files.slice(0, 1), skipped }, "Draw", "Done", work).mainFrom, "only file");
+  assert.deepEqual(tellMainApart({ files: ["a.PNG", "b.png"].map((path) => ({ ...files[0]!, path })), skipped: [] }, "Draw", "a.PNG and b.png", work).main, ["a.PNG", "b.png"]);
+});
