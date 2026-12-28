@@ -4,6 +4,12 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+## [0.54.1] - 2026-12-27
+
+### Fixed
+
+- `ach workflow --prompt --files` no longer marks a saved folder `(not saved)` in the answer when a file name or a number follows it in the sentence, as in "the files are in out and index.html is the start". A path to a file that was not saved, with a name that starts with a symbol such as `~` or `{id}`, is marked instead of becoming a saved path that doesn't exist. Saved names with `#` or `?`, code blocks with a list line in them, and links left behind by a tool are handled too. (#352)
+
 ## [0.54.0] - 2026-12-27
 
 ### Fixed
