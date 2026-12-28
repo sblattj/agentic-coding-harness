@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homeDir } from "../core/home.ts";
 import { z } from "zod";
@@ -32,6 +32,10 @@ export interface Tokens {
 export interface Observed {
   models: string[];
   efforts?: string[];
+  /** Set when `efforts` does not come from `source`, or when the host gave none. Never the effort asked for. */
+  effortSource?: "host record" | "not reported";
+  /** Models that helped the one that answered, with the web searches the host counts under them. */
+  others?: { model: string; webSearches?: number }[];
   /** record: the host's own session file. stream: the host's output. */
   source: "host record" | "host stream" | "not observable" | "mock";
   /** None of the observed models is the one asked for. */
@@ -91,6 +95,8 @@ interface HostInput {
   fixture?: FixtureReply;
   smokeTool?: string;
   own?: OwnFolder;
+  /** Called whenever the host prints something. */
+  onActivity?: () => void;
 }
 
 const SIGN_IN_VARIABLES = new Set([
@@ -322,14 +328,58 @@ function streamModels(usage: CanonicalTokenRecord): string[] {
 }
 
 /**
+ * The efforts claude wrote into its own session file for the model that
+ * answered. The stream does not carry them. Undefined unless exactly one file
+ * has this session's id and says it ran in this folder.
+ */
+export function claudeRecordEfforts(home: string, sessionId: string, cwd: string, isAnswering: (model: string) => boolean): string[] | undefined {
+  if (!/^[\w-]+$/.test(sessionId)) return undefined;
+  const root = join(home, ".claude", "projects");
+  const files = readdirSync(root).map((folder) => join(root, folder, `${sessionId}.jsonl`)).filter((file) => existsSync(file));
+  if (files.length !== 1) return undefined;
+  const efforts = new Set<string>();
+  let ours = false;
+  for (const line of readFileSync(files[0]!, "utf8").split("\n")) {
+    let record: { type?: unknown; sessionId?: unknown; cwd?: unknown; isSidechain?: unknown; effort?: unknown; message?: { model?: unknown } } | null;
+    try { record = JSON.parse(line) as typeof record; } catch { continue; }
+    if (typeof record !== "object" || record === null || record.sessionId !== sessionId) continue;
+    if (record.cwd === cwd) ours = true;
+    const model = record.message?.model;
+    if (record.type === "assistant" && record.isSidechain !== true && typeof record.effort === "string" && record.effort !== ""
+      && typeof model === "string" && isAnswering(model)) efforts.add(record.effort);
+  }
+  return ours && efforts.size ? [...efforts] : undefined;
+}
+
+/** The web searches claude counts per model in its last `result` line. */
+function watchWebSearches(): { feed(chunk: string): void; counts(): ReadonlyMap<string, number> } {
+  let pending = "", counts = new Map<string, number>();
+  const watch = {
+    feed(chunk: string): void {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.includes('"modelUsage"')) continue;
+        try {
+          const { type, modelUsage } = JSON.parse(line) as { type?: string; modelUsage?: Record<string, { webSearchRequests?: unknown }> };
+          if (type === "result") counts = new Map(Object.entries(modelUsage ?? {}).flatMap(([model, { webSearchRequests: n }]) => typeof n === "number" && n > 0 ? [[model, n]] : []));
+        } catch { /* Not a line of its own: nothing to count. */ }
+      }
+    },
+    counts() { watch.feed("\n"); return counts; },
+  };
+  return watch;
+}
+
+/**
  * Read back which model answered. agy's stream only repeats the model that was
  * asked for, so its own conversation log is the witness; codex names the model,
  * and the tokens of sessions it started itself, only in its session files.
  */
-async function observe(member: ResolvedMember, result: HostResult, records: CanonicalTokenRecord[], sessionId: string, env: NodeJS.ProcessEnv, effort: string | undefined, answeredBy: string | undefined): Promise<Observed> {
+async function observe(member: ResolvedMember, result: HostResult, records: CanonicalTokenRecord[], sessionId: string, env: NodeJS.ProcessEnv, effort: string | undefined, answeredBy: string | undefined, cwd: string, searches: ReadonlyMap<string, number>): Promise<Observed> {
   const seen = (models: string[], source: Observed["source"], efforts: string[] = []): Observed => models.length === 0
     ? { models: [], source: "not observable" }
-    : { models, source, ...(efforts.length ? { efforts } : {}), ...(models.some((model) => sameModel(member.host, member.model, model)) ? {} : { mismatch: true }) };
+    : { models, source, ...(efforts.length ? { efforts } : { effortSource: "not reported" as const }), ...(models.some((model) => sameModel(member.host, member.model, model)) ? {} : { mismatch: true }) };
   if (member.host === "codex" && sessionId) {
     const native = await readCodexNativeUsage({
       sessionId, tokens: records, requestedModel: member.model,
@@ -353,6 +403,14 @@ async function observe(member: ResolvedMember, result: HostResult, records: Cano
   // answer itself decides, and the rest is listed after it.
   const observed = seen([...new Set([...(answeredBy ? [answeredBy] : []), ...records.flatMap(streamModels)])], "host stream");
   if (answeredBy !== undefined && !sameModel(member.host, member.model, answeredBy)) observed.mismatch = true;
+  if (observed.models.length === 0) return observed;
+  const answering = answeredBy ?? member.model;
+  const others = observed.models.filter((model) => !sameModel(member.host, answering, model));
+  if (others.length) observed.others = others.map((model) => ({ model, ...(searches.has(model) ? { webSearches: searches.get(model)! } : {}) }));
+  try {
+    const efforts = claudeRecordEfforts(env.HOME || homeDir(), sessionId, cwd, (model) => sameModel(member.host, answering, model));
+    if (efforts !== undefined) Object.assign(observed, { efforts, effortSource: "host record" });
+  } catch { /* No session file to read: the effort stays `not reported`. */ }
   return observed;
 }
 
@@ -414,6 +472,8 @@ export async function runHost(input: HostInput): Promise<HostResult> {
 
   const own = input.own === undefined ? undefined : ownFolderPlan(member.host, input.own);
   const turn = watchTurnEnd();
+  const searches = watchWebSearches();
+  let ranIn = input.cwd;
   const records: CanonicalTokenRecord[] = [];
   let childEnv: NodeJS.ProcessEnv = process.env;
   let sentEffort: string | undefined;
@@ -464,6 +524,7 @@ export async function runHost(input: HostInput): Promise<HostResult> {
       const parseNative = smokeTool === undefined ? undefined : observeNativeStream(smokeTool, observation);
       const cwd = input.deny.length ? join(input.scratch, "work") : input.cwd;
       if (input.deny.length) mkdirSync(cwd, { recursive: true, mode: 0o700 });
+      ranIn = realpathSync(cwd);
       const args = [...plan.args, ...(own?.args ?? [])];
       const extraArgs = member.host === "codex" ? [...args, "--"] : args;
       const sandbox = own === undefined ? plan.sandbox : { ...own.sandbox, ...plan.sandbox };
@@ -477,6 +538,8 @@ export async function runHost(input: HostInput): Promise<HostResult> {
           appendFileSync(input.trace, chunk, { mode: 0o600 });
           parseNative?.(chunk);
           turn.feed(chunk);
+          if (member.host === "claude") searches.feed(chunk);
+          input.onActivity?.();
         },
       };
       const launched = applyEffortToSpec(spec, effort);
@@ -491,6 +554,7 @@ export async function runHost(input: HostInput): Promise<HostResult> {
     const collect = async () => {
       for await (const event of handle!.attach()) {
         if (input.mock) appendFileSync(input.trace, JSON.stringify(event) + "\n", { mode: 0o600 });
+        input.onActivity?.();
         if (event.type === "message" && (event.source === "agent" || event.source === "assistant")) {
           result.raw = event.content;
           if ("model" in event && typeof event.model === "string" && event.model !== "") answeredBy = event.model;
@@ -527,7 +591,7 @@ export async function runHost(input: HostInput): Promise<HostResult> {
     result.observed = { models: [model], source: "mock", ...(sameModel(member.host, member.model, model) ? {} : { mismatch: true }) };
   } else {
     try {
-      result.observed = await observe(member, result, records, handle?.sessionId ?? "", childEnv, sentEffort, answeredBy);
+      result.observed = await observe(member, result, records, handle?.sessionId ?? "", childEnv, sentEffort, answeredBy, ranIn, searches.counts());
     } catch {
       // An unreadable session file says nothing about the answer itself.
       result.observed = { models: [], source: "not observable" };

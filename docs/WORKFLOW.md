@@ -20,6 +20,10 @@ The first command asks the full panel. The prompt reaches every model byte for b
 
 **Files.** Each model works in an empty folder of its own outside your project, holding only the attachments. With `--files`, the prompt asks for files: ach copies what each model made to `step-1/files/<host>-<model>/` and the report links to those copies, with previews of pictures. The judge gets copies too. `node_modules`, `.git`, symbolic links, files over 20 MB and anything past 1000 files are left out and listed. The work folders are deleted afterwards.
 
+The main result is the files your prompt names, or else the files the answer names, or else the only file there is; if none of these picks out a file, nothing is called the main result and all files are listed together. A name counts when it is a whole path, or a whole file name that only one file has. The other files are the extras. Every file is kept in the same place either way, and `run.json` lists them all in `collected.files`, with `main`, `extras` and `mainFrom` (`prompt`, `answer`, `only file` or `unknown`) next to it.
+
+A model writes the paths of its own work folder, which is gone when you read the answer. In `step-1/answers/<host>-<model>.md` those paths point at the saved copies, and a path to something that was not saved keeps its text and gets `(not saved)`. A list of the saved files follows the answer. The model's exact text is in `step-1/answers/<host>-<model>.raw.md`, and in `value` in `run.json`. The judge reads that text.
+
 **Permissions.** `--access workspace`, the default with `--files`, lets a model write in its own folder. `--access full` removes the limits, for example when a model must drive a browser or run a build. Without either, each host keeps its normal defaults.
 
 | Host | `workspace` | `full` |
@@ -30,7 +34,7 @@ The first command asks the full panel. The prompt reaches every model byte for b
 
 **Sign-in.** Prompt runs use the login of each host. Provider keys such as `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are removed from the host's environment unless you pass `--api-keys`, and so are the switches that send Claude Code to Bedrock, Vertex or Foundry. Scripts keep the environment as it is.
 
-**Report.** `report.html` shows, per model, the model asked for and the one observed, effort, state, time and tokens. Codex totals include its sub-agents. The observed model comes from the host's own record: Codex session files, Antigravity transcripts or Claude's stream. Other hosts show "not observable". If the main answer came from another model, the row says so and the answer stays.
+**Report.** `report.html` shows, per model, the model asked for and the one observed, effort, state, time and tokens. Codex totals include its sub-agents. The observed model comes from the host's own record: Codex session files, Antigravity transcripts or Claude's stream. Other hosts show "not observable". Claude's stream does not say which effort was used, so ach reads it from Claude's own session file, and only when exactly one file has this run's session id and names its work folder. Otherwise the row says "effort not reported", and the effort you asked for is never shown as the one observed. Another model that Claude lists, such as a small one that ran web searches, comes after "also", with its searches when Claude counts them. If the main answer came from another model, the row says so and the answer stays.
 
 A host that reported the end of its turn but kept running until the time limit is `finished-then-idled`, and its answer counts. With `--files` it must also have left a file. A host still working at the limit is a `timeout`.
 
@@ -83,7 +87,7 @@ ach workflow status <id>
 ach workflow cancel <id>
 ```
 
-Foreground runs print phase and member progress. Background runs print their ID and artifact directory immediately. Use the same config or `--run-dir` with `status` and `cancel`. The `status --json` option prints the full run snapshot. The status command reports the stored exit code for a finished run.
+Foreground runs print phase and member progress. While a model runs, one line a minute says how long it has been running and when it last printed something, or `quiet` when it printed nothing for a minute. Background runs print their ID and artifact directory immediately, and the same lines go to `worker.log`. Use the same config or `--run-dir` with `status` and `cancel`. `status` shows the same per running model. If the worker process is gone, the run and its models are `stopped`, not running; in a run saved by an older ach the last activity is `unknown`. Quiet is not an error: a model can think for minutes without printing. The `status --json` option prints the full run snapshot. While the run is going it also has `live`, worked out when you ask: `worker` (`alive`, `gone` or `unknown`) and, for each running member, `activity` (`active`, `quiet`, `stopped` or `unknown`), `elapsedMs` and `quietMs`. The status command reports the stored exit code for a finished run.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -222,11 +226,13 @@ A smoke probe uses `smoke` regardless of its step number. Adding a probe before 
     prompt.txt              Exact panel prompt
     files/<host>-<model>/   Files the model made (prompt runs)
     <host>-<model>.check.jsonl
-    answers/<host>-<model>.md
+    answers/<host>-<model>.md       The answer, with saved paths in prompt runs
+    answers/<host>-<model>.raw.md   The model's exact text (prompt runs)
     answers/<host>-<model>.json
     tally.json
     judge-prompt.txt
     judge.md
+    judge.raw.md            The judge's text before saved paths (prompt runs)
     judge.json
     <host>-<model>.transcript.jsonl
 ```

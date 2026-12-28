@@ -9,7 +9,9 @@ import { promptTooLong } from "../workflow/hosts.ts";
 import { listModels, resolutionLines, resolveModelNames, type HostModels } from "../workflow/models.ts";
 import { BUILT_IN_SET, DEFAULT_JUDGE, formatMember, memberId, parseWorkflowValue, type Member, type WorkflowKey } from "../workflow/settings.ts";
 import { attachmentNote, checkAttachments } from "../workflow/workspace.ts";
-import { executeRun, prepareRun, readRun, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
+import { executeRun, prepareRun, readRun, readRunForStatus, requestCancel, terminal, writeJson, type StartOptions, type WorkflowRun } from "../workflow/run.ts";
+import { fileLines } from "../workflow/saved-files.ts";
+import { judgeLife, runLife, savedFolder, seconds, withLife } from "../workflow/live.ts";
 import { smokeTable } from "../workflow/report.ts";
 import { PROBE_TOOL } from "../workflow/deny.ts";
 import { selfArgv } from "./queue.ts";
@@ -234,16 +236,26 @@ function panelLabel(run: WorkflowRun): string {
 }
 
 function printStatus(run: WorkflowRun): void {
-  const elapsed = Math.max(0, (run.finishedAt ?? Date.now()) - (run.startedAt ?? run.createdAt));
-  console.log(`Workflow ${run.id}: ${run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
+  const life = runLife(run);
+  const gone = life?.worker === "gone";
+  const until = gone ? run.worker!.aliveAt : Date.now();
+  const elapsed = Math.max(0, (run.finishedAt ?? until) - (run.startedAt ?? run.createdAt));
+  console.log(`Workflow ${run.id}: ${gone ? "stopped" : run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
   console.log(`Panel: ${panelLabel(run)}`);
+  if (gone) console.log(`The worker process is gone. It last said it was alive ${seconds(Date.now() - run.worker!.aliveAt)} ago, and nothing more will come.`);
+  else if (life?.late) console.log(`The worker process has not said it is alive for ${seconds(life.workerSilentMs!)}.`);
   for (const step of run.steps) {
     console.log(`Step ${step.number} · ${step.phase ?? "—"}`);
     for (const [id, member] of Object.entries(step.members)) {
-      const time = member.elapsedMs ?? (member.startedAt === undefined ? 0 : Date.now() - member.startedAt);
-      console.log(`  ${id}\t${member.state}\t${Math.max(0, time)} ms${member.reason ? `\t${member.reason}` : ""}`);
+      const live = life?.members[`${step.number}/${id}`];
+      const state = live?.activity === "stopped" ? "stopped" : member.state;
+      console.log(`  ${id}\t${state}\t${live?.elapsedMs ?? member.elapsedMs ?? 0} ms${live ? `\t${live.text}` : ""}${member.reason ? `\t${member.reason}` : ""}`);
+      if (member.collected) for (const line of fileLines(member.collected, savedFolder(run, step, member))) console.log(`    ${line}`);
     }
-    if (step.judge) console.log(`  judge\t${step.judge.state}\t${step.judge.elapsedMs ?? 0} ms`);
+    if (step.judge) {
+      const live = life?.members[judgeLife(step)];
+      console.log(`  judge\t${live?.activity === "stopped" ? "stopped" : step.judge.state}\t${live?.elapsedMs ?? step.judge.elapsedMs ?? 0} ms${live ? `\t${live.text}` : ""}`);
+    }
     if (step.kind === "smoke") console.log(smokeTable(step));
     if (step.error) console.log(`  ${step.error}`);
   }
@@ -319,8 +331,8 @@ export async function cmdWorkflow(args: string[], config: string | undefined): P
       throw new HarnessError(`Expected ach workflow ${verb} <id> [--run-dir <path>]`, "USAGE", 2);
     }
     const { runDir } = resolveWorkflowConfig(config, flags);
-    const run = verb === "status" ? readRun(runDir, id) : await cancelWorkflow(runDir, id);
-    if (values.json) process.stdout.write(JSON.stringify(run) + "\n");
+    const run = verb === "status" ? readRunForStatus(runDir, id) : await cancelWorkflow(runDir, id);
+    if (values.json) process.stdout.write(JSON.stringify(withLife(run)) + "\n");
     else printStatus(run);
     return verb === "status" ? run.exitCode ?? 0 : 0;
   }

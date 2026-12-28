@@ -19,6 +19,8 @@ import {
   attachmentNote, checkAttachments, collectFiles, makeWorkFolder, removeWorkFolder, saveAttachments,
   type Attachment, type CollectedFiles,
 } from "./workspace.ts";
+import { fileLines, filesNote, tellMainApart, withSavedPaths, type Place } from "./saved-files.ts";
+import { memberLife, progressMs, runLife, savedFolder } from "./live.ts";
 
 export interface StartOptions {
   script?: string;
@@ -44,9 +46,14 @@ export interface MemberResult extends Omit<HostResult, "raw" | "idleAfterAnswer"
   /** What the model left in its folder; copies are in step-N/files/<member>/. */
   collected?: CollectedFiles;
   startedAt?: number;
+  /** When the host last printed something. Saved every few seconds while it runs. */
+  lastActivityAt?: number;
   finishedAt?: number;
   elapsedMs?: number;
+  /** The model's own words, or the value a schema read from them. Paths are as the model wrote them. */
   value?: unknown;
+  /** Prompt runs, relative to the run folder: the answer with saved paths, and the model's exact text. */
+  answerFiles?: { answer: string; raw: string };
 }
 export interface WorkflowStep {
   number: number;
@@ -71,6 +78,8 @@ export interface WorkflowRun {
   /** What the caller was told before the run started. */
   warnings?: string[];
   state: "queued" | "running" | "done" | "error" | "cancelled";
+  /** The process that does the work, and when it last said it was alive. */
+  worker?: { pid: number; aliveAt: number; quietAfterMs: number };
   phase: string | null;
   createdAt: number;
   startedAt?: number;
@@ -183,6 +192,12 @@ export function prepareRun(config: ResolvedConfig, options: StartOptions, warnin
   return run;
 }
 
+/** For status: a worker that finished between the read and the look is done, not gone. */
+export function readRunForStatus(root: string, id: string): WorkflowRun {
+  const run = readRun(root, id);
+  return runLife(run)?.worker === "gone" ? readRun(root, id) : run;
+}
+
 export function readRun(root: string, id: string): WorkflowRun {
   if (!uuidPattern.test(id)) throw new Error(`Invalid workflow run id '${id}'`);
   try {
@@ -282,8 +297,22 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
   let completed = 0;
   run.startedAt = Date.now();
   run.state = "running";
+  const every = progressMs();
+  run.worker = { pid: process.pid, aliveAt: run.startedAt, quietAfterMs: every };
   save();
   log("run-start");
+  const running = () => run.steps.flatMap((step) => [...Object.values(step.members), ...(step.judge ? [step.judge] : [])]
+    .filter(({ state }) => state === "running").map((member) => ({ step, member })));
+  const beat = setInterval(() => {
+    run.worker!.aliveAt = Date.now();
+    try { save(); } catch { /* The next beat tries again. */ }
+  }, Math.min(5000, every));
+  const report = setInterval(() => {
+    for (const { step, member } of running()) {
+      const { activity, text, elapsedMs } = memberLife(member, Date.now(), every);
+      progress?.(`Step ${step.number} ${member === step.judge ? "judge " : ""}${memberId(member.member)}: ${activity === "quiet" ? "" : "running, "}${text} (${Math.floor(elapsedMs / 1000)} s so far)`);
+    }
+  }, every);
   progress?.("Panel: " + run.panel.map((member) => `${memberId(member)} (${member.effort})`).join(", "));
 
   async function runStep(prompt: string, opts: StepOptions, probe?: { tool: string; strict: boolean }, judgeOnly = false): Promise<StepResult> {
@@ -309,6 +338,16 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
     log("step-start", { step: number, phase: step.phase, kind: step.kind });
     save();
 
+    /** Every member's gone work folder, for paths in its answer and in what the judge quotes. */
+    const places = new Map<MemberResult, Place>();
+
+    /** Save the first sign at once, the later ones with the next beat. */
+    function active(target: MemberResult): void {
+      const first = target.lastActivityAt === undefined;
+      target.lastActivityAt = Date.now();
+      if (first) try { save(); } catch { /* The next beat tries again. */ }
+    }
+
     async function ask(target: MemberResult, input: string, isJudge: boolean): Promise<string> {
       const { member } = target;
       const id = memberId(member);
@@ -321,7 +360,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       save();
       const reply = replies?.[key] ?? (isJudge ? undefined : replies?.["*"]);
       if (given !== undefined && !isJudge && run.config.check) {
-        target.check = await firstCheck(member, file, given.attachments.some(({ picture }) => picture), fixture.check)
+        target.check = await firstCheck(member, file, given.attachments.some(({ picture }) => picture), fixture.check, () => active(target))
           .catch((error: unknown): CheckResult => ({ passed: false, picture: false, tokens: {}, elapsedMs: 0, reason: errorText(error) }));
         save();
       }
@@ -331,7 +370,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
           ? await runHost({
               member, prompt: input, mock: run.config.mock, cwd: run.cwd, deny: options.deny ?? [], fixture: reply,
               trace: join(path, `${file}.transcript.jsonl`), scratch: join(path, "hosts", file),
-              signal: controller.signal, smokeTool: probe?.tool,
+              signal: controller.signal, smokeTool: probe?.tool, onActivity: () => active(target),
             })
           : await runInOwnFolder(target, input, isJudge, file, given.attachments, reply);
       // One member's broken folder must not cost the others their answers.
@@ -351,11 +390,21 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       target.finishedAt = Date.now();
       target.elapsedMs = target.finishedAt - target.startedAt;
       const prefix = isJudge ? join(path, "judge") : join(answersDir, file);
-      writeFileSync(prefix + ".md", raw, { mode: 0o600 });
+      const saved = savedFolder(run, step, target);
+      if (given === undefined) writeFileSync(prefix + ".md", raw, { mode: 0o600 });
+      else {
+        const own = places.get(target);
+        const text = withSavedPaths(raw, [...(own ? [own] : []), ...[...places.values()].filter((place) => place !== own)]);
+        writeFileSync(prefix + ".md", text + (target.collected ? filesNote(target.collected, saved) : ""), { mode: 0o600 });
+        writeFileSync(prefix + ".raw.md", raw, { mode: 0o600 });
+        const name = `step-${number}/${isJudge ? "judge" : `answers/${file}`}`;
+        target.answerFiles = { answer: `${name}.md`, raw: `${name}.raw.md` };
+      }
       writeJson(prefix + ".json", target);
       log("member-finish", { step: number, member: id, judge: isJudge, state: target.state, elapsedMs: target.elapsedMs });
       save();
       progress?.(`Step ${number} ${isJudge ? "judge " : ""}${id}: ${target.smoke ?? target.state} (${target.elapsedMs} ms)${target.reason ? `: ${target.reason}` : ""}`);
+      if (target.collected) for (const line of fileLines(target.collected, saved)) progress?.(`  ${line}`);
       return raw;
     }
 
@@ -367,21 +416,25 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
     /** Prompt runs: an empty folder outside any project, gone once its files are copied. */
     async function runInOwnFolder(target: MemberResult, input: string, isJudge: boolean, file: string, attachments: Attachment[], reply: FixtureReply | undefined): Promise<HostResult> {
       const folder = makeWorkFolder();
+      const copies = new Map<string, string>();
       try {
         for (const { name } of attachments) cpSync(join(run.runDir, "attachments", name), join(folder, name));
         if (isJudge) {
           for (const [id, { member, state, collected }] of Object.entries(members)) {
             if (isValid(state) && collected?.files.length) {
-              cpSync(join(path, "files", answerFile(member)), join(folder, "files", id.replace(/[^A-Za-z0-9._-]/g, "-")), { recursive: true });
+              const from = join(path, "files", answerFile(member)), shown = id.replace(/[^A-Za-z0-9._-]/g, "-");
+              cpSync(from, join(folder, "files", shown), { recursive: true });
+              for (const { path: name } of collected.files) copies.set(`files/${shown}/${name}`, join(from, name));
             }
           }
+          places.set(target, { folder, files: copies });
         } else if (run.config.mock) makeMockFiles(folder, reply?.files);
         const byFile = isJudge && !run.config.mock && promptTooLong(input) !== undefined;
         if (byFile) writeFileSync(join(folder, JUDGE_INPUT), input, { mode: 0o600 });
         const result = await runHost({
           member: target.member, prompt: byFile ? `${JUDGE_INSTRUCTIONS}\n\nThe original prompt, every answer and the tally are in ${JUDGE_INPUT} in the current folder. It is ${Buffer.byteLength(input)} bytes: read all of it, in parts if you must, before you write.` : input, mock: run.config.mock, cwd: folder, deny: [],
           fixture: reply ?? { answer: `Mock ${isJudge ? "verdict" : "answer"} from ${memberId(target.member)}` },
-          trace: join(path, `${file}.transcript.jsonl`), scratch: join(path, "hosts", file), signal: controller.signal,
+          trace: join(path, `${file}.transcript.jsonl`), scratch: join(path, "hosts", file), signal: controller.signal, onActivity: () => active(target),
           own: {
             pictures: attachments.filter(({ picture }) => picture).map(({ name }) => join(folder, name)),
             access: isJudge ? undefined : run.config.access ?? (run.config.files ? "workspace" : undefined),
@@ -389,7 +442,10 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
           },
         });
         if (!isJudge) {
-          const collected = collectFiles(folder, attachments, join(path, "files", file));
+          const saved = join(path, "files", file);
+          const collected = tellMainApart(collectFiles(folder, attachments, saved), readFileSync(join(run.runDir, "prompt.txt"), "utf8"), result.raw, folder);
+          for (const { path: name } of collected.files) copies.set(name, join(saved, name));
+          places.set(target, { folder, saved, files: copies });
           if (run.config.files || collected.files.length || collected.skipped.length) target.collected = collected;
         }
         return result;
@@ -398,7 +454,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
       }
     }
 
-    async function firstCheck(member: ResolvedMember, file: string, picture: boolean, replies: Fixture["check"]): Promise<CheckResult> {
+    async function firstCheck(member: ResolvedMember, file: string, picture: boolean, replies: Fixture["check"], onActivity: () => void): Promise<CheckResult> {
       const code = checkCode();
       const folder = makeWorkFolder(picture ? { [CHECK_PICTURE]: codePicture(code) } : {});
       const startedAt = Date.now();
@@ -409,7 +465,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
           prompt: checkPrompt(code, picture), mock: run.config.mock, cwd: folder, deny: [],
           fixture: reply ? { ...reply, answer: reply.answer || code } : { answer: code },
           trace: join(path, `${file}.check.jsonl`), scratch: join(path, "hosts", `${file}-check`), signal: controller.signal,
-          own: { pictures: picture ? [join(folder, CHECK_PICTURE)] : [], apiKeys: run.config.apiKeys },
+          own: { pictures: picture ? [join(folder, CHECK_PICTURE)] : [], apiKeys: run.config.apiKeys }, onActivity,
         });
         const problem = state !== "done" && !idleAfterAnswer ? reason ?? state
           : !checkPassed(raw, code, picture) ? `${picture ? "it could not read the code in the test picture" : "it did not send back the test code"} (${code}), it replied ${JSON.stringify(raw.trim().slice(0, 80))}`
@@ -547,7 +603,7 @@ export async function executeRun(run: WorkflowRun, progress?: (message: string) 
     if (!controller.signal.aborted) failures.push(errorText(error));
   } finally {
     while (steps.size > 0) await Promise.allSettled([...steps]);
-    clearInterval(poll);
+    for (const timer of [poll, beat, report]) clearInterval(timer);
     process.off("SIGINT", abort);
     process.off("SIGTERM", abort);
   }

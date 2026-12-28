@@ -16,6 +16,11 @@ export interface CollectedFiles {
   /** Paths with forward slashes, relative to the model's collected folder. */
   files: { path: string; bytes: number; sha256: string; picture: boolean }[];
   skipped: { path: string; reason: string }[];
+  /** Paths from `files`: what was asked for, and the rest. Both are absent when nothing tells them apart. */
+  main?: string[];
+  extras?: string[];
+  /** What told them apart. Absent in runs saved before 0.54.0. */
+  mainFrom?: "prompt" | "answer" | "only file" | "unknown";
 }
 
 export const isPicture = (path: string): boolean => PICTURES.has(extname(path).toLowerCase());

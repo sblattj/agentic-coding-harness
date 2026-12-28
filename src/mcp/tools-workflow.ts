@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { McpServer } from "./contract.ts";
 import { cancelWorkflow, dryRun, planWorkflow, startWorkflow } from "../cli/workflow.ts";
 import { resolveWorkflowConfig, workflowConfigSchema } from "../workflow/config.ts";
-import { readRun } from "../workflow/run.ts";
+import { withLife } from "../workflow/live.ts";
+import { readRunForStatus } from "../workflow/run.ts";
 
 const runInput = workflowConfigSchema.pick({
   runDir: true, mock: true, fixture: true, effort: true, wallMinutes: true,
@@ -43,11 +44,11 @@ export function registerWorkflowTools(server: McpServer, explicitConfig?: string
   });
   server.registerTool({
     name: "harness_workflow_status",
-    description: "Read the run snapshot with phase, member states, timings, and exit code.",
+    description: "Read the run snapshot with phase, member states, timings, and exit code. While it runs, `live` says whether the worker is alive and when each member last printed something.",
     inputSchema: z.toJSONSchema(lookupInput),
     async handler(args) {
       const { id, config, runDir } = lookupInput.parse(args);
-      return readRun(resolveWorkflowConfig(config ?? explicitConfig, runDir === undefined ? {} : { runDir }).runDir, id);
+      return withLife(readRunForStatus(resolveWorkflowConfig(config ?? explicitConfig, runDir === undefined ? {} : { runDir }).runDir, id));
     },
   });
   server.registerTool({

@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { answerFile, memberId } from "./config.ts";
 import type { Tally } from "./answers.ts";
+import { savedFolder } from "./live.ts";
+import { filesCount, filesNote } from "./saved-files.ts";
 import type { MemberResult, WorkflowRun, WorkflowStep } from "./run.ts";
 
 function escape(value: unknown): string {
@@ -34,7 +36,10 @@ export function observedText(result: MemberResult): string {
   const seen = result.observed;
   if (seen === undefined) return "-";
   if (seen.models.length === 0) return seen.source;
-  return `${seen.models.join(", ")}${seen.efforts?.length ? `, ${seen.efforts.join(", ")}` : ""} (${seen.source})${seen.mismatch ? " · not the model asked for" : ""}`;
+  const others = seen.others?.map(({ model, webSearches: n }) => `${model}${n ? ` (${n} web search${n === 1 ? "" : "es"})` : ""}`) ?? [];
+  const models = seen.models.filter((model) => !seen.others?.some((other) => other.model === model));
+  const effort = seen.efforts?.length ? `, ${seen.efforts.join(", ")}` : seen.effortSource === "not reported" ? ", effort not reported" : "";
+  return `${models.join(", ")}${effort} (${seen.source}${seen.effortSource === "host record" && seen.source !== "host record" ? "; effort from the host record" : ""})${others.length ? `, also ${others.join(", ")}` : ""}${seen.mismatch ? " · not the model asked for" : ""}`;
 }
 
 /** Paths under the run folder, each part escaped for a relative link. */
@@ -45,8 +50,13 @@ function collectedFiles(step: WorkflowStep, result: MemberResult): string {
   const { collected } = result;
   if (collected === undefined) return "";
   const url = (path: string) => escape(link(`step-${step.number}`, "files", answerFile(result.member), path));
+  const bytesOf = new Map(collected.files.map(({ path, bytes }) => [path, bytes]));
+  const list = (paths: readonly string[]) => paths.length ? `<ul>${paths.map((path) =>
+    `<li><a href="${url(path)}">${escape(path)}</a> · ${size(bytesOf.get(path) ?? 0)}</li>`).join("")}</ul>` : "";
   return `<h4>${escape(memberId(result.member))} · ${collected.files.length} file${collected.files.length === 1 ? "" : "s"}</h4>
-    ${collected.files.length ? `<ul>${collected.files.map(({ path, bytes }) => `<li><a href="${url(path)}">${escape(path)}</a> · ${size(bytes)}</li>`).join("")}</ul>` : ""}
+    ${collected.main ? `<p>Main result</p>${list(collected.main)}${collected.extras?.length
+      ? `<details><summary>Extras · ${filesCount(collected.extras.length)}</summary>${list(collected.extras)}</details>` : ""}`
+      : `${collected.mainFrom === "unknown" ? "<p>Main result: not clear, so this is every file.</p>" : ""}${list(collected.files.map(({ path }) => path))}`}
     <div class="pictures">${collected.files.filter(({ picture }) => picture).map(({ path }) =>
       `<a href="${url(path)}"><img loading="lazy" src="${url(path)}" alt="${escape(path)}"></a>`).join("")}</div>
     ${collected.skipped.length ? `<p>Left out · ${collected.skipped.map(({ path, reason }) => `${escape(path)} (${escape(reason)})`).join(", ")}</p>` : ""}`;
@@ -77,6 +87,13 @@ function renderStep(run: WorkflowRun, step: WorkflowStep): string {
   const choices = Object.entries(tally?.fields ?? {}).map(([field, groups]) =>
     `<h3>${escape(field)}</h3><ul>${groups.map(({ value, count, members }) =>
       `<li><code>${escape(JSON.stringify(value))}</code> · ${count} · ${escape(members.join(", "))}</li>`).join("")}</ul>`).join("");
+  const exact = ({ answerFiles }: MemberResult): string => answerFiles ? `<p><a href="${escape(link(answerFiles.raw))}">The model's exact answer</a></p>` : "";
+  /** Without the list of files below it: the report has its own. */
+  const answerOf = (result: MemberResult): string => {
+    const answer = text(join(directory, "answers", answerFile(result.member) + ".md"));
+    const note = result.answerFiles && result.collected ? filesNote(result.collected, savedFolder(run, step, result)) : "";
+    return note !== "" && answer.endsWith(note) ? answer.slice(0, -note.length) : answer;
+  };
   return `<section>
     <h2>Step ${step.number}${step.phase ? ` · ${escape(step.phase)}` : ""}${step.kind === "smoke" ? " · Deny smoke" : ""}</h2>
     ${step.error ? `<p class="error">${escape(step.error)}</p>` : ""}
@@ -90,10 +107,10 @@ function renderStep(run: WorkflowRun, step: WorkflowStep): string {
     ${choices || "<p>No valid answers were tallied.</p>"}
     <p>Invalid · ${escape(tally?.invalid.join(", ") || "none")}<br>Timed out · ${escape(tally?.timedOut.join(", ") || "none")}</p>`}
     ${answers.some(([, { collected }]) => collected) ? `<h3>Files</h3>${answers.map(([, result]) => collectedFiles(step, result)).join("")}` : ""}
-    ${answers.map(([id, result]) => `<details><summary>${escape(id)} raw answer</summary>
+    ${answers.map(([id, result]) => `<details><summary>${escape(id)} ${result.answerFiles ? "answer" : "raw answer"}</summary>
       ${result.reason ? `<p>${escape(result.reason)}</p>` : ""}
-      <pre>${escape(text(join(directory, "answers", answerFile(result.member) + ".md")))}</pre></details>`).join("")}
-    ${step.judge ? `<h3>Judge</h3><pre>${escape(text(join(directory, "judge.md")))}</pre>` : ""}
+      <pre>${escape(answerOf(result))}</pre>${exact(result)}</details>`).join("")}
+    ${step.judge ? `<h3>Judge</h3><pre>${escape(text(join(directory, "judge.md")))}</pre>${exact(step.judge)}` : ""}
   </section>`;
 }
 
