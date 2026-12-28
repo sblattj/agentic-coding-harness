@@ -6,10 +6,12 @@ import type { MemberResult, WorkflowRun, WorkflowStep } from "./run.ts";
 
 /** One log line per running member this often, and a member silent for as long is quiet. */
 const PROGRESS_MS = 60_000;
+/** A worker says it is alive every few seconds. After this long without it, nobody can say. */
+const SILENT_MS = 60_000;
 /** ACH_WORKFLOW_PROGRESS_MS shortens it for tests. */
 export function progressMs(env: NodeJS.ProcessEnv = process.env): number {
   const value = Number(env.ACH_WORKFLOW_PROGRESS_MS);
-  return Number.isFinite(value) && value >= 50 ? value : PROGRESS_MS;
+  return value >= 50 ? Math.min(value, 2 ** 31 - 1) : PROGRESS_MS;
 }
 
 export interface MemberLife {
@@ -22,11 +24,13 @@ export interface MemberLife {
 }
 export interface RunLife {
   checkedAt: number;
-  /** unknown: the record names no process, as in runs saved before 0.54.0. */
+  /**
+   * unknown: the record names no process, as in runs saved before 0.54.0, or a
+   * process has that number but gave no sign of life for a minute. After a
+   * restart it can be another program.
+   */
   worker: "alive" | "gone" | "unknown";
   workerSilentMs?: number;
-  /** The process is there, but it missed its sign of life for a minute. */
-  late?: true;
   /** By `<step>/<host:model>`, or `<step>/judge`. Running members only. */
   members: Record<string, MemberLife>;
 }
@@ -58,8 +62,8 @@ function processThere(pid: number): boolean {
 
 export function runLife(run: WorkflowRun, now = Date.now()): RunLife | undefined {
   if (run.state !== "running") return undefined;
-  const worker = run.worker === undefined ? "unknown" : processThere(run.worker.pid) ? "alive" : "gone";
   const silent = run.worker === undefined ? undefined : Math.max(0, now - run.worker.aliveAt);
+  const worker = run.worker === undefined ? "unknown" : !processThere(run.worker.pid) ? "gone" : silent! > SILENT_MS ? "unknown" : "alive";
   const look = (member: MemberResult): MemberLife => {
     if (worker === "unknown") return { activity: "unknown", elapsedMs: Math.max(0, now - (member.startedAt ?? now)), text: "last activity unknown" };
     if (worker === "alive") return memberLife(member, now, run.worker!.quietAfterMs);
@@ -73,7 +77,7 @@ export function runLife(run: WorkflowRun, now = Date.now()): RunLife | undefined
   }
   return {
     checkedAt: now, worker, ...(silent === undefined ? {} : { workerSilentMs: silent }),
-    ...(worker === "alive" && silent! > 60_000 ? { late: true as const } : {}), members,
+    members,
   };
 }
 

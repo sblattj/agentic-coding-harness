@@ -20,7 +20,7 @@ export interface CollectedFiles {
   main?: string[];
   extras?: string[];
   /** What told them apart. Absent in runs saved before 0.54.0. */
-  mainFrom?: "prompt" | "answer" | "only file" | "unknown";
+  mainFrom?: "prompt" | "answer" | "only file" | "unknown" | "none";
 }
 
 export const isPicture = (path: string): boolean => PICTURES.has(extname(path).toLowerCase());

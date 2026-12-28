@@ -37,8 +37,9 @@ export function observedText(result: MemberResult): string {
   if (seen === undefined) return "-";
   if (seen.models.length === 0) return seen.source;
   const others = seen.others?.map(({ model, webSearches: n }) => `${model}${n ? ` (${n} web search${n === 1 ? "" : "es"})` : ""}`) ?? [];
-  const models = seen.models.filter((model) => !seen.others?.some((other) => other.model === model));
+  const answering = seen.models.filter((model) => !seen.others?.some((other) => other.model === model));
   const effort = seen.efforts?.length ? `, ${seen.efforts.join(", ")}` : seen.effortSource === "not reported" ? ", effort not reported" : "";
+  const models = answering.length ? answering : ["model not reported"];
   return `${models.join(", ")}${effort} (${seen.source}${seen.effortSource === "host record" && seen.source !== "host record" ? "; effort from the host record" : ""})${others.length ? `, also ${others.join(", ")}` : ""}${seen.mismatch ? " · not the model asked for" : ""}`;
 }
 

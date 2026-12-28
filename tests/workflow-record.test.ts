@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, it, type TestContext } from "node:test";
+import { runLife } from "../src/workflow/live.ts";
 import type { WorkflowRun } from "../src/workflow/run.ts";
 
 const exec = promisify(execFile);
@@ -109,7 +110,7 @@ async function setup(t: TestContext) {
     };
   };
   const status = (id: string, ...args: string[]) => ach(["workflow", "status", id, ...args]);
-  return { cwd, runs, temp, ach, start, ask, load, status, go };
+  return { cwd, project, runs, temp, ach, start, ask, load, status, go };
 }
 
 async function until<T>(what: string, read: () => Promise<T | undefined | false>): Promise<T> {
@@ -208,6 +209,9 @@ describe("a sign of life", posix, () => {
     assert.match(stdout, /claude:claude-opus-5-6\tstopped\t\d+ ms\tits worker process is gone/);
     const { live } = JSON.parse((await f.status(id, "--json")).stdout) as { live: { worker: string; members: Record<string, { activity: string }> } };
     assert.deepEqual([live.worker, live.members[`1/${OPUS}`]!.activity], ["gone", "stopped"]);
+    const { code, stderr } = await f.ach(["workflow", "cancel", id]);
+    assert.notEqual(code, 0);
+    assert.match(stderr, /has already stopped/);
   });
 });
 
@@ -279,5 +283,29 @@ describe("the main result and the extras", posix, () => {
     delete old.finishedAt, delete old.exitCode, delete member.elapsedMs;
     await writeFile(join(dir, "run.json"), JSON.stringify(old));
     assert.match((await f.status(id)).stdout, /claude:claude-opus-5-6\trunning\t\d+ ms\tlast activity unknown/);
+  });
+});
+
+describe("what the worker's record says", () => {
+  const record = (worker: WorkflowRun["worker"]) => ({ id: "x", state: "running", runDir: "/x", steps: [{ number: 1, members: { [OPUS]: { state: "running", startedAt: 1000 } } }], ...(worker ? { worker } : {}) }) as unknown as WorkflowRun;
+
+  it("does not call a process that only has the same number alive", () => {
+    const now = 100_000_000;
+    const life = (silentMs: number) => runLife(record({ pid: process.pid, aliveAt: now - silentMs, quietAfterMs: 60_000 }), now)!;
+    assert.equal(life(5000).worker, "alive");
+    assert.equal(life(86_400_000).worker, "unknown");
+    assert.equal(life(86_400_000).members[`1/${OPUS}`]!.activity, "unknown");
+    assert.equal(runLife(record(undefined), now)!.worker, "unknown");
+  });
+});
+
+describe("a file the prompt came with", () => {
+  it("is linked, not marked as missing", posix, async (t) => {
+    const f = await setup(t);
+    await writeFile(join(f.project, "input.csv"), "a,b\n");
+    const { dir, answer } = await f.ask({ answer: "From [the data](./input.csv) and {cwd}/input.csv" }, ["--attach", "input.csv"]);
+    const copy = join(dir, "attachments", "input.csv");
+    assert.ok(answer.startsWith(`From [the data](${encodeURI(copy)}) and ${copy}`), answer);
+    assert.match(answer, /None, the model left no files in its work folder/);
   });
 });

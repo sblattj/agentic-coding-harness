@@ -222,6 +222,9 @@ export async function workflowWorker(root: string, id: string): Promise<number> 
 
 export async function cancelWorkflow(root: string, id: string): Promise<WorkflowRun> {
   let run = requestCancel(root, id);
+  if (runLife(run)?.worker === "gone" && runLife(run = readRun(root, id))?.worker === "gone") {
+    throw new Error(`Workflow ${id} has already stopped: its worker process is gone`);
+  }
   const deadline = Date.now() + 10_000;
   while (!terminal(run) && Date.now() < deadline) {
     await delay(30);
@@ -238,23 +241,24 @@ function panelLabel(run: WorkflowRun): string {
 function printStatus(run: WorkflowRun): void {
   const life = runLife(run);
   const gone = life?.worker === "gone";
-  const until = gone ? run.worker!.aliveAt : Date.now();
+  const silent = life?.worker === "unknown" && life.workerSilentMs !== undefined;
+  const until = gone || silent ? run.worker!.aliveAt : Date.now();
   const elapsed = Math.max(0, (run.finishedAt ?? until) - (run.startedAt ?? run.createdAt));
-  console.log(`Workflow ${run.id}: ${gone ? "stopped" : run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
+  console.log(`Workflow ${run.id}: ${gone ? "stopped" : silent ? "no sign of life" : run.state} (${elapsed} ms) · phase ${run.phase ?? "—"}`);
   console.log(`Panel: ${panelLabel(run)}`);
   if (gone) console.log(`The worker process is gone. It last said it was alive ${seconds(Date.now() - run.worker!.aliveAt)} ago, and nothing more will come.`);
-  else if (life?.late) console.log(`The worker process has not said it is alive for ${seconds(life.workerSilentMs!)}.`);
+  else if (silent) console.log(`The worker has given no sign of life for ${seconds(life.workerSilentMs!)}. It is stuck, or gone since a restart.`);
   for (const step of run.steps) {
     console.log(`Step ${step.number} · ${step.phase ?? "—"}`);
     for (const [id, member] of Object.entries(step.members)) {
       const live = life?.members[`${step.number}/${id}`];
-      const state = live?.activity === "stopped" ? "stopped" : member.state;
+      const state = live?.activity === "stopped" ? "stopped" : live && silent ? "unknown" : member.state;
       console.log(`  ${id}\t${state}\t${live?.elapsedMs ?? member.elapsedMs ?? 0} ms${live ? `\t${live.text}` : ""}${member.reason ? `\t${member.reason}` : ""}`);
       if (member.collected) for (const line of fileLines(member.collected, savedFolder(run, step, member))) console.log(`    ${line}`);
     }
     if (step.judge) {
       const live = life?.members[judgeLife(step)];
-      console.log(`  judge\t${live?.activity === "stopped" ? "stopped" : step.judge.state}\t${live?.elapsedMs ?? step.judge.elapsedMs ?? 0} ms${live ? `\t${live.text}` : ""}`);
+      console.log(`  judge\t${live?.activity === "stopped" ? "stopped" : live && silent ? "unknown" : step.judge.state}\t${live?.elapsedMs ?? step.judge.elapsedMs ?? 0} ms${live ? `\t${live.text}` : ""}`);
     }
     if (step.kind === "smoke") console.log(smokeTable(step));
     if (step.error) console.log(`  ${step.error}`);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tellMainApart, withSavedPaths } from "../src/workflow/saved-files.ts";
+import { fileLines, filesNote, tellMainApart, withSavedPaths } from "../src/workflow/saved-files.ts";
 
 const work = "/private/var/folders/aa/T/ach-prompt-1", saved = "/runs/one/files";
-const place = (...paths: string[]) => ({ folder: work, saved, files: new Map(paths.map((path) => [path, `${saved}/${path}`])) });
+const place = (...paths: string[]) => ({ folder: work, ...(paths.length ? { saved } : {}), files: new Map(paths.map((path) => [path, `${saved}/${path}`])) });
 const show = (text: string, ...paths: string[]) => withSavedPaths(text, [place(...paths)]);
 
 test("both macOS names of the work folder point at the saved copy", () => {
@@ -60,4 +60,59 @@ test("the main result", () => {
   // `notes` is a word before it is a file.
   assert.deepEqual(apart("Keep notes", "Done", "notes", "b.txt").mainFrom, "unknown");
   assert.deepEqual(apart("Keep `notes`", "Done", "notes", "b.txt").main, ["notes"]);
+  assert.deepEqual(apart("Write a Makefile", "Done", "Makefile", "helper.sh").main, ["Makefile"]);
+  // An answer names its notes too.
+  assert.deepEqual(apart("Make a page", "Made page.html, and notes.txt beside it", "notes.txt", "page.html"), { main: ["page.html"], extras: ["notes.txt"], mainFrom: "answer" });
+  assert.deepEqual(apart("Make pages", "Made a.html, b.html and notes.txt", "a.html", "b.html", "notes.txt").main, ["a.html", "b.html"]);
+  assert.deepEqual(apart("Make a page", "Done"), { main: undefined, extras: undefined, mainFrom: "none" });
+});
+
+test("a result that was left out is not replaced by another file", () => {
+  const files = [{ path: "notes.txt", bytes: 1, sha256: "", picture: false }], skipped = [{ path: "movie.mp4", reason: "over 20 MB" }];
+  for (const [prompt, answer] of [["Make movie.mp4", "Done"], ["Make a movie", "See movie.mp4"], ["Make a movie", "Done"]] as const) {
+    const told = tellMainApart({ files, skipped }, prompt, answer, work);
+    assert.equal(told.mainFrom, "unknown");
+    assert.equal(told.main, undefined);
+    assert.match(fileLines(told, saved).join("\n"), /not clear, 1 file[^]*notes\.txt\nnot saved: movie\.mp4 \(over 20 MB\)/);
+    assert.match(filesNote(told, saved), /not clear[^]*notes\.txt[^]*Not saved:\n\n- movie\.mp4/);
+  }
+});
+
+test("hundreds of files do not flood the log, and the answer still lists them", () => {
+  const told = tellMainApart({ files: Array.from({ length: 300 }, (_, i) => ({ path: `f${i}.txt`, bytes: 1, sha256: "", picture: false })), skipped: [] }, "x", "y", work);
+  assert.ok(fileLines(told, saved).length < 15);
+  assert.match(fileLines(told, saved).join("\n"), /and 290 more/);
+  assert.equal(filesNote(told, saved).match(/^- /gm)!.length, 300);
+});
+
+test("a path that was not saved never becomes a saved path", () => {
+  assert.equal(show(`${work}/\u65e5\u672c.html`, "page.html"), `${work}/\u65e5\u672c.html (not saved)`);
+  assert.equal(show(`${work}/app/[id]/big.bin`, "app/a.txt"), `${work}/app/[id]/big.bin (not saved)`);
+  assert.equal(withSavedPaths(`${work}/Final report.mp4`, [{ ...place("Final/a.txt"), skipped: ["Final report.mp4"] }]).startsWith(work), true);
+});
+
+test("other ways to write a saved path", () => {
+  assert.equal(show(`${work}/page.html... done`, "page.html"), `${saved}/page.html... done`);
+  assert.equal(show(`${work}//page.html, ${work}/sub/../page.html`, "page.html"), `${saved}/page.html, ${saved}/page.html`);
+  assert.equal(show(`open ${work}/my\\ page.html now`, "my page.html"), `open ${saved}/my\\ page.html now`);
+  assert.equal(show(`${work}/page.html\u4e2d`, "page.html"), `${saved}/page.html\u4e2d`);
+});
+
+test("code that looks like a link is left alone", () => {
+  const code = "Use `cb[0](data)`:\n\n```js\nhandlers[key](index); fns[i](./x)\n```\n";
+  assert.equal(show(code, "data", "index"), code);
+  assert.equal(show(`${code}[d](data)`, "data"), `${code}[d](${saved}/data)`);
+  assert.equal(show("```sh\nopen " + work + "/p.html\n```", "p.html"), "```sh\nopen " + saved + "/p.html\n```");
+});
+
+test("JSON inside JSON stays valid", () => {
+  const twice = JSON.stringify({ p: `Look at "${work}/miss" and "${work}/p.html"\nok` });
+  assert.deepEqual(JSON.parse(show(twice, "p.html")), { p: `Look at "${work}/miss (not saved)" and "${saved}/p.html"\nok` });
+});
+
+test("a long line does not take long", () => {
+  const started = Date.now();
+  show("[a](./zz ".repeat(20_000), "page.html");
+  tellMainApart({ files: Array.from({ length: 1000 }, (_, i) => ({ path: `file${i}.txt`, bytes: 1, sha256: "", picture: false })), skipped: [] }, "x", "file file1 file2 ".repeat(20_000), work);
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
 });
