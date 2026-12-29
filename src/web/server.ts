@@ -243,8 +243,7 @@ function rawToString(msg: RawData): string {
   return Buffer.from(msg as ArrayBuffer).toString("utf8");
 }
 
-function isRunLive(stateDir: string, runId: string): boolean {
-  const rec = readRunRecord(stateDir, runId);
+function isRunLive(rec: RunRecord | null): boolean {
   if (rec === null) return false;
   return rec.status === "running" && Date.now() - (rec.updatedAt ?? 0) <= NOT_LIVE_AFTER_MS;
 }
@@ -444,8 +443,8 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
   async function sendBacklogAndTail(ms: DashSocket, rec: RunRecord | null): Promise<void> {
     const data = ms.data as RunSocketData;
     const runId = data.runId;
-    const events = await hub.readTranscript(runId);
-    let sent = events.length;
+    const tail = hub.tailTranscript(runId);
+    const { record, events } = tail.next();
     const pricer = createPricer();
     // One stateful context meter per socket, fed every event exactly once in
     // transcript order: the backlog first, then each tick's new tail.
@@ -457,27 +456,24 @@ export async function startWebServer(rawOpts: WebServerOptions): Promise<WebServ
       ms.ws,
       JSON.stringify({ type: "backlog", events: events.map((ev) => backlogEvent(ev, pricer, annotator)) }),
     );
-    if (!isRunLive(opts.stateDir, runId)) {
+    if (!isRunLive(record)) {
       sendEnd(ms);
       return;
     }
     const tick = async (): Promise<void> => {
-      const now = await hub.readTranscript(runId);
-      if (now.length > sent) {
-        for (const ev of now.slice(sent)) {
-          // Every new event goes out with its FULL structure attached; the
-          // feed client renders from structure and decides what is visible.
-          // `text` stays on the envelope for the legacy text-only consumers
-          // (grid/trio) until they migrate to HarnessFeed.
-          const event = backlogEvent(ev, pricer, annotator);
-          safeSend(
-            ms.ws,
-            JSON.stringify({ type: "event", ...(event.text === undefined ? {} : { text: event.text }), event }),
-          );
-        }
-        sent = now.length;
+      const now = tail.next();
+      for (const ev of now.events) {
+        // Every new event goes out with its FULL structure attached; the
+        // feed client renders from structure and decides what is visible.
+        // `text` stays on the envelope for the legacy text-only consumers
+        // (grid/trio) until they migrate to HarnessFeed.
+        const event = backlogEvent(ev, pricer, annotator);
+        safeSend(
+          ms.ws,
+          JSON.stringify({ type: "event", ...(event.text === undefined ? {} : { text: event.text }), event }),
+        );
       }
-      if (!isRunLive(opts.stateDir, runId)) sendEnd(ms);
+      if (!isRunLive(now.record)) sendEnd(ms);
     };
     data.tailer = setInterval(() => {
       void tick();

@@ -15,10 +15,13 @@ import { PACE_WINDOWS, paceFromSamples, type Pace, type PaceSample } from "../co
 import {
   effectiveStatus,
   isLive,
+  RunRecordReader,
   scanRunRecords,
   skippedRunRecordsWarning,
   type RunRecord,
+  type RunRecordScan,
 } from "../core/registry.ts";
+import type { ScanOptions } from "../monitors/transcripts.ts";
 import { collectQuota, dashQuotaCell, type QuotaRow } from "../core/quota.ts";
 import { markerFor, PROVENANCE_LEGEND, PROVENANCE_MARKER, provenanceOf } from "../core/provenance.ts";
 import { modelChipsText } from "../core/model-chips.ts";
@@ -26,7 +29,7 @@ import { modelProvenanceText, usageScopeBadge } from "../core/usage-scope.ts";
 
 import { collectQueueViews, fmtDuration, queueSummaryLine, sliceDetail, QUEUE_RECENT_HOURS, type QueueView } from "../core/queue-view.ts";
 import { CreditTotals, creditUnitOfAgent } from "../core/credit-units.ts";
-import { transcriptView } from "./transcript-view.ts";
+import { TranscriptIndex, transcriptView } from "./transcript-view.ts";
 import { installOfflineGuard } from "../core/offline.ts";
 import { lastNDays, sparkline, sparkSupported } from "./sparkline.ts";
 
@@ -638,6 +641,42 @@ export function takeTitleFlag(argv: string[]): { rest: string[]; format: string 
 
 // ---------------------------------------------------------------- modes
 
+const TRANSCRIPT_REFRESH_MS = 30_000;
+
+/**
+ * The rows behind each redraw: run records, then transcript rows refreshed
+ * every 30s. Both sides keep what they parsed, so a redraw or refresh with
+ * nothing new on disk reads no file content again.
+ */
+export class DashRows {
+  readonly registry: RunRecordReader;
+  /** The index `ach web` uses, in memory only. */
+  readonly transcripts: TranscriptIndex;
+  private transcriptRows: RunRecord[] = [];
+  private transcriptAt = 0;
+
+  constructor(dir: string, private readonly stateOnly: boolean, scan: ScanOptions = {}) {
+    this.registry = new RunRecordReader(dir);
+    this.transcripts = new TranscriptIndex(dir, scan);
+  }
+
+  async read(clock: () => number = Date.now): Promise<RunRecordScan> {
+    const { records, skipped } = this.registry.scan();
+    if (this.stateOnly) return { records, skipped };
+    if (clock() - this.transcriptAt > TRANSCRIPT_REFRESH_MS) {
+      try {
+        await this.transcripts.update({ retryUnread: true });
+        this.transcriptRows = await this.transcripts.rows(records);
+      } catch {
+        return { records: [], skipped }; // an empty table until a refresh works, still with the skipped count
+      }
+      this.transcriptAt = clock();
+    }
+    records.push(...this.transcriptRows);
+    return { records, skipped };
+  }
+}
+
 async function liveLoop(dir: string, showAll: boolean, budgetUsd: number | undefined, stateOnly: boolean, showHelpAtStart: boolean, titleFormat: string | undefined, spark?: { ascii: boolean }): Promise<number> {
   const ansi = !process.env.NO_COLOR;
   const tracker = new PaceTracker();
@@ -721,8 +760,7 @@ async function liveLoop(dir: string, showAll: boolean, budgetUsd: number | undef
       });
   };
 
-  let transcriptRows: RunRecord[] = [];
-  let transcriptAt = 0;
+  const rows = new DashRows(dir, stateOnly);
   let drawing = false;
   const draw = async (): Promise<void> => {
     if (drawing) return;
@@ -731,16 +769,9 @@ async function liveLoop(dir: string, showAll: boolean, budgetUsd: number | undef
     let recs: RunRecord[];
     let skippedRunRecords = 0;
     try {
-      const scan = scanRunRecords(dir);
-      recs = scan.records;
-      skippedRunRecords = scan.skipped.length;
-      if (!stateOnly) {
-        if (Date.now() - transcriptAt > 30_000) {
-          transcriptRows = await transcriptView(dir, recs);
-          transcriptAt = Date.now();
-        }
-        recs.push(...transcriptRows);
-      }
+      const read = await rows.read();
+      recs = read.records;
+      skippedRunRecords = read.skipped.length;
     } catch {
       recs = [];
     }

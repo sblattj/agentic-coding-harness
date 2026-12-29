@@ -136,6 +136,8 @@ export interface TranscriptIndexUpdate {
   minMtimeMs?: number;
   /** Yield to the event loop between files (background backfill). */
   yieldEvery?: number;
+  /** Read a file again on every pass while it gives a warning and no usage (a locked database, say). */
+  retryUnread?: boolean;
   /** Stop early (server shutdown). */
   shouldStop?: () => boolean;
 }
@@ -151,7 +153,13 @@ export class TranscriptIndex {
   private readonly files = new Map<string, IndexedFile>();
   private pending = 0;
   private total = 0;
-  private readonly pricer: Pricer = createPricer();
+  private pricer: Pricer = createPricer();
+  /** What `pricer` priced with; a changed price table makes every kept row stale. */
+  private priceKey = cacheKey();
+  /** Files of the last walk, in scan order. */
+  private order: string[] = [];
+  /** Warnings of the last pass, so rows() does not say the same again. */
+  private warned = new Set<string>();
   /** Files parsed over this index's life (tests assert reuse). */
   parseCount = 0;
   private dirty = false;
@@ -169,7 +177,7 @@ export class TranscriptIndex {
     const tmp = `${this.cacheFile}.${process.pid}.tmp`;
     try {
       await mkdir(dirname(this.cacheFile), { recursive: true });
-      await writeFile(tmp, JSON.stringify({ v: CACHE_VERSION, key: cacheKey(), files }));
+      await writeFile(tmp, JSON.stringify({ v: CACHE_VERSION, key: this.priceKey, files }));
       await rename(tmp, this.cacheFile);
       this.dirty = false;
       this.lastSave = Date.now();
@@ -188,7 +196,7 @@ export class TranscriptIndex {
       return; // none yet, or unreadable: a full parse rebuilds it
     }
     const c = raw as { v?: unknown; key?: unknown; files?: unknown };
-    if (c.v !== CACHE_VERSION || c.key !== cacheKey() || !Array.isArray(c.files)) return;
+    if (c.v !== CACHE_VERSION || c.key !== this.priceKey || !Array.isArray(c.files)) return;
     for (const entry of c.files) {
       if (!Array.isArray(entry) || entry.length !== 4) continue;
       const [file, stamp, mtimeMs, rows] = entry as [unknown, unknown, unknown, unknown];
@@ -203,8 +211,16 @@ export class TranscriptIndex {
   }
 
   async update(opts: TranscriptIndexUpdate = {}): Promise<void> {
+    const priceKey = cacheKey();
+    if (priceKey !== this.priceKey) {
+      this.priceKey = priceKey;
+      this.pricer = createPricer();
+      // Read again, but keep showing the old rows until then: a pass can take a while.
+      for (const f of this.files.values()) f.stamp = '';
+      this.dirty = true;
+    }
     if (!this.loaded) await this.load();
-    const found = new Map<string, { parse: (f: string) => Promise<CanonicalTokenRecord[]>; stamp: string; mtimeMs: number }>();
+    const found = new Map<string, { parse: (f: string) => Promise<CanonicalTokenRecord[]>; stamp: string; settled: boolean; mtimeMs: number }>();
     for (const src of transcriptSources(this.scan)) {
       for (const file of await walkFiles(src.dir, src.keep)) {
         if (found.has(file)) continue; // first source wins, like scanAll
@@ -216,15 +232,20 @@ export class TranscriptIndex {
     for (const file of [...this.files.keys()]) if (!found.has(file)) { this.files.delete(file); this.dirty = true; }
     // Newest first, so a stopped or bounded pass has the recent sessions.
     const todo = [...found].filter(([file, f]) => this.files.get(file)?.stamp !== f.stamp).sort((a, b) => b[1].mtimeMs - a[1].mtimeMs);
+    this.order = [...found.keys()];
     let pending = 0;
     let n = 0;
+    const warnings: string[] = [];
     for (const [file, f] of todo) {
       if (opts.shouldStop?.()) { pending++; continue; }
       if (opts.minMtimeMs !== undefined && f.mtimeMs < opts.minMtimeMs) { pending++; continue; }
       const rows: Rows = new Map();
       for (const r of await f.parse(file)) addTranscriptRecord(rows, this.pricer, { ...r, source: 'transcript', sourcePath: file });
       this.parseCount++;
-      this.files.set(file, { stamp: f.stamp, mtimeMs: f.mtimeMs, rows });
+      const warned = drainTranscriptWarnings();
+      warnings.push(...warned);
+      const unread = opts.retryUnread === true && warned.length > 0 && rows.size === 0;
+      this.files.set(file, { stamp: unread || !f.settled ? '' : f.stamp, mtimeMs: f.mtimeMs, rows });
       this.dirty = true;
       // A background backfill streams GBs of transcript text; collecting now
       // and then keeps the high-water RSS down (about a third lower measured).
@@ -234,14 +255,17 @@ export class TranscriptIndex {
     this.total = found.size;
     this.pending = pending;
     this.walked = true;
-    for (const w of [...drainTranscriptWarnings(), ...this.pricer.drainWarnings()]) process.stderr.write(`[warn] ${w}\n`);
+    this.warned = new Set([...warnings, ...drainTranscriptWarnings(), ...this.pricer.drainWarnings()]);
+    for (const w of this.warned) process.stderr.write(`[warn] ${w}\n`);
   }
 
   /** Merged rows (plus agents.d taps), minus sessions the registry owns. */
   async rows(runs: RunRecord[]): Promise<RunRecord[]> {
     const merged: Rows = new Map();
-    for (const f of this.files.values()) {
-      for (const [key, r] of f.rows) {
+    // In scan order, not the order files were read in, so rows line up with transcriptView's.
+    // Rows from the cache file come before any walk, so they have no place in it yet.
+    for (const file of new Set([...this.order, ...this.files.keys()])) {
+      for (const [key, r] of this.files.get(file)?.rows ?? []) {
         const have = merged.get(key);
         if (have === undefined) merged.set(key, cloneRow(r));
         else mergeRow(have, r);
@@ -249,7 +273,7 @@ export class TranscriptIndex {
     }
     const pricer = createPricer();
     const warnings = await addDescriptorTaps(merged, pricer, this.dir);
-    for (const w of [...warnings, ...pricer.drainWarnings()]) process.stderr.write(`[warn] ${w}\n`);
+    for (const w of [...warnings, ...pricer.drainWarnings()]) if (!this.warned.has(w)) process.stderr.write(`[warn] ${w}\n`);
     const claimed = claimedKeys(runs);
     return [...merged.values()].filter((r) => r.sessionId === undefined || !claimed.has(`${r.agent}\0${r.sessionId}`));
   }
@@ -270,7 +294,7 @@ function cacheKey(): string {
   if (override !== null) {
     try {
       const st = statSync(override);
-      overrideStamp = `${st.mtimeMs}:${st.size}`;
+      overrideStamp = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
     } catch {
       overrideStamp = 'missing';
     }
@@ -278,18 +302,32 @@ function cacheKey(): string {
   return JSON.stringify([VERSION, meta.snapshotDate, meta.modelCount, meta.source, override, overrideStamp]);
 }
 
-async function fileStamp(file: string): Promise<{ stamp: string; mtimeMs: number } | null> {
+/** Files whose times are whole seconds can change again under the same times: not settled for 2 seconds. */
+const COARSE_SETTLE_MS = 2_100;
+
+/** ino and ctime are in it for a replaced file with an old date, or one that became readable. */
+export function fileStampOf(st: { ino: number; size: number; mtimeMs: number; ctimeMs: number }, now: number): { stamp: string; settled: boolean } {
+  const coarse = st.mtimeMs % 1000 === 0 && st.ctimeMs % 1000 === 0;
+  return {
+    stamp: `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+    settled: !coarse || Math.abs(now - Math.max(st.mtimeMs, st.ctimeMs)) > COARSE_SETTLE_MS,
+  };
+}
+
+async function fileStamp(file: string): Promise<{ stamp: string; settled: boolean; mtimeMs: number } | null> {
   try {
     const st = await stat(file);
-    let stamp = `${st.mtimeMs}:${st.size}`;
+    let { stamp, settled } = fileStampOf(st, Date.now());
     let mtimeMs = st.mtimeMs;
     try {
       // sqlite sources (cursor, goose) write through a WAL before the main file changes.
       const wal = await stat(`${file}-wal`);
-      stamp += `:${wal.mtimeMs}:${wal.size}`;
+      const w = fileStampOf(wal, Date.now());
+      stamp += `:${w.stamp}`;
+      settled &&= w.settled;
       mtimeMs = Math.max(mtimeMs, wal.mtimeMs);
     } catch { /* no WAL */ }
-    return { stamp, mtimeMs };
+    return { stamp, settled, mtimeMs };
   } catch {
     return null;
   }

@@ -9,13 +9,13 @@
 // Run-record sourcing goes through the RunSource seam (default FsRunSource);
 // the hub never reads the registry dir itself.
 import fs from "node:fs";
-import { unchainedLines } from "../core/hash-chain.ts";
 import type { AgentEvent } from "../core/types.ts";
 import {
   type RunRecord,
   readRunRecord,
   resolveRawTranscript,
 } from "../core/registry.ts";
+import { parseEvents, RunTranscriptTail } from "./jsonl-tail.ts";
 import { FsRunSource, type RunSource, type ScanProgress } from "./run-source.ts";
 
 export const RUN_TOPIC_PREFIX = "run:";
@@ -106,16 +106,13 @@ export class RunEventHub {
     } catch {
       return [];
     }
-    const events: AgentEvent[] = [];
     // Hash-chain framing + terminal seal (#59) are not AgentEvents: strip them.
-    for (const line of unchainedLines(text)) {
-      try {
-        events.push(JSON.parse(line) as AgentEvent);
-      } catch {
-        // partial/underway line from a live writer — skip, never throw
-      }
-    }
-    return events;
+    return parseEvents(text);
+  }
+
+  /** A reader for one live page: the same events as readTranscript, each handed out once, reading only new bytes. */
+  tailTranscript(runId: string): RunTranscriptTail {
+    return new RunTranscriptTail(this.stateDir, runId);
   }
 
   watchRegistry(): () => void {

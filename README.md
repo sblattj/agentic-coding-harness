@@ -384,7 +384,8 @@ only; opencode's stream carries no request timing. See [ARCHITECTURE.md](docs/AR
 ![Observability view showing the traces waterfall, token and cost metric cards with charts, and the event log stream for a single coding agent run](docs/assets/web-trio.png)
 
 **Terminal** — `ach dash` is a live TUI over the run registry (redraws 2×/s, ANSI status
-glyphs, totals footer); `--json` dumps RunRecords for tools. Press `?` for key help (keys, status
+glyphs, totals footer). A redraw reads only the run records that changed, and transcripts are
+checked every 30s, when only changed files, and ones that could not be read, are read. `--json` dumps RunRecords for tools. Press `?` for key help (keys, status
 glyph legend, flags). The first launch shows it once (seen-flag `<stateDir>/dash-help-seen`);
 `--help-keys` forces it, `--no-help` suppresses the auto-show for scripts. `NO_COLOR` or a non-TTY gives plain text.
 `--set-terminal-title[=FORMAT]` keeps the run state in the terminal tab title, refreshed with the table

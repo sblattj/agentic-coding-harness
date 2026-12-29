@@ -6,7 +6,7 @@
 // the stack files directly (read-only) through src/desks/roster.ts and subscribes
 // to each live host's event SSE through src/desks/host-client.ts. Every outside
 // dependency is injectable (DesksApiDeps) so tests run against a fake service.
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as realService from "../desks/service.ts";
 import { hostAttach, hostHealth, hostSubscribe, hostTarget, type HostTarget } from "../desks/host-client.ts";
@@ -16,6 +16,7 @@ import { AGENTS, type AgentName } from "../core/types.ts";
 import { kiroIdeDefaultBin, resolveOnPath, runDoctor, scanMcp, type DoctorCheck } from "../cli/doctor.ts";
 import { WEB_API_PREFIX } from "../desks/types.ts";
 import { requestHasToken } from "./auth.ts";
+import { JsonlTail } from "./jsonl-tail.ts";
 import type { Decision, DeskMessage, HostEvent, Layout, RosterRow, RosterView, TerminalKind } from "../desks/types.ts";
 import { homeDir } from "../core/home.ts";
 
@@ -581,57 +582,6 @@ let openStreams = 0;
 /** Live /api/desks/stream connections (tests assert cleanup with it). */
 export function openDesksStreamCount(): number {
   return openStreams;
-}
-
-/** Byte-offset tail of a JSONL file: starts at EOF, carries a torn last line, restarts when the file shrinks. */
-class JsonlTail {
-  private offset: number;
-  private rest = Buffer.alloc(0);
-  constructor(private readonly file: string) {
-    this.offset = sizeOf(file);
-  }
-  read(): unknown[] {
-    const size = sizeOf(this.file);
-    if (size < this.offset) {
-      this.offset = 0;
-      this.rest = Buffer.alloc(0);
-    }
-    if (size === this.offset) return [];
-    const len = size - this.offset;
-    const buf = Buffer.alloc(len);
-    let fd: number | undefined;
-    try {
-      fd = openSync(this.file, "r");
-      const got = readSync(fd, buf, 0, len, this.offset);
-      this.offset += got;
-      this.rest = Buffer.concat([this.rest, buf.subarray(0, got)]);
-    } catch {
-      return [];
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
-    const out: unknown[] = [];
-    let nl: number;
-    while ((nl = this.rest.indexOf(0x0a)) >= 0) {
-      const line = this.rest.subarray(0, nl).toString("utf8").trim();
-      this.rest = this.rest.subarray(nl + 1);
-      if (line === "") continue;
-      try {
-        out.push(JSON.parse(line));
-      } catch {
-        /* malformed line: skip */
-      }
-    }
-    return out;
-  }
-}
-
-function sizeOf(file: string): number {
-  try {
-    return statSync(file).size;
-  } catch {
-    return 0;
-  }
 }
 
 function signature(file: string): string {

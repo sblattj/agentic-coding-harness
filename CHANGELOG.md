@@ -4,6 +4,20 @@ Sections for 0.2.0 through 0.8.0 were backfilled from the GitHub release notes a
 
 ## [Unreleased]
 
+### Fixed
+
+- `ach dash` stops reading the whole transcript history again every 30 seconds. It keeps the per-file index `ach web` has, in memory only, and a refresh reads just the transcripts that changed. (#356)
+- `ach dash` no longer opens every run record twice a second. A redraw checks each record's file stamp and reads only the records that changed; the folder is listed again only when it changed. (#356)
+- The live page of a run (`ach web`) reads only the new part of the transcript every half second, not the whole file. It gets each event once, as before, also when the last line is still being written, when the log is hash-chained, and when the file is replaced or cut short. (#356)
+
+### Changed
+
+Small differences you may notice:
+
+- `ach dash` prints a parser or price warning when a transcript is read, so not again every 30 seconds for a file that has not changed. A file that gives only a warning and no usage is still tried, and warned about, on each refresh. The cost of a session spread over several files can differ in the last digits of the floating-point sum, which also shows in `ach web` for sessions merged in another order than before. (#356)
+- `ach web` prices its transcripts again when the price override file changes while it runs. It used to keep the old prices until a restart. (#356)
+- An event written just before a run ends always reaches the live page. It could be missed when the run record said "done" between the two reads. (#356)
+
 ## [0.54.2] - 2026-12-28
 
 ### Fixed

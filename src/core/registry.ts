@@ -417,29 +417,115 @@ export interface SkippedRunRecord {
  * between readdir and read (the atomic-rename / prune race) is not a
  * malformed record and is ignored, as before.
  */
-export function scanRunRecords(stateDir: string): { records: RunRecord[]; skipped: SkippedRunRecord[] } {
+export function scanRunRecords(stateDir: string): RunRecordScan {
   let names: string[];
   try {
     names = fs.readdirSync(registryDir(stateDir));
   } catch {
     return { records: [], skipped: [] };
   }
+  return collectRunRecords(names, (name) => {
+    try {
+      return parseRunRecordDetailed(fs.readFileSync(path.join(registryDir(stateDir), name), "utf8"));
+    } catch {
+      return null;
+    }
+  });
+}
+
+/** Sort the loaded `.json` files into records (newest first) and skipped ones; null = the file is gone. */
+function collectRunRecords(names: readonly string[], load: (name: string) => ParsedRunRecord | null): RunRecordScan {
   const records: RunRecord[] = [];
   const skipped: SkippedRunRecord[] = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
-    let text: string;
-    try {
-      text = fs.readFileSync(path.join(registryDir(stateDir), name), "utf8");
-    } catch {
-      continue;
-    }
-    const r = parseRunRecordDetailed(text);
+    const r = load(name);
+    if (r === null) continue;
     if (r.ok) records.push(r.record);
     else skipped.push({ file: name, reason: r.reason });
   }
   records.sort((a, b) => b.startedAt - a.startedAt);
   return { records, skipped };
+}
+
+export interface RunRecordScan {
+  records: RunRecord[];
+  skipped: SkippedRunRecord[];
+}
+
+/** A stamp this fresh is not trusted: some file systems keep times to 1 or 2 seconds, so a second write can carry the same ones. */
+const STAMP_SETTLE_MS = 2_100;
+
+/** Identity, size and times of a file or folder, or null when it is gone; `settled` = safe to reuse what was read under it. */
+function readStamp(file: string, now: number): { stamp: string; settled: boolean } | null {
+  try {
+    const st = fs.statSync(file);
+    return {
+      stamp: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+      settled: Math.abs(now - Math.max(st.mtimeMs, st.ctimeMs)) > STAMP_SETTLE_MS,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Run records for a screen that asks again and again (`ach dash`, the live run
+ * page). Every scan returns what scanRunRecords returns, but it lists the
+ * folder only when the folder's stamp moved and reads only the files whose own
+ * stamp moved. The file stamps matter too: an edit in place leaves the folder's
+ * stamp alone. The record objects are shared between scans, so callers must not
+ * change them; the arrays are new each time.
+ */
+export class RunRecordReader {
+  private names: string[] = [];
+  private dirStamp: string | null = null;
+  private readonly files = new Map<string, { stamp: string; parsed: ParsedRunRecord }>();
+
+  constructor(private readonly stateDir: string, private readonly now: () => number = Date.now) {}
+
+  scan(): RunRecordScan {
+    const dir = registryDir(this.stateDir);
+    // The stamp comes before the listing, so a file added in between moves it for the next scan.
+    const st = readStamp(dir, this.now());
+    if (st === null || !st.settled || st.stamp !== this.dirStamp) {
+      try {
+        this.names = fs.readdirSync(dir);
+        this.dirStamp = st !== null && st.settled ? st.stamp : null;
+      } catch {
+        // Not kept: the next scan lists again, whatever went wrong.
+        this.names = [];
+        this.dirStamp = null;
+      }
+      const listed = new Set(this.names);
+      for (const name of this.files.keys()) if (!listed.has(name)) this.files.delete(name);
+    }
+    return collectRunRecords(this.names, (name) => this.load(name));
+  }
+
+  /** One record, as readRunRecord returns it. */
+  read(runId: string): RunRecord | null {
+    const r = this.load(`${runId}.json`);
+    return r !== null && r.ok ? r.record : null;
+  }
+
+  private load(name: string): ParsedRunRecord | null {
+    const file = path.join(registryDir(this.stateDir), name);
+    const st = readStamp(file, this.now());
+    const have = this.files.get(name);
+    if (st !== null && have !== undefined && have.stamp === st.stamp) return have.parsed;
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      this.files.delete(name);
+      return null;
+    }
+    const parsed = parseRunRecordDetailed(text);
+    if (st !== null && st.settled) this.files.set(name, { stamp: st.stamp, parsed });
+    else this.files.delete(name);
+    return parsed;
+  }
 }
 
 /** One stderr-ready warning line for skipped records, or null when none were skipped. */
